@@ -93,7 +93,7 @@ installer
 Layout: \`ecc/\` — ECC CLI (PyInstaller onedir, run \`ecc/ecc\`),
 \`ecc-sizer/\` — portable Sizer runtime (run \`ecc-sizer/bin/Sizer\`),
 \`kepler-formal/\` — Kepler formal verification (run \`kepler-formal/kepler-formal\`),
-\`pdk/\` — the assembled ICS55 PDK (point PDK_ROOT here),
+\`pdk/\` — the assembled ICS55 PDK (point ECC_PDK_ROOT here),
 \`studio/\` — the ECOS Studio AppImage (run it after extraction).
 
 Unstable nightly build; use the stable releases of the individual tools for
@@ -145,7 +145,7 @@ EOF
     # shellcheck disable=SC2016 # literal Markdown text, not a command substitution
     echo '- `ecc-cli-nightly-linux-x86_64.tar.gz` — the CLI toolchain bundle (no Studio AppImage); this is what `ecc-installer.sh --nightly` downloads'
     # shellcheck disable=SC2016 # literal Markdown text, not a command substitution
-    echo '- `ecos-nightly-linux-x86_64.tar.gz` — the whole toolchain plus the Studio AppImage in one bundle: run `ecc/ecc`, `ecc-sizer/bin/Sizer`, `kepler-formal/kepler-formal`, point PDK_ROOT at `pdk/`, and launch `studio/ECOS-Studio_*.AppImage` after extraction'
+    echo '- `ecos-nightly-linux-x86_64.tar.gz` — the whole toolchain plus the Studio AppImage in one bundle: run `ecc/ecc`, `ecc-sizer/bin/Sizer`, `kepler-formal/kepler-formal`, point ECC_PDK_ROOT at `pdk/`, and launch `studio/ECOS-Studio_*.AppImage` after extraction'
     echo
     echo "> [!WARNING]"
     echo "> Unstable nightly prerelease; use the tools' stable releases for production."

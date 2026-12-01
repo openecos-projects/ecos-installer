@@ -1592,6 +1592,8 @@ write_wrapper() {
             printf 'export CHIPCOMPILER_OSS_CAD_DIR=%s\n' "$(shell_quote "$_oss_root")"
         fi
         if [ -n "$_pdk_root" ]; then
+            # ECC v0.1.0-alpha.12 and earlier use the legacy variable.
+            printf 'export ECC_PDK_ROOT=%s\n' "$(shell_quote "$_pdk_root")"
             printf 'export CHIPCOMPILER_ICS55_PDK_ROOT=%s\n' "$(shell_quote "$_pdk_root")"
         fi
         if [ -n "$_sizer_root" ]; then
