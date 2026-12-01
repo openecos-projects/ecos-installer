@@ -171,7 +171,8 @@ if [ "$1" = "--install-completion" ]; then
 fi
 if [ "$1" = "dump-env" ]; then
   printf 'OSS=%s\\n' "${{CHIPCOMPILER_OSS_CAD_DIR-}}"
-  printf 'PDK=%s\\n' "${{CHIPCOMPILER_ICS55_PDK_ROOT-}}"
+  printf 'ECC_PDK_ROOT=%s\\n' "${{ECC_PDK_ROOT-}}"
+  printf 'CHIPCOMPILER_ICS55_PDK_ROOT=%s\\n' "${{CHIPCOMPILER_ICS55_PDK_ROOT-}}"
   printf 'SIZER_ROOT=%s\\n' "${{CHIPCOMPILER_ECC_SIZER_ROOT-}}"
   printf 'KEPLER_ROOT=%s\\n' "${{CHIPCOMPILER_KEPLER_FORMAL_ROOT-}}"
   printf 'PATH=%s\\n' "$PATH"
@@ -660,6 +661,8 @@ def xdg_env(root: Path, *, extra_path: str = "", shell: str = "/bin/sh") -> dict
             "SHELL": shell,
         }
     )
+    env.pop("ECC_PDK_ROOT", None)
+    env.pop("CHIPCOMPILER_ICS55_PDK_ROOT", None)
     env.pop("ECC_WITH_TOOLCHAIN", None)
     env.pop("ECC_DOWNLOAD_SOURCE", None)
     env.pop("ECC_INSTALL_DIR", None)
@@ -811,7 +814,8 @@ def test_github_success(h: Harness) -> None:
     dumped = read_wrapper_env(wrapper, env)
     if (
         dumped["OSS"]
-        or dumped["PDK"]
+        or dumped["ECC_PDK_ROOT"]
+        or dumped["CHIPCOMPILER_ICS55_PDK_ROOT"]
         or dumped["SIZER_ROOT"]
         or dumped["KEPLER_ROOT"]
         or dumped["YOSYS_PLUGINPATH"]
@@ -1045,7 +1049,12 @@ def test_toolchain_wrapper(h: Harness) -> None:
     pdk = data / "pdks" / "icsprout55" / "v1.10.102"
     sizer = data / "tools" / "ecc-sizer" / SIZER_VERSION
     kepler = data / "tools" / "kepler-formal" / KEPLER_VERSION
-    if dumped["OSS"] != str(oss) or dumped["PDK"] != str(pdk) or dumped["SIZER_ROOT"] != str(sizer):
+    if (
+        dumped["OSS"] != str(oss)
+        or dumped["ECC_PDK_ROOT"] != str(pdk)
+        or dumped["CHIPCOMPILER_ICS55_PDK_ROOT"] != str(pdk)
+        or dumped["SIZER_ROOT"] != str(sizer)
+    ):
         fail(dumped)
     if dumped["KEPLER_ROOT"] != str(kepler):
         fail(dumped)
@@ -1475,7 +1484,12 @@ def test_missing_sizer_blocks_toolchain_export(h: Harness) -> None:
     if "without the managed toolchain" not in result.stderr:
         fail(result.stderr)
     dumped = read_wrapper_env(bindir / "ecc", env)
-    if dumped["OSS"] or dumped["PDK"] or dumped["SIZER_ROOT"]:
+    if (
+        dumped["OSS"]
+        or dumped["ECC_PDK_ROOT"]
+        or dumped["CHIPCOMPILER_ICS55_PDK_ROOT"]
+        or dumped["SIZER_ROOT"]
+    ):
         fail(f"incomplete toolchain exported: {dumped}")
     if f"/tools/ecc-sizer/{SIZER_VERSION}/bin" in dumped["PATH"]:
         fail("sizer bin exported onto PATH with incomplete toolchain")
@@ -1616,7 +1630,8 @@ def test_nightly_latest(h: Harness) -> None:
     if not (tree / "ecos-manifest.toml").is_file():
         fail("installed tree must keep its manifest")
     dumped = read_wrapper_env(bindir / "ecc", env)
-    if dumped["PDK"] != str(tree / "pdk"):
+    pdk = str(tree / "pdk")
+    if dumped["ECC_PDK_ROOT"] != pdk or dumped["CHIPCOMPILER_ICS55_PDK_ROOT"] != pdk:
         fail(dumped)
     if dumped["SIZER_ROOT"] != str(tree / "ecc-sizer"):
         fail(dumped)
@@ -1811,7 +1826,8 @@ def test_nightly_reuses_stable_oss(h: Harness) -> None:
     dumped = read_wrapper_env(bindir / "ecc", env)
     if dumped["OSS"] != str(data / "tools" / "oss-cad-suite" / "20260827"):
         fail(dumped)
-    if dumped["PDK"] != str(data / "nightly" / tag / "pdk"):
+    pdk = str(data / "nightly" / tag / "pdk")
+    if dumped["ECC_PDK_ROOT"] != pdk or dumped["CHIPCOMPILER_ICS55_PDK_ROOT"] != pdk:
         fail(dumped)
 
 
