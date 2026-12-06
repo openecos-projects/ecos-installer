@@ -43,11 +43,11 @@
         "name": "ecc-fe",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "3afef5671a87c98b6c0a1f90f081d27ab0442ab2b9ad9824cedee39acc0f0d10",
-        "size": 22497841,
+        "sha256_hex": "64fa3971dc080b8a0cfd7d5ebcca0096b5a0d5a24fa507dca09f227dbb8d4254",
+        "size": 24520337,
         "src": {
             "name": null,
-            "sha256": "sha256-Ov71ZxqHyYtsCh+Q8IHSerBEKrK5rZgkzt7jmswPDRA=",
+            "sha256": "sha256-ZPo5cdwIC4oM/X1evMoAlrWg1aJPpQfcoJ8ifbuNQlQ=",
             "type": "url",
             "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-latest/ecc-fe-latest.tar.gz"
         },
@@ -61,11 +61,11 @@
         "name": "ecc-fe-cpu-rtl",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "afae66cc8c7cf0dfc954e8fee710b29a3e19c9d6cebdd4731140fcee71ee1a51",
-        "size": 1527780,
+        "sha256_hex": "1f335eb39609f54b4138317940e490aaf763aa61ceb92cd872c628ebbe3f8a3d",
+        "size": 1527657,
         "src": {
             "name": null,
-            "sha256": "sha256-r65mzIx88N/JVOj+5xCymj4ZydbOvdRzEUD87nHuGlE=",
+            "sha256": "sha256-HzNes5YJ9UtBODF5QOSQqvdjqmHOuSzYcsYo674/ij0=",
             "type": "url",
             "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-cpu-rtl-latest/ecc-fe-cpu-rtl-latest.tar.gz"
         },
@@ -79,11 +79,11 @@
         "name": "ecc-fe-difftest-ref",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "99aa42e058586a059d76de1bf6171e3a5d2866374afc2f26d340e3876cc7112e",
-        "size": 20658948,
+        "sha256_hex": "0b12c6fe612c643dce3eeedfd78e5f7a3eb042b261786bff1acbc2caa744e5c2",
+        "size": 20658928,
         "src": {
             "name": null,
-            "sha256": "sha256-mapC4FhYagWddt4b9hceOl0oZjdK/C8m00Djh2zHES4=",
+            "sha256": "sha256-CxLG/mEsZD3OPu7f145fej6wQrJheGv/GsvCyqdE5cI=",
             "type": "url",
             "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-difftest-ref-latest/ecc-fe-difftest-ref-latest.tar.gz"
         },
@@ -97,11 +97,11 @@
         "name": "ecc-fe-examples",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "e110ee43c47cf0cf4a0d41d62332adaff46d4cb5e0fd21a1d19ccaa372eb43a7",
-        "size": 11202,
+        "sha256_hex": "3ee512f204fb020ba33145648d28ed2f34a3ca27c02edb9a6979af4cdabf65a3",
+        "size": 11204,
         "src": {
             "name": null,
-            "sha256": "sha256-4RDuQ8R88M9KDUHWIzKtr/RtTLXg/SGh0ZzKo3LrQ6c=",
+            "sha256": "sha256-PuUS8gT7AgujMUVkjSjtLzSjyifALtuaaXmvTNq/ZaM=",
             "type": "url",
             "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-examples-latest/ecc-fe-examples-latest.tar.gz"
         },
@@ -115,11 +115,11 @@
         "name": "ecc-fe-soc-ysyx-am",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "2d2992544b4136a2e51071ce5b627f57c3526dfba9af2808d207d5f3346f8b28",
-        "size": 464520,
+        "sha256_hex": "489258121d69e2ab5891c4d1ce84b8b9ed210056d0aee779df83e2fc2cb44966",
+        "size": 464785,
         "src": {
             "name": null,
-            "sha256": "sha256-LSmSVEtBNqLlEHHOW2J/V8NSbfuprygI0gfV8zRviyg=",
+            "sha256": "sha256-SJJYEh1p4qtYkcTRzoS4ue0hAFbQrud534Pi/Cy0SWY=",
             "type": "url",
             "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-soc-ysyx-am-latest/ecc-fe-soc-ysyx-am-latest.tar.gz"
         },

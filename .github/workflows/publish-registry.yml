@@ -28,7 +28,9 @@ jobs:
       - name: Build registry JSON
         run: nix build .#tool-registry
       - name: Check registry URLs
-        run: nix run .#check-registry-urls -- result
+        run: |
+          nix build .#upstream-registry -o upstream
+          nix run .#check-registry-urls -- upstream
       - name: Record output checksum
         id: hash
         run: echo "sha256=$(sha256sum result | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -158,3 +160,8 @@ jobs:
             gh pr create --repo Emin017/ecos-registry --base main --head bot/tool-registry-sync \
               --title "Sync tool-registry.json from ecos-release" --body-file "$body"
           fi
+  verify-publication:
+    needs: [build, sync-legacy-pr]
+    uses: ./.github/workflows/verify-urls.yml
+    with:
+      expected_sha: ${{ needs.build.outputs.sha256 }}

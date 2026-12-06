@@ -1,0 +1,31 @@
+[
+  {
+    "platforms": {
+      "linux-x86_64": {
+        "cnb_url": "https://cnb.cool/ecoslab/ecc/-/releases/download/v0.1.0-alpha.12/ecc-cli-linux-x86_64.tar.gz",
+        "sha256": "fb63d96bf83e999ace04c1d21c2e0767ab5452875651b7ccc5ddb9610c8180aa",
+        "size": 513976534,
+        "url": "https://github.com/openecos-projects/ecc/releases/download/v0.1.0-alpha.12/ecc-cli-linux-x86_64.tar.gz"
+      }
+    },
+    "requires": [
+      "tool:yosys",
+      "pdk:ics55"
+    ],
+    "version": "0.1.0-alpha.12"
+  },
+  {
+    "version": "0.1.0-alpha.11",
+    "requires": [
+      "tool:yosys",
+      "pdk:ics55"
+    ],
+    "platforms": {
+      "linux-x86_64": {
+        "url": "https://github.com/openecos-projects/ecc/releases/download/v0.1.0-alpha.11/ecc-cli-linux-x86_64.tar.gz",
+        "sha256": "ef34c53631c902bc6f4a99ec08fcaf2a5815e2d59acb68849ce6895c69e08dba",
+        "size": 513992667
+      }
+    }
+  }
+]

@@ -3,7 +3,20 @@
 let
   inherit (semver) parse compare;
 
-  versionedKey = tag: "installers/ecc/${tag}/ecc-installer.sh";
+  revision =
+    text:
+    let
+      lines = builtins.filter (lib.hasPrefix "INSTALLER_REVISION=") (lib.splitString "\n" text);
+      m = builtins.match ''INSTALLER_REVISION="(0|[1-9][0-9]*)"'' (builtins.head lines);
+    in
+    if lines == [ ] then
+      0
+    else if builtins.length lines != 1 || m == null then
+      throw "invalid INSTALLER_REVISION"
+    else
+      lib.toInt (builtins.head m);
+
+  versionedKey = tag: rev: "installers/ecc/${tag}/r${toString rev}/ecc-installer.sh";
   latestKey = "installers/ecc/latest/ecc-installer.sh";
 
   versionedHeaders = {
@@ -43,7 +56,7 @@ let
       incoming = parse (extractVersion candidate);
     in
     if currentLatest == null then
-      builtins.seq incoming "advance"
+      builtins.seq incoming (builtins.seq (revision candidate) "advance")
     else
       let
         currentVersion =
@@ -51,7 +64,9 @@ let
             v = extractVersion currentLatest;
           in
           parse v;
-        cmp = compare incoming currentVersion;
+        versionCmp = compare incoming currentVersion;
+        cmp =
+          if versionCmp == 0 then lib.compare (revision candidate) (revision currentLatest) else versionCmp;
       in
       if cmp < 0 then
         "keep"

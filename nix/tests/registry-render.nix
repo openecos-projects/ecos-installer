@@ -242,8 +242,32 @@ let
       && builtins.length registry.pdks == 1
       && builtins.length registry.mpcs == 1;
     singleVersion = builtins.all (entity: builtins.length entity.versions == 1) (
-      registry.tools ++ registry.mpcs
+      (builtins.filter (t: t.name != "ecc") registry.tools) ++ registry.mpcs
     );
+    supportedEcc =
+      let
+        versions = (builtins.head (builtins.filter (t: t.name == "ecc") registry.tools)).versions;
+        ids = map (v: v.version) versions;
+        supported = builtins.fromJSON (builtins.readFile ../modules/core/ecc-supported.json);
+      in
+      builtins.head ids == model.ecc.version
+      && ids == lib.unique ids
+      && builtins.all (
+        v:
+        builtins.any (
+          entry:
+          entry.version == v.version
+          && entry.platforms.linux-x86_64.sha256 == v.platforms.linux-x86_64.sha256
+          && entry.platforms.linux-x86_64.size == v.platforms.linux-x86_64.size
+        ) versions
+      ) supported;
+    frontendSnapshots = builtins.all (
+      t:
+      let
+        p = (builtins.head t.versions).platforms.linux-x86_64;
+      in
+      lib.hasPrefix "https://release.openecos.com/tools/assets/${p.sha256}/" p.url && !(p ? metadata_url)
+    ) (builtins.filter (t: lib.hasPrefix "ecc-fe" t.name) registry.tools);
     noSizerEntity = builtins.all (t: t.name != "ecc-sizer") registry.tools;
     allEntitiesPresent =
       builtins.sort builtins.lessThan (map (t: t.name) registry.tools) == [
@@ -378,7 +402,7 @@ let
     test -s "$json"
     jq -e '.schema_version == 2' "$json"
     jq -e '(.tools | length) == 12 and (.pdks | length) == 1 and (.mpcs | length) == 1' "$json"
-    jq -e 'all(.tools[], .mpcs[]; (.versions | length) == 1)' "$json"
+    jq -e 'all((.tools[] | select(.name != "ecc")), .mpcs[]; (.versions | length) == 1)' "$json"
     jq -e '[.tools[].name] | (index("ecc") and index("yosys") and index("kepler-formal") and (index("ecc-sizer") | not))' "$json"
     jq -e '[.tools[].name] | sort == ["ecc", "ecc-fe", "ecc-fe-cpu-rtl", "ecc-fe-difftest-ref", "ecc-fe-examples", "ecc-fe-soc-ysyx-am", "kepler-formal", "riscv-toolchain", "slang", "surfer", "verilator", "yosys"]' "$json"
     jq -e '[.tools[] | select(.name == "kepler-formal") | .category] == ["formal"]' "$json"

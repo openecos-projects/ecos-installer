@@ -17,5 +17,5 @@ jobs:
         run: nix flake check
       - name: Check registry URLs
         run: |
-          nix build .#tool-registry
+          nix build .#upstream-registry
           nix run .#check-registry-urls -- result

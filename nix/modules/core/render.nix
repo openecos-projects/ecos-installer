@@ -2,7 +2,7 @@
 # (the installer text and the registry attrset). Absorbs the former
 # nix/release/{installer,registry}.nix functions; with everything inside
 # the module system, lib comes from the module arguments.
-{ ... }:
+{ self, ... }:
 
 {
   perSystem =
@@ -53,7 +53,9 @@
 
       from = builtins.attrNames mapping;
       to = builtins.attrValues mapping;
-      rendered = builtins.replaceStrings from to ecos.template;
+      rendered = builtins.replaceStrings (from ++ [ "@INSTALLER_REVISION@" ]) (
+        to ++ [ (toString self.lastModified) ]
+      ) ecos.template;
       leftover = builtins.filter (k: lib.hasInfix k rendered) from;
       leftoverAny = builtins.any (line: builtins.match ".*@[A-Z][A-Z0-9_]*@.*" line != null) (
         lib.splitString "\n" rendered
@@ -84,6 +86,7 @@
         // optionalStringField tool.metadataUrl "metadata_url"
         // optionalStringField tool.stripPrefix "strip_prefix";
 
+      supportedEcc = builtins.fromJSON (builtins.readFile ./ecc-supported.json);
       toolEntity = tool: {
         name = tool.name;
         display_name = tool.displayName;
@@ -96,7 +99,8 @@
             platforms.${tool.platform} = platformEntry tool;
             requires = tool.requires;
           }
-        ];
+        ]
+        ++ lib.optionals (tool.name == "ecc") (builtins.filter (v: v.version != tool.version) supportedEcc);
       };
 
       # The installer model keeps the PDK version's leading "v" (it is part of
@@ -212,9 +216,35 @@
         )
       );
 
+      isFrontend = tool: tool.name == "ecc-fe" || lib.hasPrefix "ecc-fe-" tool.name;
+      assetKey = asset: "tools/assets/${asset.sha256}/${builtins.baseNameOf asset.url}";
+      frontendAssets = map (tool: {
+        inherit (tool) url sha256 size;
+        key = assetKey tool;
+      }) (builtins.filter isFrontend model.tools);
+      freezeFrontend =
+        entity:
+        if !(isFrontend entity) then
+          entity
+        else
+          let
+            freeze =
+              v:
+              v
+              // {
+                platforms = lib.mapAttrs (
+                  _: asset:
+                  (removeAttrs asset [ "metadata_url" ])
+                  // {
+                    url = "https://release.openecos.com/${assetKey asset}";
+                  }
+                ) v.platforms;
+              };
+          in
+          entity // { versions = map freeze entity.versions; };
       registry = {
         schema_version = 2;
-        tools = tools;
+        tools = map freezeFrontend tools;
         pdks = [ pdkEntity ];
         mpcs = [ mpcEntity ];
       };
@@ -222,6 +252,10 @@
     {
       ecos = {
         inherit generated registry;
+        upstreamRegistry = pkgs.writeText "upstream-registry.json" (
+          builtins.toJSON (registry // { inherit tools; })
+        );
+        frontendAssets = pkgs.writeText "frontend-assets.json" (builtins.toJSON frontendAssets);
         eccInstaller = pkgs.writeTextFile {
           name = "ecc-installer.sh";
           executable = true;

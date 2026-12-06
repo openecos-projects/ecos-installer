@@ -17,6 +17,7 @@ has_local 2>/dev/null || alias local=typeset
 set -u
 
 APP_NAME="ecc"
+INSTALLER_REVISION="@INSTALLER_REVISION@"
 ECC_VERSION="@ECC_VERSION@"
 ECC_TAG="@ECC_TAG@"
 ECC_ASSET_NAME="@ECC_ASSET_NAME@"
@@ -79,7 +80,7 @@ usage() {
     cat <<EOF
 ecc-installer.sh
 
-The installer for ECC ${ECC_VERSION}
+The installer for ECC ${ECC_VERSION} (revision ${INSTALLER_REVISION})
 
 USAGE:
     ecc-installer.sh [OPTIONS]

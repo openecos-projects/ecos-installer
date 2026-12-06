@@ -54,7 +54,24 @@ assert
 assert !rejectDiff.success;
 assert !rejectMalformed.success;
 assert !rejectMalformedCandidate.success;
-assert publish.versionedKey "v0.1.0-alpha.11" == "installers/ecc/v0.1.0-alpha.11/ecc-installer.sh";
+assert
+  publish.versionedKey "v0.1.0-alpha.11" 1 == "installers/ecc/v0.1.0-alpha.11/r1/ecc-installer.sh";
+assert
+  publish.decide {
+    currentLatest = ''ECC_VERSION="1.0.0"'';
+    candidate = ''
+      ECC_VERSION="1.0.0"
+      INSTALLER_REVISION="2"'';
+  } == "advance";
+assert
+  publish.decide {
+    currentLatest = ''
+      ECC_VERSION="1.0.0"
+      INSTALLER_REVISION="10"'';
+    candidate = ''
+      ECC_VERSION="1.0.0"
+      INSTALLER_REVISION="2"'';
+  } == "keep";
 assert publish.latestKey == "installers/ecc/latest/ecc-installer.sh";
 pkgs.runCommand "ecos-release-publish-check" { } ''
   set -euo pipefail

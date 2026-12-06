@@ -33,6 +33,34 @@ key="tools/registry.json"
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
+# The artifact and source mapping must originate from the same checkout.
+cmp "$TOOL_REGISTRY" "$registry"
+jq -r '.[] | [.key, .url, .sha256, .size] | @tsv' "$FRONTEND_ASSETS" >"$workdir/assets"
+while IFS=$'\t' read -r object source digest size; do
+  public="${OSS_PUBLIC_BASE}/${object}"
+  file="$workdir/asset"
+  status="$(curl -sSL -o "$file" -w '%{http_code}' "$public")"
+  case "$status" in
+  200) ;;
+  404)
+    curl -fsSL --retry 3 "$source" -o "$file"
+    echo "$digest  $file" | sha256sum --check --status
+    test "$(stat -c %s "$file")" = "$size"
+    # An overlapping or retried upload is safe if the public bytes agree.
+    if ! put_object "$object" "$file" application/gzip 'public, max-age=31536000, immutable' 1; then
+      echo "checking existing object at $public" >&2
+    fi
+    curl -fsSL --retry 3 "$public" -o "$file"
+    ;;
+  *)
+    echo "reading $public failed: HTTP $status" >&2
+    exit 1
+    ;;
+  esac
+  echo "$digest  $file" | sha256sum --check --status
+  test "$(stat -c %s "$file")" = "$size"
+done <"$workdir/assets"
+
 put_object "$key" "$registry" "application/json" "no-cache" 0
 
 # Compare exact bytes: routing a body through a shell variable strips the

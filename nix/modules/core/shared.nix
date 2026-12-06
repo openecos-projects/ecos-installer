@@ -21,6 +21,8 @@ in
       generated = lib.mkOption { type = lib.types.str; };
       registry = lib.mkOption { type = lib.types.raw; };
       eccInstaller = lib.mkOption { type = lib.types.package; };
+      upstreamRegistry = lib.mkOption { type = lib.types.package; };
+      frontendAssets = lib.mkOption { type = lib.types.package; };
       toolRegistry = lib.mkOption { type = lib.types.package; };
     };
   };

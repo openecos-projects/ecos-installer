@@ -6,60 +6,43 @@ on:
         description: Exact ECC tag to publish, for example v0.1.0-alpha.11
         required: true
         type: string
-  # Auto-publish after a bump merge: only when the ecc lock version changed
-  # (the installer's version identity is the ecc version; other components'
-  # drift never triggers this). The change check compares the ecc version
-  # against the previous commit, which covers squash and merge commits.
   push:
     branches:
       - main
     paths:
+      - templates/**
+      - nix/toolchain.toml
       - nix/_sources/generated.json
+      - nix/model/**
+      - nix/modules/core/**
+      - flake.lock
+      - flake.nix
+      - .github/workflows/publish-installer.yml
 concurrency:
   group: installer-publication
   cancel-in-progress: false
 permissions:
   contents: read
 jobs:
-  # Keep detection in an ungated job so the installer-deploy approval is only
-  # requested when there is actually something to publish.
   resolve:
-    name: Resolve tag and decide
+    name: Resolve ECC tag
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
-      proceed: ${{ steps.resolve.outputs.proceed }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 2
-      - name: Resolve tag
-        id: resolve
+      - uses: actions/checkout@v7
+      - id: resolve
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-            echo "proceed=true" >> "$GITHUB_OUTPUT"
-          else
-            # The lock file may not exist on the parent commit at all (the
-            # merge that introduced the lock-driven layout).
-            before="$(git show HEAD~1:nix/_sources/generated.json 2>/dev/null | jq -r '.ecc.version // empty')" || before=""
-            now="$(jq -r .ecc.version nix/_sources/generated.json)"
-            echo "ecc lock version: $before -> $now"
-            if [ "$before" = "$now" ]; then
-              echo "ecc version unchanged; skipping publish"
-              echo "proceed=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "tag=$now" >> "$GITHUB_OUTPUT"
-              echo "proceed=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
+          tag="${REQUESTED_TAG:-$(jq -r .ecc.version nix/_sources/generated.json)}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.-]+)?$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
   # Check, build, and upload the installer before anyone approves anything, so
   # the reviewer can download the exact bytes that will be published.
   build:
     name: Check and build installer
     needs: resolve
-    if: needs.resolve.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -68,7 +51,9 @@ jobs:
         uses: ./.github/actions/setup-nix
       - name: Pin ECC tag (manual dispatch only)
         if: github.event_name == 'workflow_dispatch'
-        run: nix run .#update-ecc -- ${{ needs.resolve.outputs.tag }}
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: nix run .#update-ecc -- "$TAG"
       - name: Run flake checks
         run: nix flake check
       - name: Build installer

@@ -70,6 +70,7 @@ GDS_SPECS = (
     ),
 )
 PLACEHOLDERS = (
+    "INSTALLER_REVISION",
     "ECC_VERSION",
     "ECC_TAG",
     "ECC_ASSET_NAME",
@@ -579,6 +580,7 @@ def render_installer(
             )
         )
     mapping = {
+        "INSTALLER_REVISION": "1",
         "ECC_VERSION": version,
         "ECC_TAG": f"v{version}",
         "ECC_ASSET_NAME": ecc.name,
