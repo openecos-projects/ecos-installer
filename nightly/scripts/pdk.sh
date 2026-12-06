@@ -1,14 +1,4 @@
-# pdk nightly recipe: assembles the ICS55 PDK into a single installable
-# tarball. Upstream ships the PDK split (git-archive base plus seven release
-# packages); this recipe repackages the newest release that carries the full
-# package set into icsprout55-pdk-<version>.tar.gz, using the exact layout
-# the installer produces (base stripped to the root, packages extracted into
-# their dest paths) and validating the same tech/cell/liberty file list.
-#
-# The package set and validation paths come from $NIGHTLY_PDK_MANIFEST, a
-# projection of toolchain.toml rendered by nix/modules/nightly.nix, so the
-# recipe never drifts from the lock-driven installer layout. All downloads
-# are public and anonymous.
+# Assemble the installer-locked ICS55 main tree and its verified 9T release packages.
 
 # Extract with the installer's extract_archive semantics: no ownership or
 # permission preservation, and only regular files, dirs, and symlinks
@@ -34,29 +24,18 @@ nightly_recipe_pdk() (
   # Cleanup is best-effort: a leftover workdir must not fail a green run.
   trap 'rm -rf "$workdir" 2>/dev/null || nightly_log "warning: could not clean $workdir"' EXIT
 
-  up="$(nightly_pdk_upstream)"
-  tag="${up%% *}"
-  commit="${up#* }"
-  version="${tag#v}"
+  commit="$(jq -er '.version' "$NIGHTLY_PDK_MANIFEST")"
+  version="$commit"
 
   if ! nightly_tool_should_build "$tool" "$commit"; then
     exit 0
   fi
   nightly_log "assembling ICS55 PDK ${version} (${commit})"
 
-  # Interpolate the toolchain.toml templates: {version} keeps the leading v,
-  # {version^} drops it.
-  nightly_pdk_interp() {
-    local t="$1"
-    t="${t//"{version^}"/"$version"}"
-    t="${t//"{version}"/"$tag"}"
-    printf '%s\n' "$t"
-  }
-
-  # Base: git archive of the release tag, stripped to the root.
-  base_url="$(nightly_pdk_interp "$(jq -r '.base.urlTemplate' "$NIGHTLY_PDK_MANIFEST")")"
-  top_expected="$(nightly_pdk_interp "$(jq -r '.base.stripPrefix' "$NIGHTLY_PDK_MANIFEST")")"
+  base_url="$(jq -er '.base.url' "$NIGHTLY_PDK_MANIFEST")"
+  top_expected="$(jq -er '.base.stripPrefix' "$NIGHTLY_PDK_MANIFEST")"
   curl -fsSL --retry 3 --retry-delay 5 "$base_url" -o "$workdir/base.tar.gz"
+  echo "$(jq -er '.base.sha256' "$NIGHTLY_PDK_MANIFEST")  $workdir/base.tar.gz" | sha256sum -c -
   nightly_pdk_extract "$workdir/base.tar.gz" "$workdir/base-x"
   [ -d "$workdir/base-x/$top_expected" ] ||
     nightly_die "base archive top directory is not ${top_expected} (GitHub archive layout changed?)"
@@ -67,16 +46,21 @@ nightly_recipe_pdk() (
   # installer's extract_archive semantics).
   while read -r pkg; do
     [ -n "$pkg" ] || continue
-    id="$(printf '%s' "$pkg" | jq -r '.id')"
-    url="$(nightly_pdk_interp "$(printf '%s' "$pkg" | jq -r '.urlTemplate')")"
+    id="$(printf '%s' "$pkg" | jq -r '.name')"
+    url="$(jq -er '.url' <<<"$pkg")"
     dest="$(printf '%s' "$pkg" | jq -r '.dest')"
     [ -n "$dest" ] || nightly_die "pdk package ${id} has no dest"
     nightly_log "pdk package ${id} -> ${dest}"
     mkdir -p "$stage/$dest"
     curl -fsSL --retry 3 --retry-delay 5 "$url" -o "$workdir/pkg.tar.bz2" || nightly_die "download failed: ${url}"
+    digest="$(jq -er '.sha256' <<<"$pkg")"
+    echo "$digest  $workdir/pkg.tar.bz2" | sha256sum -c -
+    awk -v name="$id" -v hash="$digest" '$2 == name && $1 == hash {found=1} END {exit !found}' "$stage/release-assets.sha256" ||
+      nightly_die "digest for $id differs from PDK main"
     nightly_pdk_extract "$workdir/pkg.tar.bz2" "$stage/$dest"
   done <<<"$(jq -c '.packages[]' "$NIGHTLY_PDK_MANIFEST")"
 
+  [[ "$(cat "$stage/VERSION")" == "ics55-v2" ]] || nightly_die "unsupported PDK main VERSION"
   # Validate the assembled tree against the installer's file list.
   while read -r rel; do
     [ -n "$rel" ] || continue

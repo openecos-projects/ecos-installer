@@ -171,48 +171,9 @@ nightly_tag_commit() {
   fi
 }
 
-# Print "<tag> <target_commitish>" of the newest icsprout55-pdk release that
-# carries the full package set (per $NIGHTLY_PDK_MANIFEST); older tags are
-# tried in order when a newer one is incomplete.
-nightly_pdk_upstream() {
-  local repo expected releases
-  repo="$(nightly_tool_repo pdk)"
-  expected="$(jq -r '.assetNames[]' "$NIGHTLY_PDK_MANIFEST")"
-  releases="$(nightly_gh api "repos/${repo}/releases?per_page=100" --paginate \
-    --jq '.[] | select(.draft == false) | [.tag_name, .target_commitish, ([.assets[].name] | join(" "))] | @tsv')" ||
-    nightly_die "could not list releases on ${repo}"
-  # Candidates newest-version-first: the API order is not version order, and
-  # a page window could otherwise hide the newest complete release.
-  local tags tag line assets missing name commit
-  tags="$(printf '%s\n' "$releases" | cut -f1 | nightly_sort_tags_desc)"
-  while IFS= read -r tag; do
-    [ -n "$tag" ] || continue
-    line="$(printf '%s\n' "$releases" | awk -F'\t' -v t="$tag" '$1 == t')"
-    assets="$(printf '%s' "$line" | cut -f3)"
-    missing=0
-    while read -r name; do
-      [ -n "$name" ] || continue
-      case " $assets " in
-      *" $name "*) ;;
-      *) missing=1 ;;
-      esac
-    done <<<"$expected"
-    if [ "$missing" -eq 0 ]; then
-      # target_commitish is the branch name when the release was published
-      # targeting a branch; resolve the tag to an exact commit instead.
-      commit="$(nightly_tag_commit "$repo" "$tag")"
-      printf '%s %s\n' "$tag" "$commit"
-      return 0
-    fi
-    nightly_log "pdk: release $tag lacks some packages; trying an older one"
-  done <<<"$tags"
-  nightly_die "no complete PDK release found on ${repo}"
-}
-
 # The commit a tool's nightly is allowed to build. ecc is gated on its
 # repository's nightly CI check (ci.yml on a schedule); kepler-formal follows
-# its own repository's latest nightly build; the pdk follows its newest
-# complete release tag; everything else tracks the default-branch HEAD.
+# its own repository's latest nightly build; the PDK follows the installer lock for upstream main; everything else tracks the default-branch HEAD.
 nightly_effective_head() {
   local tool="$1" repo="$2"
   case "$tool" in
@@ -231,9 +192,7 @@ nightly_effective_head() {
     printf '%s\n' "${up#* }"
     ;;
   pdk)
-    local up
-    up="$(nightly_pdk_upstream)"
-    printf '%s\n' "${up#* }"
+    jq -er '.version' "$NIGHTLY_PDK_MANIFEST"
     ;;
   *)
     nightly_resolve_head "$repo"

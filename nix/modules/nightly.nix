@@ -25,24 +25,26 @@
       # eval time in model.nix); injecting the raw toolchain.nightly values
       # would bypass that check.
       nightlyModel = config.ecos.model.nightly;
-      pdkPkgs = toolchain.pdk_pkg;
-      basePkg = lib.findFirst (p: p.kind == "base") null pdkPkgs;
+      pdk = config.ecos.model.pdk;
       pdkManifest = pkgs.writeText "nightly-pdk-manifest.json" (
         builtins.toJSON {
-          repo = "openecos-projects/icsprout55-pdk";
-          base = {
-            urlTemplate = basePkg.url_template;
-            stripPrefix = basePkg.strip_prefix;
-          };
+          inherit (pdk) version;
+          base = { inherit (pdk.base) url sha256 stripPrefix; };
           packages = map (p: {
-            id = p.id;
-            urlTemplate = p.url_template;
-            dest = p.dest or "";
-          }) (builtins.filter (p: p.kind != "base") pdkPkgs);
-          assetNames = map (p: builtins.baseNameOf p.url_template) (
-            builtins.filter (p: p.kind != "base") pdkPkgs
-          );
-          verifyPaths = [ toolchain.pdk.tech_lef ] ++ toolchain.pdk.cell_lefs ++ toolchain.pdk.liberty_files;
+            inherit (p)
+              name
+              url
+              dest
+              sha256
+              ;
+          }) pdk.assets;
+          verifyPaths = [
+            pdk.techLef
+            "VERSION"
+          ]
+          ++ pdk.cellLefs
+          ++ pdk.libertyFiles
+          ++ pdk.rcxFiles;
         }
       );
 

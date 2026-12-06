@@ -447,6 +447,22 @@ let
     techLef = requireRelative "tech lef" (pdkSection.tech_lef or "");
     cellLefs = cellLefs;
     libertyFiles = libertyFiles;
+    rcxFiles =
+      lib.concatMap
+        (
+          corner:
+          map (ext: "techfile/ICsprout55_${corner}.${ext}") [
+            "tech"
+            "captab"
+          ]
+        )
+        [
+          "TYP"
+          "Cbest"
+          "Cworst"
+          "RCbest"
+          "RCworst"
+        ];
     assets = assets;
   };
 
@@ -684,9 +700,9 @@ let
   ) toolModels;
 
   libertyNames = [
-    "ics55_LLSC_H7CH_liberty.tar.bz2"
-    "ics55_LLSC_H7CL_liberty.tar.bz2"
-    "ics55_LLSC_H7CR_liberty.tar.bz2"
+    "ICsprout55_SC9T_BASIC_HVT_liberty_nldm.tar.bz2"
+    "ICsprout55_SC9T_BASIC_LVT_liberty_nldm.tar.bz2"
+    "ICsprout55_SC9T_BASIC_SVT_liberty_nldm.tar.bz2"
   ];
 
   model = {

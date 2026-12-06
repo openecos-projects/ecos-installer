@@ -177,7 +177,7 @@ componentEntry allowed label doc = do
         eCnbUrlTemplate = cnbT,
         eNameTemplate = nameT,
         eNeedsCnb = needsCnb,
-        ePinned = False
+        ePdkPackage = False
       }
 
 pkgRuleFields :: [Text]
@@ -186,8 +186,8 @@ pkgRuleFields = ["id", "kind", "url_template", "cnb_url_template", "name_templat
 pkgKinds :: [Text]
 pkgKinds = ["base", "liberty", "gds"]
 
-pkgEntry :: Text -> Map.Map Text Value -> Decode Entry
-pkgEntry pdkManual pkg = do
+pkgEntry :: SrcRule -> Map.Map Text Value -> Decode Entry
+pkgEntry pdkSrc pkg = do
   pkgId <- reqStr "pdk_pkg" pkg "id"
   let label = "pdk_pkg:" <> pkgId
   closedSet label pkgRuleFields pkg
@@ -203,13 +203,13 @@ pkgEntry pdkManual pkg = do
   pure
     Entry
       { eId = ComponentId pkgId,
-        eSrc = SrcManual pdkManual,
+        eSrc = pdkSrc,
         eVersionMap = VmIdentity,
         eUrlTemplate = urlT,
         eCnbUrlTemplate = cnbT,
         eNameTemplate = nameT,
         eNeedsCnb = needsCnb,
-        ePinned = True
+        ePdkPackage = True
       }
 
 pdkRuleFields :: [Text]
@@ -235,9 +235,6 @@ loadRules path = do
     pdk <- reqTable "pdk" doc "pdk"
     closedSet "pdk" pdkRuleFields pdk
     pdkSrc <- decodeSrc "pdk" pdk
-    pdkManual <- case pdkSrc of
-      SrcManual v -> Right v
-      _ -> err "[pdk].src" "must be manual (the PDK collection pins one version for all packages)"
     let eccLike = metadataFields ++ ruleFields
         toolLike = eccLike ++ ["metadata_url", "platform"]
         mpcFields = ["id", "display_name", "description", "category", "homepage", "platform", "src", "version_map", "url_template", "strip_prefix", "update_source"]
@@ -247,7 +244,7 @@ loadRules path = do
     tools <- mapM (\k -> componentEntry toolLike k doc) toolSections
     mpc <- componentEntry mpcFields "mpc-frame" doc
     pkgs <- case Map.lookup "pdk_pkg" doc of
-      Just (Array xs) -> mapM (\case Table t -> pkgEntry pdkManual t; _ -> err "pdk_pkg" "entries must be tables") xs
+      Just (Array xs) -> mapM (\case Table t -> pkgEntry pdkSrc t; _ -> err "pdk_pkg" "entries must be tables") xs
       Just _ -> err "pdk_pkg" "must be an array of tables"
       Nothing -> err "pdk_pkg" "missing [[pdk_pkg]] tables"
     let allEntries = [ecc, oss, sizer] ++ tools ++ [mpc] ++ pkgs

@@ -149,7 +149,11 @@ let
     (mustFail "orphan-pkg" (
       tryModel (
         withSection "pdk" (
-          p: p // { requires = builtins.filter (dep: dep != "pdk_pkg:ics55_LLSC_H7CR_gds") p.requires; }
+          p:
+          p
+          // {
+            requires = builtins.filter (dep: dep != "pdk_pkg:ICsprout55_SC9T_BASIC_SVT_gds") p.requires;
+          }
         )
       )
     ))
@@ -177,16 +181,20 @@ let
       )
     ))
     (mustFail "absolute-dest" (
-      tryModel (withPkgs (mapPkg "ics55_LLSC_H7CH_liberty" (pkg: pkg // { dest = "/absolute"; })))
+      tryModel (
+        withPkgs (mapPkg "ICsprout55_SC9T_BASIC_HVT_liberty_nldm" (pkg: pkg // { dest = "/absolute"; }))
+      )
     ))
     (mustFail "traversal-dest" (
-      tryModel (withPkgs (mapPkg "ics55_LLSC_H7CH_liberty" (pkg: pkg // { dest = "../evil"; })))
+      tryModel (
+        withPkgs (mapPkg "ICsprout55_SC9T_BASIC_HVT_liberty_nldm" (pkg: pkg // { dest = "../evil"; }))
+      )
     ))
     (mustFail "same-dest-same-kind" (
       tryModel (
         withPkgs (
-          mapPkg "ics55_LLSC_H7CL_liberty" (
-            pkg: pkg // { dest = "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CH"; }
+          mapPkg "ICsprout55_SC9T_BASIC_LVT_liberty_nldm" (
+            pkg: pkg // { dest = "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT"; }
           )
         )
       )
@@ -289,13 +297,8 @@ let
     yosysProjectsFromOss = builtins.any (
       t: t.name == "yosys" && (builtins.head t.versions).version == model.ossCadSuite.version
     ) registry.tools;
-    publicPdkVersions =
-      map (entry: entry.version) pdkVersions == [
-        "2.0.0"
-        "1.10.103"
-        "1.10.102"
-      ];
-    pdkVersionStripsV = pdkVersion.version == "1.10.102" && model.pdk.version == "v1.10.102";
+    publicPdkVersions = map (entry: entry.version) pdkVersions == [ model.pdk.version ];
+    pinnedMainPdk = builtins.match "[0-9a-f]{40}" pdkVersion.version != null;
     pdkPackagesShape =
       let
         expectedKeys = [
@@ -407,10 +410,7 @@ let
     jq -e '[.tools[].name] | sort == ["ecc", "ecc-fe", "ecc-fe-cpu-rtl", "ecc-fe-difftest-ref", "ecc-fe-examples", "ecc-fe-soc-ysyx-am", "kepler-formal", "riscv-toolchain", "slang", "surfer", "verilator", "yosys"]' "$json"
     jq -e '[.tools[] | select(.name == "kepler-formal") | .category] == ["formal"]' "$json"
     jq -e '[.pdks[].id] == ["ics55"] and [.mpcs[].id] == ["mpc-frame"]' "$json"
-    jq -e '[.pdks[0].versions[].version] == ["2.0.0", "1.10.103", "1.10.102"]' "$json"
-    jq -e 'all(.pdks[0].versions[:2][].platforms["all-platform"];
-      (.packages | length) == 7 and
-      (.url | startswith("https://github.com/openecos-projects/icsprout55-pdk/releases/download/")))' "$json"
+    jq -e '(.pdks[0].versions | length == 1) and (.pdks[0].versions[0].version | test("^[a-f0-9]{40}$"))' "$json"
     jq -e '.pdks[0].versions[-1] | (has("requires") | not)' "$json"
     jq -e '.pdks[0].versions[-1].platforms["all-platform"] | (has("post_install") or has("supplemental_assets") | not)' "$json"
     jq -e '(.pdks[0].versions[-1].platforms["all-platform"].packages | length) == 7' "$json"

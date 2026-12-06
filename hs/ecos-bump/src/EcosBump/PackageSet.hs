@@ -6,8 +6,7 @@
 -- All entries are always defined; selection happens through nvfetcher's
 -- filterRegex (non-selected entries become TemporaryStale and reuse their
 -- seeded versions). forceFetch is attached only to mutable -latest entries
--- inside the current selection, and PermanentStale only to the pinned
--- pdk_pkg packages.
+-- inside the current selection. PDK packages follow the shared main-branch source.
 module EcosBump.PackageSet (buildPackageSet) where
 
 import Data.Default (def)
@@ -40,23 +39,17 @@ buildPackageSet entries mpin selection lockSrcs = mapM_ defineEntry entries
                   `fetchCnb` (\(Version v) -> interpolate t v (applyVersionMap (eVersionMap e) v))
               )
                 `andThen` pure forceVal
-                `andThen` pure staleVal
             )
         _ ->
           define
             ( (package (unComponentId (eId e)) `src` versionSource e `fetch` fetcherFor e)
                 `andThen` pure forceVal
-                `andThen` pure staleVal
             )
       where
         forceVal =
           if isMutable e && eId e `elem` selection
             then ForceFetch
             else NoForceFetch
-        staleVal =
-          if ePinned e
-            then PermanentStale
-            else NoStale
 
     -- The pin override replaces the entry's version source for this run;
     -- the rest of the pipeline is unchanged. Entries outside the selection

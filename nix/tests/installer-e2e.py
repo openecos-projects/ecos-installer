@@ -104,6 +104,7 @@ PLACEHOLDERS = (
     "PDK_BASE_CNB_URL",
     "PDK_BASE_CNB_SHA256",
     "PDK_TECH_LEF",
+    "PDK_RCX_FILES",
     "PDK_CELL_LEFS",
     "PDK_ASSET_TABLE",
     "PDK_LIBERTY_FILES",
@@ -365,8 +366,13 @@ exit 0
     )
 
 
-def build_pdk_base_archive() -> bytes:
+def build_pdk_base_archive(assets: dict[str, PackedAsset]) -> bytes:
     members: dict[str, bytes | None] = {f"icsprout55-pdk/{TECH_LEF}": b"VERSION 5.8 ;\n"}
+    members["icsprout55-pdk/VERSION"] = b"ics55-v2\n"
+    members["icsprout55-pdk/techfile/ICsprout55_TYP.tech"] = b"test process data"
+    members["icsprout55-pdk/release-assets.sha256"] = "".join(
+        f"{entry.sha256}  {entry.name}\n" for entry in assets.values() if entry.dest
+    ).encode()
     for path in CELL_LEFS:
         members[f"icsprout55-pdk/{path}"] = b"MACRO TEST ;\nEND TEST\n"
     return pack_tar(members, compression="gz")
@@ -393,16 +399,16 @@ def build_release_assets(*, version: str = "0.1.0-alpha.11") -> dict[str, Packed
     assets[SIZER_ASSET] = PackedAsset(SIZER_ASSET, sizer, sha256_bytes(sizer))
     kepler = build_kepler_archive()
     assets[KEPLER_ASSET] = PackedAsset(KEPLER_ASSET, kepler, sha256_bytes(kepler))
-    pdk_base = build_pdk_base_archive()
-    assets["icsprout55-pdk-v1.10.102.tar.gz"] = PackedAsset(
-        "icsprout55-pdk-v1.10.102.tar.gz", pdk_base, sha256_bytes(pdk_base)
-    )
     for name, dest, filename in LIBERTY_SPECS:
         data = build_named_bz2("liberty", filename)
         assets[name] = PackedAsset(name, data, sha256_bytes(data), dest=dest, kind="liberty")
     for name, dest, filename in GDS_SPECS:
         data = build_named_bz2("gds", filename)
         assets[name] = PackedAsset(name, data, sha256_bytes(data), dest=dest, kind="gds")
+    pdk_base = build_pdk_base_archive(assets)
+    assets["icsprout55-pdk-v1.10.102.tar.gz"] = PackedAsset(
+        "icsprout55-pdk-v1.10.102.tar.gz", pdk_base, sha256_bytes(pdk_base)
+    )
     return assets
 
 
@@ -472,6 +478,8 @@ def build_nightly_bundle(
         f"{NIGHTLY_BUNDLE}/studio/ECOS-Studio_test_x86_64.AppImage": b"appimage\n",
     }
     if not drop_pdk_files:
+        members[f"{NIGHTLY_BUNDLE}/pdk/VERSION"] = b"ics55-v2\n"
+        members[f"{NIGHTLY_BUNDLE}/pdk/techfile/ICsprout55_TYP.tech"] = b"test process data"
         members[f"{NIGHTLY_BUNDLE}/pdk/{TECH_LEF}"] = b"VERSION 5.8 ;\n"
         for path in CELL_LEFS:
             members[f"{NIGHTLY_BUNDLE}/pdk/{path}"] = b"MACRO TEST ;\nEND TEST\n"
@@ -607,7 +615,7 @@ def render_installer(
         "KEPLER_URL": f"{base}/github/{kepler.name}",
         "KEPLER_CNB_URL": f"{base}/cnb/{kepler.name}",
         "PDK_NAME": "icsprout55",
-        "PDK_VERSION": "v1.10.102",
+        "PDK_VERSION": NIGHTLY_COMMIT,
         "PDK_BASE_ASSET_NAME": pdk_base.name,
         "PDK_BASE_SHA256": pdk_base.sha256,
         "PDK_BASE_URL": f"{base}/github/{pdk_base.name}",
@@ -615,6 +623,7 @@ def render_installer(
         "PDK_BASE_CNB_SHA256": pdk_base.sha256,
         "PDK_TECH_LEF": TECH_LEF,
         "PDK_CELL_LEFS": "\n".join(CELL_LEFS),
+        "PDK_RCX_FILES": "techfile/ICsprout55_TYP.tech",
         "PDK_ASSET_TABLE": "\n".join(rows),
         "PDK_LIBERTY_FILES": "\n".join(liberty_paths()),
         "NIGHTLY_API_URL": f"{base}/nightly-api",
@@ -1048,7 +1057,7 @@ def test_toolchain_wrapper(h: Harness) -> None:
     data, bindir, _cache, _config = roots(env)
     dumped = read_wrapper_env(bindir / "ecc", env)
     oss = data / "tools" / "oss-cad-suite" / "20260827"
-    pdk = data / "pdks" / "icsprout55" / "v1.10.102"
+    pdk = data / "pdks" / "icsprout55" / NIGHTLY_COMMIT
     sizer = data / "tools" / "ecc-sizer" / SIZER_VERSION
     kepler = data / "tools" / "kepler-formal" / KEPLER_VERSION
     if (
@@ -1713,6 +1722,38 @@ def test_nightly_manifest_tag_mismatch(h: Harness) -> None:
         fail(result.stderr)
 
 
+def test_nightly_uses_locked_main_pdk_for_an_older_bundle(h: Harness) -> None:
+    root = h.tmp()
+    env = xdg_env(root)
+    tag = "v0.1.0-nightly.20261018.2"
+    manifest = (
+        nightly_manifest(tag)
+        .decode()
+        .replace(
+            f'[tools.pdk]\nversion = "{NIGHTLY_PDK_VERSION}"\ncommit = "{NIGHTLY_COMMIT}"',
+            f'[tools.pdk]\nversion = "old"\ncommit = "older-commit"',
+        )
+    )
+    bundle = build_nightly_bundle(tag, manifest=manifest.encode(), drop_pdk_files=True)
+    h.add_nightly(tag, bundle=bundle)
+    result = run_installer(h.installer(root / "installer.sh"), env, "--nightly-tag", tag)
+    if result.returncode != 0:
+        fail(result.stderr)
+    data, bindir, _, config = roots(env)
+    pdk = data / "pdks" / "icsprout55" / NIGHTLY_COMMIT
+    receipt = json.loads((config / "ecc-receipt.json").read_text())
+    if (data / "nightly" / tag / "pdk").exists() or receipt.get("pdk_root") != str(pdk):
+        fail(receipt)
+    if read_wrapper_env(bindir / "ecc", env)["ECC_PDK_ROOT"] != str(pdk):
+        fail("nightly wrapper did not select the installer-locked main PDK")
+    # A damaged main installation must leave a previously working wrapper intact.
+    wrapper = (bindir / "ecc").read_bytes()
+    (pdk / "techfile/ICsprout55_TYP.tech").unlink()
+    failed = run_installer(h.installer(root / "installer.sh"), env, "--nightly-tag", tag)
+    if failed.returncode == 0 or (bindir / "ecc").read_bytes() != wrapper:
+        fail(failed.stderr)
+
+
 def test_nightly_manifest_pdk_tampered(h: Harness) -> None:
     tag = "v0.1.0-nightly.20261019"
     # The manifest lists the full PDK file set but the bundle omits it.
@@ -1954,6 +1995,7 @@ CASES = [
     test_nightly_checksum_mismatch,
     test_nightly_missing_manifest,
     test_nightly_manifest_tag_mismatch,
+    test_nightly_uses_locked_main_pdk_for_an_older_bundle,
     test_nightly_manifest_pdk_tampered,
     test_nightly_pdk_path_with_space,
     test_nightly_prune_only_after_wrapper_switch,

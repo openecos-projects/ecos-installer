@@ -41,6 +41,7 @@ PDK_BASE_CNB_URL = { path = "pdk.base.cnbUrl" }
 PDK_BASE_CNB_SHA256 = { path = "pdk.base.cnbSha256" }
 PDK_TECH_LEF = { path = "pdk.techLef" }
 PDK_CELL_LEFS = { path = "pdk.cellLefs", format = "lines" }
+PDK_RCX_FILES = { path = "pdk.rcxFiles", format = "lines" }
 PDK_ASSET_TABLE = { path = "pdk.assets", format = "assetTable" }
 PDK_LIBERTY_FILES = { path = "pdk.libertyFiles", format = "lines" }
 NIGHTLY_API_URL = { path = "nightly.apiUrl" }

@@ -10,7 +10,7 @@ Supported platform: Linux x86_64, glibc ≥ 2.34.
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
 ```
 
-With OSS CAD Suite, the ICS55 PDK, and ecc-sizer:
+With OSS CAD Suite, the ICS55 main (9T) PDK, and ecc-sizer:
 
 ```sh
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
@@ -18,13 +18,13 @@ curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh |
 
 `--download-source auto|github|cnb` selects the mirror (`auto` tries GitHub, then CNB). The PDK base's CNB mirror is a distinct git archive with its own SHA-256.
 
-Nightly toolchain (ecc, ecc-sizer, kepler-formal, ICS55 PDK from the dated nightly bundle; repoints the `ecc` wrapper — rerun without `--nightly` to switch back):
+Nightly toolchain (ecc, ecc-sizer, kepler-formal, ICS55 PDK from the installer’s main-branch lock; repoints the `ecc` wrapper — rerun without `--nightly` to switch back):
 
 ```sh
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
 ```
 
-`--nightly-tag vX.Y.Z-nightly.YYYYMMDD[.N]` pins a specific nightly and skips the releases API lookup. The nightly bundle carries no OSS CAD Suite: `--nightly --with-toolchain` installs the stable one alongside, and a bare `--nightly` reuses the stable OSS CAD Suite if it is already installed. Only the newest nightly is mirrored to CNB, so `--download-source cnb` with an older tag falls back to GitHub. Installed nightly trees live in `<data>/nightly/<tag>/`; installing a new tag removes the older trees.
+`--nightly-tag vX.Y.Z-nightly.YYYYMMDD[.N]` pins a specific nightly and skips the releases API lookup. The nightly bundle carries no OSS CAD Suite: `--nightly --with-toolchain` installs the stable one alongside, and a bare `--nightly` reuses the stable OSS CAD Suite if it is already installed. Only the newest nightly is mirrored to CNB, so `--download-source cnb` with an older tag falls back to GitHub. The installer reuses a bundled PDK only when its main commit matches the lock. Otherwise it installs the locked 9T PDK alongside the CLI. The receipt at `$XDG_CONFIG_HOME/ecc/ecc-receipt.json` (default `~/.config/ecc/ecc-receipt.json`) reports `pdk_root` and `pdk_revision`. Installed nightly trees live in `<data>/nightly/<tag>/`; installing a new tag removes the older trees.
 
 If GitHub is unreachable, set a prefix that replaces `https://github.com`:
 
@@ -62,7 +62,7 @@ Publishing needs `OSS_ACCESS_KEY_ID` and `OSS_ACCESS_KEY_SECRET` plus the bucket
 
 ## Nightly builds
 
-`nightly.yml` builds ecos-studio and aggregates ecc, ecc-sizer, kepler-formal, and the ICS55 PDK every night, publishing **one dated prerelease on this repository** (oss-cad-suite-build style): `v0.1.0-nightly.<yyyymmdd>[.N]`, where `.N` is the same-day rerun suffix (auto-incremented past any colliding tag; `NIGHTLY_SUFFIX` overrides it). Aggregation over rebuilding: ecc ships the PyInstaller bundle artifact of the newest main commit with a green nightly CI check (the existing `ci.yml` schedule at 18:17 UTC — when no green run exists yet, ecc is skipped for the night and its content carries forward), ecc-sizer ships its repository's newest green CI artifact, kepler-formal ships its own repository's latest nightly prerelease (verified against its `.sha256` sidecar), and the PDK is assembled from its newest complete release. Only the ecos-studio AppImage is built from source (no upstream CI artifact exists for it), tracked to its default-branch HEAD. Published dated tags are never overwritten; the newest 14 dated nightlies are kept. Two assets per nightly (plus their sidecars):
+`nightly.yml` builds ecos-studio and aggregates ecc, ecc-sizer, kepler-formal, and the ICS55 PDK every night, publishing **one dated prerelease on this repository** (oss-cad-suite-build style): `v0.1.0-nightly.<yyyymmdd>[.N]`, where `.N` is the same-day rerun suffix (auto-incremented past any colliding tag; `NIGHTLY_SUFFIX` overrides it). Aggregation over rebuilding: ecc ships the PyInstaller bundle artifact of the newest main commit with a green nightly CI check (the existing `ci.yml` schedule at 18:17 UTC — when no green run exists yet, ecc is skipped for the night and its content carries forward), ecc-sizer ships its repository's newest green CI artifact, kepler-formal ships its own repository's latest nightly prerelease (verified against its `.sha256` sidecar), and the PDK is assembled from the locked GitHub main commit plus the seven 9T archives listed in its release manifest. Only the ecos-studio AppImage is built from source (no upstream CI artifact exists for it), tracked to its default-branch HEAD. Published dated tags are never overwritten; the newest 14 dated nightlies are kept. Two assets per nightly (plus their sidecars):
 
 - `ecc-cli-nightly-linux-x86_64.tar.gz` — the CLI toolchain bundle: `ecc/` PyInstaller onedir, `ecc-sizer/` and `kepler-formal/` portable runtimes, `pdk/` assembled ICS55 PDK. This is what `ecc-installer.sh --nightly` downloads
 - `ecos-nightly-linux-x86_64.tar.gz` — the same plus `studio/`, the ECOS Studio AppImage, for manual one-stop downloads
@@ -113,7 +113,7 @@ Default checks do not download the real ECC, OSS CAD Suite, or PDK archives.
 
 ## Tool registry publishing
 
-`nix/toolchain.toml` (rules) and `nix/_sources/generated.json` (locks) define the installer and the shared tool entries. `nix build .#tool-registry` projects the merged model to `tool-registry.json` (`schema_version` 2). Studio's two additional ICS55 releases are pinned in `nix/modules/core/pdk-registry-releases.toml`. Each PDK version has a base archive and a `packages` array. Sizer is installer-only. The current ECC lock is first; `nix/modules/core/ecc-supported.json` retains exact release assets for older Studio clients. The automatic ECC bump carries forward the outgoing registry entries; for a manual bump include the outgoing entry while it is supported.
+`nix/toolchain.toml` (rules) and `nix/_sources/generated.json` (locks) define the installer and the shared tool entries. `nix build .#tool-registry` projects the merged model to `tool-registry.json` (`schema_version` 2). The ICS55 entry identifies the installed main revision by its complete Git SHA. Its base archive and seven supplemental packages match the independent installer, including the RC extraction tables. Sizer is installer-only. The current ECC lock is first; `nix/modules/core/ecc-supported.json` retains exact release assets for older Studio clients. The automatic ECC bump carries forward the outgoing registry entries; for a manual bump include the outgoing entry while it is supported.
 
 ECC-FE discovery continues to read upstream latest tags. The published registry points to immutable archives under `tools/assets/<sha256>/`. Deploy verifies locked size and digest before uploading a missing asset and verifies the public copy before publishing the registry. Clients detect updates through changes to the registry digest. PR checks use `nix build .#upstream-registry` to probe source URLs before new snapshot objects exist.
 

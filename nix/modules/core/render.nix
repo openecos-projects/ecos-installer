@@ -103,13 +103,10 @@
         ++ lib.optionals (tool.name == "ecc") (builtins.filter (v: v.version != tool.version) supportedEcc);
       };
 
-      # The installer model keeps the PDK version's leading "v" (it is part of
-      # the on-disk install path); the registry publishes the bare number so
-      # client version comparisons stay unchanged.
+      # CLI and Studio identify the same PDK by its complete upstream commit.
       pdkEntity =
         let
           pdk = model.pdk;
-          releases = builtins.fromTOML (builtins.readFile ./pdk-registry-releases.toml);
         in
         {
           id = pdk.id;
@@ -117,9 +114,9 @@
           description = pdk.description;
           category = pdk.category;
           homepage = pdk.homepage;
-          versions = releases.versions ++ [
+          versions = [
             {
-              version = lib.removePrefix "v" pdk.version;
+              version = pdk.version;
               platforms.all-platform = {
                 url = pdk.base.url;
                 # The CNB base archive is a git archive with different bytes

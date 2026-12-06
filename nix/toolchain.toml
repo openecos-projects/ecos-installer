@@ -211,99 +211,94 @@ metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releas
 strip_prefix = "surfer-{version}"
 
 [pdk]
-# collection: a virtual registry entry backed by one base package plus
-# individually locked liberty/gds packages ([[pdk_pkg]] below). Its version
-# comes from the base package's lock entry; all 8 package locks must agree.
 id = "ics55"
 name = "icsprout55"
-display_name = "ICsprout 55nm PDK"
-description = "ICsprout 55nm open-source process design kit."
+display_name = "ICS55 9T (main)"
+description = "ICsprout 55nm 9-track PDK from a pinned main commit."
 category = "pdk"
 homepage = "https://github.com/openecos-projects/icsprout55-pdk"
-src = { manual = "v1.10.102" }
+src = { git = "https://github.com/openecos-projects/icsprout55-pdk.git", branch = "main" }
 requires = [
   "pdk_pkg:icsprout55-base",
-  "pdk_pkg:ics55_LLSC_H7CH_liberty",
-  "pdk_pkg:ics55_LLSC_H7CL_liberty",
-  "pdk_pkg:ics55_LLSC_H7CR_liberty",
-  "pdk_pkg:ics55_LLSC_H7CH_gds",
-  "pdk_pkg:ics55_LLSC_H7CL_gds",
-  "pdk_pkg:ics55_LLSC_H7CR_gds",
-  "pdk_pkg:ICsprout_55LLULP1233_IO_251013_gds",
+  "pdk_pkg:ICsprout55_SC9T_BASIC_HVT_gds",
+  "pdk_pkg:ICsprout55_SC9T_BASIC_HVT_liberty_nldm",
+  "pdk_pkg:ICsprout55_SC9T_BASIC_LVT_gds",
+  "pdk_pkg:ICsprout55_SC9T_BASIC_LVT_liberty_nldm",
+  "pdk_pkg:ICsprout55_SC9T_BASIC_SVT_gds",
+  "pdk_pkg:ICsprout55_SC9T_BASIC_SVT_liberty_nldm",
+  "pdk_pkg:ICsprout_55LLULP1225_IO_0901_gds",
 ]
 tech_lef = "prtech/techLEF/N551P6M_ecos.lef"
 cell_lefs = [
-  "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CR/lef/ics55_LLSC_H7CR_ecos.lef",
-  "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CL/lef/ics55_LLSC_H7CL_ecos.lef",
+  "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT/lef/ICsprout55_9THVT_basic.lef",
+  "IP/STD_cell/ICsprout55_SC9T_BASIC_LVT/lef/ICsprout55_9TLVT_basic.lef",
+  "IP/STD_cell/ICsprout55_SC9T_BASIC_SVT/lef/ICsprout55_9TSVT_basic.lef",
 ]
 liberty_files = [
-  "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CH/liberty/ics55_LLSC_H7CH_ss_rcworst_1p08_125_nldm.lib",
-  "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CL/liberty/ics55_LLSC_H7CL_ss_rcworst_1p08_125_nldm.lib",
-  "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CR/liberty/ics55_LLSC_H7CR_ss_rcworst_1p08_125_nldm.lib",
+  "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT/liberty/ICsprout55_9THVT_tt_v1p2_25c_basic_nldm.lib",
+  "IP/STD_cell/ICsprout55_SC9T_BASIC_LVT/liberty/ICsprout55_9TLVT_tt_v1p2_25c_basic_nldm.lib",
+  "IP/STD_cell/ICsprout55_SC9T_BASIC_SVT/liberty/ICsprout55_9TSVT_tt_v1p2_25c_basic_nldm.lib",
 ]
 
-# Base package (git archive). The installer always extracts it to the PDK
-# root, so it carries no dest. The CNB git archive has different bytes from
-# the GitHub tarball, hence needs_cnb_sha256, and it also lacks the GitHub
-# wrapper directory, hence the empty cnb_strip_prefix (extract at root).
 [[pdk_pkg]]
 id = "icsprout55-base"
 kind = "base"
-url_template = "https://github.com/openecos-projects/icsprout55-pdk/archive/refs/tags/{version}.tar.gz"
+url_template = "https://github.com/openecos-projects/icsprout55-pdk/archive/{version}.tar.gz"
 cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/git/archive/{version}.tar.gz"
 needs_cnb_sha256 = true
 cnb_strip_prefix = ""
 name_template = "icsprout55-pdk-{version}.tar.gz"
-strip_prefix = "icsprout55-pdk-{version^}"
+strip_prefix = "icsprout55-pdk-{version}"
+
+# Upstream main records the digests of the supplemental release assets in release-assets.sha256.
+[[pdk_pkg]]
+id = "ICsprout55_SC9T_BASIC_HVT_gds"
+kind = "gds"
+url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_HVT_gds.tar.bz2"
+cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_HVT_gds.tar.bz2"
+dest = "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT"
 
 [[pdk_pkg]]
-id = "ics55_LLSC_H7CH_liberty"
+id = "ICsprout55_SC9T_BASIC_HVT_liberty_nldm"
 kind = "liberty"
-url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/{version}/ics55_LLSC_H7CH_liberty.tar.bz2"
-cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/{version}/ics55_LLSC_H7CH_liberty.tar.bz2"
-dest = "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CH"
+url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_HVT_liberty_nldm.tar.bz2"
+cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_HVT_liberty_nldm.tar.bz2"
+dest = "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT"
 
 [[pdk_pkg]]
-id = "ics55_LLSC_H7CL_liberty"
+id = "ICsprout55_SC9T_BASIC_LVT_gds"
+kind = "gds"
+url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_LVT_gds.tar.bz2"
+cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_LVT_gds.tar.bz2"
+dest = "IP/STD_cell/ICsprout55_SC9T_BASIC_LVT"
+
+[[pdk_pkg]]
+id = "ICsprout55_SC9T_BASIC_LVT_liberty_nldm"
 kind = "liberty"
-url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/{version}/ics55_LLSC_H7CL_liberty.tar.bz2"
-cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/{version}/ics55_LLSC_H7CL_liberty.tar.bz2"
-dest = "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CL"
+url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_LVT_liberty_nldm.tar.bz2"
+cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_LVT_liberty_nldm.tar.bz2"
+dest = "IP/STD_cell/ICsprout55_SC9T_BASIC_LVT"
 
 [[pdk_pkg]]
-id = "ics55_LLSC_H7CR_liberty"
+id = "ICsprout55_SC9T_BASIC_SVT_gds"
+kind = "gds"
+url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_SVT_gds.tar.bz2"
+cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_SVT_gds.tar.bz2"
+dest = "IP/STD_cell/ICsprout55_SC9T_BASIC_SVT"
+
+[[pdk_pkg]]
+id = "ICsprout55_SC9T_BASIC_SVT_liberty_nldm"
 kind = "liberty"
-url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/{version}/ics55_LLSC_H7CR_liberty.tar.bz2"
-cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/{version}/ics55_LLSC_H7CR_liberty.tar.bz2"
-dest = "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CR"
+url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_SVT_liberty_nldm.tar.bz2"
+cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_SVT_liberty_nldm.tar.bz2"
+dest = "IP/STD_cell/ICsprout55_SC9T_BASIC_SVT"
 
 [[pdk_pkg]]
-id = "ics55_LLSC_H7CH_gds"
+id = "ICsprout_55LLULP1225_IO_0901_gds"
 kind = "gds"
-url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/{version}/ics55_LLSC_H7CH_gds.tar.bz2"
-cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/{version}/ics55_LLSC_H7CH_gds.tar.bz2"
-dest = "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CH"
-
-[[pdk_pkg]]
-id = "ics55_LLSC_H7CL_gds"
-kind = "gds"
-url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/{version}/ics55_LLSC_H7CL_gds.tar.bz2"
-cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/{version}/ics55_LLSC_H7CL_gds.tar.bz2"
-dest = "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CL"
-
-[[pdk_pkg]]
-id = "ics55_LLSC_H7CR_gds"
-kind = "gds"
-url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/{version}/ics55_LLSC_H7CR_gds.tar.bz2"
-cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/{version}/ics55_LLSC_H7CR_gds.tar.bz2"
-dest = "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CR"
-
-[[pdk_pkg]]
-id = "ICsprout_55LLULP1233_IO_251013_gds"
-kind = "gds"
-url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/{version}/ICsprout_55LLULP1233_IO_251013_gds.tar.bz2"
-cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/{version}/ICsprout_55LLULP1233_IO_251013_gds.tar.bz2"
-dest = "IP/IO/ICsprout_55LLULP1233_IO_251013"
+url_template = "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout_55LLULP1225_IO_0901_gds.tar.bz2"
+cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/v2-2026.10.28/ICsprout_55LLULP1225_IO_0901_gds.tar.bz2"
+dest = "IP/IO"
 
 [mpc-frame]
 id = "mpc-frame"

@@ -891,6 +891,7 @@ nightly_manifest_vars() {
             if (section == "" && key == "tag" && !isarr) name = "tag"
             else if (section == "tools.ecc" && key == "version" && !isarr) name = "ecc_version"
             else if (section == "tools.ecc-sizer" && key == "version" && !isarr) name = "sizer_version"
+            else if (section == "tools.pdk" && key == "commit" && !isarr) name = "pdk_commit"
             else if (section == "pdk" && key == "tech_lef" && !isarr) name = "pdk_tech_lef"
             else if (section == "pdk" && key == "cell_lefs" && isarr) name = "pdk_cell_lefs"
             else if (section == "pdk" && key == "liberty_files" && isarr) name = "pdk_liberty_files"
@@ -902,6 +903,7 @@ nightly_manifest_vars() {
     N_TAG=""
     N_ECC_VERSION=""
     N_SIZER_VERSION=""
+    N_PDK_COMMIT=""
     N_PDK_TECH_LEF=""
     N_PDK_CELL_LEFS=""
     N_PDK_LIBERTY_FILES=""
@@ -915,6 +917,9 @@ nightly_manifest_vars() {
                 ;;
             sizer_version=*)
                 N_SIZER_VERSION="${_l#sizer_version=}"
+                ;;
+            pdk_commit=*)
+                N_PDK_COMMIT="${_l#pdk_commit=}"
                 ;;
             pdk_tech_lef=*)
                 N_PDK_TECH_LEF="${_l#pdk_tech_lef=}"
@@ -1205,7 +1210,7 @@ validate_pdk_dir() {
     local _root="$1"
     local _techlef="$2"
     local _rel
-    if [ ! -s "${_root}/${_techlef}" ]; then
+    if [ "$(cat "$_root/VERSION" 2>/dev/null)" != ics55-v2 ] || [ ! -s "${_root}/${_techlef}" ]; then
         return 1
     fi
     while IFS= read -r _rel || [ -n "${_rel:-}" ]; do
@@ -1222,6 +1227,7 @@ stable_pdk_file_list() {
     cat <<'PDK_FILES'
 @PDK_CELL_LEFS@
 @PDK_LIBERTY_FILES@
+@PDK_RCX_FILES@
 PDK_FILES
 }
 
@@ -1373,7 +1379,10 @@ validate_nightly_tree() {
     if ! validate_kepler_dir "$_dir/kepler-formal"; then
         return 1
     fi
-    printf '%s\n' "$N_PDK_CELL_LEFS" "$N_PDK_LIBERTY_FILES" | validate_pdk_dir "$_dir/pdk" "$N_PDK_TECH_LEF" || return 1
+    if [ "$N_PDK_COMMIT" = "$PDK_VERSION" ]; then
+        stable_pdk_file_list | validate_pdk_dir "$_dir/pdk" "$PDK_TECH_LEF" || return 1
+        printf '%s\n' "$N_PDK_CELL_LEFS" "$N_PDK_LIBERTY_FILES" | validate_pdk_dir "$_dir/pdk" "$N_PDK_TECH_LEF" || return 1
+    fi
     return 0
 }
 
@@ -1448,8 +1457,11 @@ install_nightly_bundle() {
     if ! validate_kepler_dir "$_root/kepler-formal"; then
         err "kepler-formal validation failed for the nightly bundle"
     fi
-    if ! printf '%s\n' "$N_PDK_CELL_LEFS" "$N_PDK_LIBERTY_FILES" | validate_pdk_dir "$_root/pdk" "$N_PDK_TECH_LEF"; then
-        err "ICS55 PDK validation failed for the nightly bundle"
+    if [ "$N_PDK_COMMIT" = "$PDK_VERSION" ]; then
+        if ! stable_pdk_file_list | validate_pdk_dir "$_root/pdk" "$PDK_TECH_LEF" ||
+           ! printf '%s\n' "$N_PDK_CELL_LEFS" "$N_PDK_LIBERTY_FILES" | validate_pdk_dir "$_root/pdk" "$N_PDK_TECH_LEF"; then
+            err "ICS55 PDK validation failed for the nightly bundle"
+        fi
     fi
     # Assemble the complete tree before promoting: moving subtrees into the
     # destination one by one would leave a half-installed tag behind on the
@@ -1461,7 +1473,9 @@ install_nightly_bundle() {
     ensure mv "$_root/ecc" "$_assembled/ecc"
     ensure mv "$_root/ecc-sizer" "$_assembled/ecc-sizer"
     ensure mv "$_root/kepler-formal" "$_assembled/kepler-formal"
-    ensure mv "$_root/pdk" "$_assembled/pdk"
+    if [ "$N_PDK_COMMIT" = "$PDK_VERSION" ]; then
+        ensure mv "$_root/pdk" "$_assembled/pdk"
+    fi
     ensure cp "$_root/ecos-manifest.toml" "$_assembled/ecos-manifest.toml"
     promote_dir "$_assembled" "$_dest"
     rm -rf "$_staging"
@@ -1494,6 +1508,9 @@ extract_pdk_supplementals() {
     while IFS="$(printf '\t')" read -r _name _sha _github _cnb _dest || [ -n "${_name:-}" ]; do
         [ -n "$_name" ] || continue
         _archive="$(download_by_source "$_sha" "$_name" "$_github" "$_cnb")"
+        if ! awk -v name="$_name" -v digest="$_sha" '$2 == name && $1 == digest { found=1 } END { exit !found }' "$_root/release-assets.sha256"; then
+            err "PDK package $_name does not match the release manifest from main"
+        fi
         _target="${_root}/${_dest}"
         ensure mkdir -p "$_target"
         extract_archive "$_archive" "$_target"
@@ -1620,7 +1637,11 @@ write_receipt() {
     local _tmp
     local _dest="${CONFIG_ROOT}/ecc-receipt.json"
     _tmp="${CONFIG_ROOT}/ecc-receipt.json.tmp.$$"
-    if ! printf '%s\n' "{\"binaries\":[\"ecc\"],\"data_root\":\"$(json_escape "$DATA_ROOT")\",\"install_prefix\":\"$(json_escape "$BIN_DIR")\",\"provider\":{\"format\":1,\"name\":\"ecos-release\"},\"version\":\"$(json_escape "$_version")\"}" > "$_tmp"; then
+    local _pdk_fields=""
+    if [ -n "$PDK_ROOT" ]; then
+        _pdk_fields=",\"pdk_root\":\"$(json_escape "$PDK_ROOT")\",\"pdk_revision\":\"$(json_escape "$PDK_VERSION")\""
+    fi
+    if ! printf '%s\n' "{\"binaries\":[\"ecc\"],\"data_root\":\"$(json_escape "$DATA_ROOT")\",\"install_prefix\":\"$(json_escape "$BIN_DIR")\",\"provider\":{\"format\":1,\"name\":\"ecos-release\"},\"version\":\"$(json_escape "$_version")\"${_pdk_fields}}" > "$_tmp"; then
         rm -f "$_tmp"
         warn "failed to write install receipt at ${_dest}"
         return 0
@@ -1758,7 +1779,16 @@ main() {
         else
             say "no managed OSS CAD Suite found; the wrapper will not export CHIPCOMPILER_OSS_CAD_DIR (rerun with --with-toolchain to install it)"
         fi
-        PDK_ROOT="${DATA_ROOT}/nightly/${NIGHTLY_TAG}/pdk"
+        if [ "$N_PDK_COMMIT" = "$PDK_VERSION" ]; then
+            PDK_ROOT="${DATA_ROOT}/nightly/${NIGHTLY_TAG}/pdk"
+        else
+            # The selected CLI snapshot may predate the installer’s PDK main lock.
+            need_cmd bzip2
+            if ! PDK_ARCHIVE="$(download_by_source "$PDK_BASE_SHA256" "$PDK_BASE_ASSET_NAME" "$PDK_BASE_URL" "$PDK_BASE_CNB_URL" "$PDK_BASE_CNB_SHA256")" ||
+               ! PDK_ROOT="$(install_pdk "$PDK_ARCHIVE")" || [ -z "$PDK_ROOT" ]; then
+                err "failed to install ICS55 main PDK $PDK_VERSION; ECC wrapper was not switched"
+            fi
+        fi
         SIZER_ROOT="${DATA_ROOT}/nightly/${NIGHTLY_TAG}/ecc-sizer"
         KEPLER_ROOT="${DATA_ROOT}/nightly/${NIGHTLY_TAG}/kepler-formal"
         write_wrapper "$NIGHTLY_TAG" "nightly/${NIGHTLY_TAG}/ecc/ecc" "$OSS_ROOT" "$PDK_ROOT" "$SIZER_ROOT" "$KEPLER_ROOT"

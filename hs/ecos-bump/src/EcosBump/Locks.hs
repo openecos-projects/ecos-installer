@@ -117,7 +117,7 @@ validateLockFile (Rules entries) path = do
     let pkgVersions =
           [ ver
           | e <- entries,
-            ePinned e,
+            ePdkPackage e,
             Just ev <- [KM.lookup (K.fromText (unComponentId (eId e))) obj],
             Just ver <- [jStr =<< lookup' "version" ev]
           ]
