@@ -73,6 +73,10 @@ nightly_recipe_release() (
   # The manifest the installer validates against; written after the tag is
   # known, before the bundle is tarred.
   nightly_write_bundle_manifest "$bundle_root" "$tag"
+  # Resolve the actual ECC build, including carry-forward from an older nightly.
+  oss_lock="$("$ECC_OSS_LOCK" resolve "$(nightly_tool_repo ecc)" "${tool_commit[ecc]}")"
+  read -r oss_date oss_sha <<<"$oss_lock"
+  printf '\n[oss_cad_suite]\nversion = "%s"\nsha256 = "%s"\n' "$oss_date" "$oss_sha" >>"$bundle_root/ecos-manifest.toml"
   cat >"$bundle_root/README.md" <<EOF
 # ECOS nightly toolchain bundle (Linux x86_64)
 
@@ -86,9 +90,8 @@ Release: ${tag}
 | pdk (ics55) | ${tool_version["pdk"]} | ${tool_commit["pdk"]} |
 | ecos-studio | ${tool_version["ecos-studio"]} | ${tool_commit["ecos-studio"]} |
 
-OSS CAD Suite stays out of the nightly channel — install it once with the
-installer
-(\`curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain\`).
+The installer can add OSS CAD Suite ${oss_date}, locked by this ECC build
+(\`curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly-tag ${tag} --with-toolchain\`).
 
 Layout: \`ecc/\` — ECC CLI (PyInstaller onedir, run \`ecc/ecc\`),
 \`ecc-sizer/\` — portable Sizer runtime (run \`ecc-sizer/bin/Sizer\`),

@@ -138,6 +138,7 @@
           NIGHTLY_PDK_MANIFEST=${pdkManifest}
           # The bundle manifest template; release.sh substitutes the
           # @NIGHTLY_*@ placeholders and ships it as ecos-manifest.toml.
+          ECC_OSS_LOCK=${pkgs.writeShellScript "ecc-oss-lock" ''exec ${pkgs.python3}/bin/python3 ${../tools}/ecc-oss-lock.py "$@"''}
           NIGHTLY_BUNDLE_MANIFEST_TEMPLATE=${bundleManifestTemplate}
           # The CLI bundle (no Studio AppImage) published alongside the full
           # one; release.sh tars it under this name.

@@ -29,6 +29,7 @@ import System.Environment (lookupEnv)
 import System.FilePath ((</>))
 import System.IO.Error (isAlreadyExistsError)
 import System.Posix.Process (getProcessID)
+import System.Process (callProcess)
 
 -- | Run the bump pipeline on a fully resolved configuration
 -- ('resolveConfig' guarantees the root is known and every path is
@@ -50,6 +51,8 @@ runBump cfg = do
     when (pinId pin `notElem` ids) $
       ioError . userError $
         "unknown component id: " <> showId (pinId pin) <> "\ncandidates: " <> intercalate ", " (map showId ids)
+    when (pinId pin == ComponentId "oss_cad_suite") $
+      ioError (userError "OSS CAD Suite follows ECC; pin ecc instead")
     when (T.null (pinTag pin)) $
       ioError (userError "pin requires a non-empty tag")
   unless (bcDryRun cfg) $ do
@@ -69,20 +72,18 @@ runBump cfg = do
       copyFile (bcLocksPath cfg) (tmp </> generatedJsonName)
       mKeyfile <- writeKeyfile keys
       lockSrcs <- readLockSrcs (bcLocksPath cfg)
-      let selection = if null (bcOnly cfg) then ids else bcOnly cfg
+      let requested = if null (bcOnly cfg) then ids else bcOnly cfg
+          suite = ComponentId "oss_cad_suite"
+          selection = filter (/= suite) requested
           excluded = [i | i <- ids, i `notElem` selection]
-          filterRe =
-            if null (bcOnly cfg)
-              then Nothing
-              else Just ("^(" <> intercalate "|" (map showId selection) <> ")$")
           config =
             def
               { buildDir = tmp,
-                filterRegex = filterRe,
+                filterRegex = Just ("^(" <> intercalate "|" (map showId selection) <> ")$"),
                 keyfile = mKeyfile,
                 actionAfterBuild = pure ()
               }
-      runNvFetcherNoCLI config Build (buildPackageSet (rEntries rules) (bcPin cfg) selection lockSrcs)
+      unless (null selection) $ runNvFetcherNoCLI config Build (buildPackageSet (rEntries rules) (bcPin cfg) selection lockSrcs)
       let outJson = tmp </> generatedJsonName
       -- Entries outside the selection are carried over from the seed
       -- byte-identically before the self-check. Read both files strictly:
@@ -90,6 +91,9 @@ runBump cfg = do
       seed <- LBS.fromStrict <$> BS.readFile (bcLocksPath cfg)
       new <- LBS.toStrict . mergeExcluded excluded seed . LBS.fromStrict <$> BS.readFile outJson
       BS.writeFile outJson new
+      when (suite `elem` requested || ComponentId "ecc" `elem` requested) $
+        callProcess "ecc-oss-lock" ["sync", bcRulesPath cfg, outJson]
+      final <- BS.readFile outJson
       v <- validateLockFile rules outJson
       case v of
         Left e -> ioError (userError ("self-check failed: " <> e))
@@ -97,7 +101,7 @@ runBump cfg = do
       if bcDryRun cfg
         then putStrLn "dry-run: lock file unchanged"
         else do
-          changed <- atomicWriteIfChanged (bcLocksPath cfg) new
+          changed <- atomicWriteIfChanged (bcLocksPath cfg) final
           putStrLn (if changed then "updated " <> bcLocksPath cfg else "no changes")
   where
     makeRel root p =

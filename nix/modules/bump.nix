@@ -20,9 +20,13 @@
 
       ecosBump = haskellPackages.callCabal2nix "ecos-bump" ../../hs/ecos-bump { };
 
+      ossLock = pkgs.writeShellScriptBin "ecc-oss-lock" ''exec ${pkgs.python3}/bin/python3 ${../tools}/ecc-oss-lock.py "$@"'';
+
       bump = pkgs.writeShellApplication {
         name = "bump";
         runtimeInputs = [
+          ossLock
+          pkgs.curl
           pkgs.nvchecker
           pkgs.nix
           pkgs.nix-prefetch-git
@@ -45,10 +49,14 @@
       updateEcc = pkgs.writeShellApplication {
         name = "update-ecc";
         runtimeInputs = [
+          ossLock
+          pkgs.curl
           pkgs.nix
           pkgs.git
           pkgs.gnused
           pkgs.coreutils
+          pkgs.diffutils
+          pkgs.jq
         ];
         text = ''
           LOCK_EDIT="${lockEdit}/bin/lock-edit"
@@ -78,6 +86,10 @@
       };
 
       checks = {
+        ecc-oss-lock = pkgs.runCommand "ecc-oss-lock-check" { } ''
+          ${pkgs.python3}/bin/python3 ${../tests/ecc-oss-lock.py} ${../tools}/ecc-oss-lock.py ${../..}
+          touch "$out"
+        '';
         lock-edit = import ../tests/lock-edit.nix {
           inherit pkgs;
           lockEdit = "${lockEdit}/bin/lock-edit";

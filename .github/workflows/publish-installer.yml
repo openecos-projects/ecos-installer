@@ -14,6 +14,7 @@ on:
       - nix/toolchain.toml
       - nix/_sources/generated.json
       - nix/model/**
+      - nix/tools/legacy-oss.toml
       - nix/modules/core/**
       - flake.lock
       - flake.nix
@@ -54,6 +55,8 @@ jobs:
         env:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: nix run .#update-ecc -- "$TAG"
+      - name: Verify OSS CAD Suite against the selected ECC tag
+        run: python3 nix/tools/ecc-oss-lock.py verify nix/toolchain.toml nix/_sources/generated.json
       - name: Run flake checks
         run: nix flake check
       - name: Build installer

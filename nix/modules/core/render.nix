@@ -47,9 +47,11 @@
         else
           throw "unknown format for placeholder ${name}: ${format}";
 
-      mapping = lib.mapAttrs' (
-        name: spec: lib.nameValuePair "@${name}@" (renderValue name spec)
-      ) declared;
+      mapping =
+        lib.mapAttrs' (name: spec: lib.nameValuePair "@${name}@" (renderValue name spec)) declared
+        // {
+          "@LEGACY_OSS_LOCK@" = builtins.readFile ../../tools/legacy-oss.toml;
+        };
 
       from = builtins.attrNames mapping;
       to = builtins.attrValues mapping;

@@ -60,7 +60,8 @@ description = "Yosys from the OSS CAD Suite distribution."
 category = "synthesis"
 homepage = "https://github.com/YosysHQ/oss-cad-suite-build"
 requires = []
-# rules
+# The archive is hosted upstream. The bump driver resolves its date and digest
+# together from the selected ECC release (or its historical lock).
 src = { github = "YosysHQ/oss-cad-suite-build" }
 version_map = "strip_dashes"
 url_template = "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/{version}/oss-cad-suite-linux-x64-{registry}.tgz"

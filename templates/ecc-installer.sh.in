@@ -105,8 +105,8 @@ OPTIONS:
             Install the latest nightly toolchain bundle (ecc, ecc-sizer,
             kepler-formal, ICS55 PDK) instead of the pinned stable ECC, and
             repoint the ecc wrapper at it. Rerun without --nightly to switch
-            back to the stable install. With --with-toolchain, the stable OSS
-            CAD Suite is installed alongside.
+            back to the stable install. With --with-toolchain, install the OSS CAD
+            Suite locked by the selected nightly ECC commit.
 
         --nightly-tag <tag>
             Install a specific nightly tag (vX.Y.Z-nightly.YYYYMMDD[.N])
@@ -866,7 +866,7 @@ nightly_manifest_vars() {
             sub(/\][[:space:]]*$/, "", section)
             next
         }
-        /^[A-Za-z_]+ = "[^"\\]*"[[:space:]]*$/ {
+        /^[A-Za-z_][A-Za-z0-9_]* = "[^"\\]*"[[:space:]]*$/ {
             val = $0
             sub(/^[^"]*"/, "", val)
             sub(/"[[:space:]]*$/, "", val)
@@ -889,6 +889,7 @@ nightly_manifest_vars() {
         function emit(section, key, val, isarr,   name) {
             name = ""
             if (section == "" && key == "tag" && !isarr) name = "tag"
+            else if (section == "tools.ecc" && key == "commit" && !isarr) name = "ecc_commit"
             else if (section == "tools.ecc" && key == "version" && !isarr) name = "ecc_version"
             else if (section == "tools.ecc-sizer" && key == "version" && !isarr) name = "sizer_version"
             else if (section == "tools.pdk" && key == "commit" && !isarr) name = "pdk_commit"
@@ -901,6 +902,7 @@ nightly_manifest_vars() {
         return 1
     fi
     N_TAG=""
+    N_ECC_COMMIT=""
     N_ECC_VERSION=""
     N_SIZER_VERSION=""
     N_PDK_COMMIT=""
@@ -912,6 +914,7 @@ nightly_manifest_vars() {
             tag=*)
                 N_TAG="${_l#tag=}"
                 ;;
+            ecc_commit=*) N_ECC_COMMIT="${_l#ecc_commit=}" ;;
             ecc_version=*)
                 N_ECC_VERSION="${_l#ecc_version=}"
                 ;;
@@ -943,6 +946,76 @@ EOF_MANIFEST
         return 1
     fi
     return 0
+}
+
+# New bundles embed the lock. For an earlier bundle, read the manifest at
+# the recorded ECC commit and cache it for offline reinstalls.
+select_nightly_oss_lock() {
+    local _manifest="$1"
+    local _file
+    local _date
+    local _http
+    local _commit
+    local _url
+    local _lock
+    local _version
+    local _sha
+    if ! grep -qx '\[oss_cad_suite\]' "$_manifest"; then
+        if [ "$WITH_TOOLCHAIN" = 0 ] && [ ! -d "${DATA_ROOT}/tools/oss-cad-suite" ]; then
+            return 0
+        fi
+        _commit="$N_ECC_COMMIT"
+        printf '%s\n' "$_commit" | grep -Eq '^[0-9a-f]{40}$' || err "invalid ECC commit in $_manifest"
+        _file="${CACHE_DOWNLOADS}/ecc-${_commit}-revision.toml"
+        if [ ! -s "$_file" ]; then
+            _url="https://raw.githubusercontent.com/openecos-projects/ecc/${_commit}/.github/revision.toml"
+            if [ -n "${ECC_GITHUB_BASE_URL:-}" ]; then
+                _url="${ECC_GITHUB_BASE_URL%/}/openecos-projects/ecc/raw/${_commit}/.github/revision.toml"
+            fi
+            PARTIAL_FILE="$(mktemp "${_file}.XXXXXX")" || err "cannot stage the ECC lock"
+            _http="$(curl -sSL --retry 2 --connect-timeout 10 --max-time 60 -w '%{http_code}' -o "$PARTIAL_FILE" "$_url")" ||
+                err "could not fetch OSS CAD Suite lock for ECC $_commit"
+            if [ "$_http" != 200 ]; then
+                _date="${N_TAG#*-nightly.}"
+                _date="${_date%%.*}"
+                # ECC introduced revision.toml on 2026-10-30. Preserve the
+                # historical archive only after the server confirms absence.
+                if [ "$_http" = 404 ] && [ "$_date" -le 20261030 ]; then
+                    cat > "$PARTIAL_FILE" <<'LEGACY_SUITE'
+@LEGACY_OSS_LOCK@
+LEGACY_SUITE
+                else
+                    err "ECC $_commit revision.toml returned HTTP $_http"
+                fi
+            fi
+            _manifest="$PARTIAL_FILE"
+        else
+            _manifest="$_file"
+        fi
+    fi
+    _lock="$(awk '
+        /^\[/ { active = ($0 == "[oss_cad_suite]"); next }
+        active && $1 == "version" && $2 == "=" { v=$3; nv++ }
+        active && $1 == "sha256" && $2 == "=" { h=$3; nh++ }
+        END {
+            if (nv!=1 || nh!=1 || v !~ /^"[0-9-]+"$/ || h !~ /^"[0-9a-f]+"$/) exit 1
+            gsub(/"/,"",v); gsub(/"/,"",h); print v, h
+        }' "$_manifest")" || err "invalid ECC OSS CAD Suite lock"
+    _version="${_lock% *}"
+    _sha="${_lock#* }"
+    printf '%s\n' "$_version" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' && [ "${#_sha}" -eq 64 ] || err "invalid ECC OSS CAD Suite date or digest"
+    if [ -n "${_file:-}" ] && [ "$_manifest" = "${PARTIAL_FILE:-}" ]; then
+        mv "$PARTIAL_FILE" "$_file" || err "cannot cache ECC revision"
+        PARTIAL_FILE=""
+    fi
+    if [ "$(printf '%s' "$_version" | tr -d '-')" = "$OSS_CAD_VERSION" ] && [ "$_sha" = "$OSS_CAD_SHA256" ]; then
+        return 0
+    fi
+    OSS_CAD_VERSION="$(printf '%s' "$_version" | tr -d '-')"
+    OSS_CAD_SHA256="$_sha"
+    OSS_CAD_ASSET_NAME="oss-cad-suite-linux-x64-${OSS_CAD_VERSION}.tgz"
+    OSS_CAD_URL="${OSS_CAD_URL%/*/*}/${_version}/${OSS_CAD_ASSET_NAME}"
+    OSS_CAD_CNB_URL="${OSS_CAD_CNB_URL%/*/*}/${_version}/${OSS_CAD_ASSET_NAME}"
 }
 
 acquire_lock() {
@@ -1116,30 +1189,28 @@ run_without_loader_env() {
     )
 }
 
-validate_oss_dir() {
-    local _root="$1"
-    local _yosys
-    local _out
-    _yosys="${_root}/bin/yosys"
-    if [ ! -x "$_yosys" ]; then
-        return 1
+validate_oss_dir() (
+    local _yosys="$1/bin/yosys"
+    local _version
+    local _scratch
+    if [ -f "$1/.ecc-archive-sha256" ]; then
+        [ "$(cat "$1/.ecc-archive-sha256")" = "$OSS_CAD_SHA256" ] || return 1
     fi
-    if [ ! -d "${_root}/share/yosys/plugins" ]; then
-        return 1
-    fi
-    if ! run_without_loader_env "$_yosys" --version >/dev/null 2>&1; then
-        return 1
-    fi
-    if _out="$(run_without_loader_env "$_yosys" -Q -T -p "help read_slang" 2>&1)"; then
-        if ! printf '%s\n' "$_out" | grep -q "No such command"; then
-            return 0
-        fi
-    fi
-    if run_without_loader_env "$_yosys" -Q -T -p "plugin -i slang" >/dev/null 2>&1; then
-        return 0
-    fi
-    return 1
-}
+    _version="$(run_without_loader_env "$_yosys" -V)" || return 1
+    printf '%s\n' "$_version" | awk '
+        $1 == "Yosys" && $2 ~ /^[0-9]+\.[0-9]+([.+][0-9]+)*$/ {
+            split($2,v,/[.+]/); ok=(v[1]+0 > 0 || v[2]+0 >= 67)
+        }
+        END { exit !ok }' || return 1
+    say_verbose "$_version"
+    _scratch="$(mktemp -d)" || return 1
+    trap 'rm -rf "$_scratch"' EXIT
+    cd "$_scratch" || return 1
+    printf '%s\n' 'module ecc_probe(input logic a, output logic y); assign y=a; endmodule' > probe.sv || return 1
+    local _script="read_slang probe.sv; hierarchy -check -top ecc_probe"
+    run_without_loader_env "$_yosys" -Q -T -p "$_script" >/dev/null 2>&1 ||
+        run_without_loader_env "$_yosys" -m slang -Q -T -p "$_script" >/dev/null 2>&1
+)
 
 validate_sizer_dir() {
     local _dir="$1"
@@ -1284,6 +1355,7 @@ install_oss_cad() {
     if ! validate_oss_dir "$_root"; then
         err "OSS CAD Suite validation failed"
     fi
+    printf '%s\n' "$OSS_CAD_SHA256" > "$_root/.ecc-archive-sha256" || err "could not record OSS CAD Suite digest"
     if [ "$_root" = "$_staging" ]; then
         promote_dir "$_staging" "$_dest"
         clear_staging
@@ -1418,6 +1490,8 @@ install_nightly_bundle() {
     local _assembled
     if [ -e "$_dest" ]; then
         if [ -d "$_dest" ] && validate_nightly_tree "$_dest"; then
+            [ "$N_TAG" = "$_tag" ] || err "installed nightly manifest tag mismatch"
+            select_nightly_oss_lock "$_dest/ecos-manifest.toml"
             say "reusing existing nightly ${_tag}"
             return 0
         fi
@@ -1448,6 +1522,7 @@ install_nightly_bundle() {
     if [ "$N_TAG" != "$_tag" ]; then
         err "nightly manifest tag ${N_TAG} does not match the requested ${_tag}"
     fi
+    select_nightly_oss_lock "$_root/ecos-manifest.toml"
     if ! validate_ecc_dir "$_root/ecc"; then
         err "ECC smoke tests failed for the nightly bundle"
     fi
@@ -1578,9 +1653,7 @@ select_existing_toolchain() {
     return 1
 }
 
-# The OSS CAD Suite half of select_existing_toolchain, for --nightly: the
-# nightly bundle carries the PDK/sizer/kepler trees but not OSS CAD Suite,
-# which can only come from a stable-channel install.
+# Reuse the exact suite selected from the nightly ECC lock.
 select_existing_oss() {
     local _oss="${DATA_ROOT}/tools/oss-cad-suite/${OSS_CAD_VERSION}"
     if [ -d "$_oss" ] && validate_oss_dir "$_oss"; then
@@ -1744,11 +1817,7 @@ main() {
         if ! NIGHTLY_ARCHIVE="$(download_nightly_bundle "$NIGHTLY_TAG")"; then
             err "failed to download the nightly bundle for ${NIGHTLY_TAG}"
         fi
-        # The nightly bundle carries its own PDK/sizer/kepler trees; only
-        # OSS CAD Suite still comes from the stable channel.
-        if [ "$WITH_TOOLCHAIN" = 1 ]; then
-            OSS_ARCHIVE="$(download_by_source "$OSS_CAD_SHA256" "$OSS_CAD_ASSET_NAME" "$OSS_CAD_URL" "$OSS_CAD_CNB_URL")"
-        fi
+
     else
         ECC_ARCHIVE="$(download_ecc)"
         if [ "$WITH_TOOLCHAIN" = 1 ]; then
@@ -1770,6 +1839,7 @@ main() {
     if [ "$NIGHTLY" = 1 ]; then
         install_nightly_bundle "$NIGHTLY_ARCHIVE" "$NIGHTLY_TAG"
         if [ "$WITH_TOOLCHAIN" = 1 ]; then
+            OSS_ARCHIVE="$(download_by_source "$OSS_CAD_SHA256" "$OSS_CAD_ASSET_NAME" "$OSS_CAD_URL" "$OSS_CAD_CNB_URL")" || err "failed to download OSS CAD Suite $OSS_CAD_VERSION"
             OSS_ROOT="$(install_oss_cad "$OSS_ARCHIVE")"
             if [ -z "$OSS_ROOT" ]; then
                 err "OSS CAD Suite installation failed"

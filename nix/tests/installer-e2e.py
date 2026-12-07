@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -73,6 +74,7 @@ PLACEHOLDERS = (
     "INSTALLER_REVISION",
     "ECC_VERSION",
     "ECC_TAG",
+    "LEGACY_OSS_LOCK",
     "ECC_ASSET_NAME",
     "ECC_SHA256",
     "ECC_SIZE",
@@ -190,8 +192,7 @@ def yosys_script(*, slang: bool = True) -> bytes:
     if slang:
         body = """
 case "$cmd" in
-  "help read_slang") echo "read_slang -- read SystemVerilog"; exit 0 ;;
-  "plugin -i slang") exit 0 ;;
+  "read_slang probe.sv; hierarchy -check -top ecc_probe") grep -q 'module ecc_probe' probe.sv; exit $? ;;
 esac
 exit 1
 """
@@ -207,7 +208,7 @@ exit 1
 cmd=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --version) echo "Yosys 0.67 (test)"; exit 0 ;;
+    -V|--version) echo "Yosys 0.67 (test)"; exit 0 ;;
     -Q|-T) ;;
     -p) cmd="$2"; shift ;;
   esac
@@ -233,6 +234,7 @@ def build_ecc_archive(version: str = "0.1.0-alpha.11", *, fail: bool = False) ->
     )
 
 
+@lru_cache
 def build_oss_archive(*, slang: bool = True) -> bytes:
     return pack_tar(
         {
@@ -433,6 +435,10 @@ tag = "{tag}"
 version = "{NIGHTLY_ECC_VERSION}"
 commit = "{NIGHTLY_COMMIT}"
 
+[oss_cad_suite]
+version = "2026-08-27"
+sha256 = "{sha256_bytes(build_oss_archive())}"
+
 [tools.ecc-sizer]
 version = "{NIGHTLY_SIZER_VERSION}"
 commit = "{NIGHTLY_COMMIT}"
@@ -591,6 +597,7 @@ def render_installer(
         "INSTALLER_REVISION": "1",
         "ECC_VERSION": version,
         "ECC_TAG": f"v{version}",
+        "LEGACY_OSS_LOCK": f'[oss_cad_suite]\nversion = "2026-08-27"\nsha256 = "{oss.sha256}"',
         "ECC_ASSET_NAME": ecc.name,
         "ECC_SHA256": ecc.sha256,
         "ECC_SIZE": str(len(ecc.data)),
@@ -1853,6 +1860,58 @@ def test_nightly_reuse_and_prune(h: Harness) -> None:
         fail(wrapper)
 
 
+def test_nightly_ecc_suite_lock(h: Harness) -> None:
+    """The selected ECC commit controls new and pre-lock-format bundles."""
+    tag = "v0.1.0-nightly.20261206"
+    suite = h.assets["oss-cad-suite-linux-x64-20260827.tgz"]
+    manifest = nightly_manifest(tag).replace(b"2026-08-27", b"2026-10-14")
+    root = h.tmp()
+    env = xdg_env(root)
+    env["ECC_GITHUB_BASE_URL"] = h.base
+    installer = h.installer(root / "installer.sh")
+    route = "/2026-10-14/oss-cad-suite-linux-x64-20261014.tgz"
+    h.routes[route] = {"data": suite.data}
+    revision = f"/openecos-projects/ecc/raw/{NIGHTLY_COMMIT}/.github/revision.toml"
+    lock_section = manifest.split(b"[oss_cad_suite]")[1].split(b"[tools.")[0]
+    h.routes[revision] = {"data": b"[oss_cad_suite]" + lock_section}
+    try:
+        for embedded in (False, True):
+            content = (
+                manifest if embedded else manifest.replace(b"[oss_cad_suite]" + lock_section, b"")
+            )
+            h.add_nightly(tag, bundle=build_nightly_bundle(tag, manifest=content))
+            if embedded:
+                del h.routes[revision]
+            install_env = xdg_env(h.tmp()) | {"ECC_GITHUB_BASE_URL": h.base}
+            result = run_installer(installer, install_env, "--nightly-tag", tag, "--with-toolchain")
+            if result.returncode:
+                fail(result.stderr)
+            data, bindir, _, _ = roots(install_env)
+            selected = data / "tools/oss-cad-suite/20261014"
+            if read_wrapper_env(bindir / "ecc", install_env)["OSS"] != str(selected):
+                fail("wrapper uses a different OSS CAD Suite")
+            if (selected / ".ecc-archive-sha256").read_text().strip() != suite.sha256:
+                fail("installed suite digest differs from the ECC lock")
+
+        # A corrupt or incomplete embedded lock fails before activation.
+        if run_installer(installer, env).returncode:
+            fail("stable fixture install failed")
+        bindir = roots(env)[1]
+        previous = (bindir / "ecc").read_bytes()
+        for number, bad_digest in enumerate((b"", b"0" * 64), start=1):
+            bad_tag = f"{tag}.{number}"
+            bad = manifest.replace(tag.encode(), bad_tag.encode()).replace(
+                suite.sha256.encode(), bad_digest
+            )
+            h.add_nightly(bad_tag, bundle=build_nightly_bundle(bad_tag, manifest=bad))
+            result = run_installer(installer, env, "--nightly-tag", bad_tag, "--with-toolchain")
+            if result.returncode == 0 or (bindir / "ecc").read_bytes() != previous:
+                fail("invalid nightly lock activated a new wrapper")
+    finally:
+        h.routes.pop(route, None)
+        h.routes.pop(revision, None)
+
+
 def test_nightly_reuses_stable_oss(h: Harness) -> None:
     tag = "v0.1.0-nightly.20261022"
     h.add_nightly(tag)
@@ -2000,6 +2059,7 @@ CASES = [
     test_nightly_pdk_path_with_space,
     test_nightly_prune_only_after_wrapper_switch,
     test_nightly_reuse_and_prune,
+    test_nightly_ecc_suite_lock,
     test_nightly_reuses_stable_oss,
     test_nightly_with_toolchain,
     test_nightly_cnb_source,

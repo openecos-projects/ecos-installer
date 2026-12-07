@@ -25,6 +25,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Setup Nix
         uses: ./.github/actions/setup-nix
+      - name: Verify OSS CAD Suite against the selected ECC tag
+        run: python3 nix/tools/ecc-oss-lock.py verify nix/toolchain.toml nix/_sources/generated.json
       - name: Build registry JSON
         run: nix build .#tool-registry
       - name: Check registry URLs
