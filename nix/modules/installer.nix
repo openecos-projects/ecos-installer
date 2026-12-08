@@ -67,6 +67,11 @@
       };
 
       checks = {
+        backend = import ../tests/backend.nix {
+          inherit lib pkgs semver;
+          rules = ecos.toolchain;
+          text = ecos.generated;
+        };
         installer-render = import ../tests/installer-render.nix {
           inherit
             lib

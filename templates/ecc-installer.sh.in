@@ -60,6 +60,7 @@ NIGHTLY_TAG_RE='@NIGHTLY_TAG_RE@'
 PRINT_VERBOSE=0
 PRINT_QUIET=0
 WITH_TOOLCHAIN=0
+BACKEND=0
 INSTALL_COMPLETION=1
 NIGHTLY=0
 NIGHTLY_TAG=""
@@ -96,6 +97,11 @@ OPTIONS:
 
         --with-toolchain
             Install OSS CAD Suite, the ICS55 PDK, ecc-sizer, and kepler-formal
+
+        --backend
+            Install the independently pinned backend profile: ECC, OSS CAD
+            Suite, ecc-sizer, and kepler-formal, without the PDK.
+            Cannot be combined with --with-toolchain or --nightly.
 
         --no-completion
             Do not install shell completion for the ecc command
@@ -240,6 +246,10 @@ cleanup() {
 
 trap cleanup EXIT INT HUP TERM
 
+apply_backend_profile() {
+@BACKEND_SETTINGS@
+}
+
 parse_args() {
     if [ -n "${ECC_WITH_TOOLCHAIN:-}" ]; then
         parse_bool_env ECC_WITH_TOOLCHAIN "$ECC_WITH_TOOLCHAIN"
@@ -276,6 +286,9 @@ parse_args() {
                 ;;
             --with-toolchain)
                 WITH_TOOLCHAIN=1
+                ;;
+            --backend)
+                BACKEND=1
                 ;;
             --no-completion)
                 INSTALL_COMPLETION=0
@@ -334,6 +347,12 @@ parse_args() {
         if ! printf '%s\n' "$NIGHTLY_TAG" | grep -qE "^${NIGHTLY_TAG_RE}$"; then
             err "invalid --nightly-tag $NIGHTLY_TAG (expected vX.Y.Z-nightly.YYYYMMDD[.N])"
         fi
+    fi
+    if [ "$BACKEND" = 1 ]; then
+        if [ "$WITH_TOOLCHAIN" = 1 ] || [ "$NIGHTLY" = 1 ]; then
+            err "conflicting options: --backend cannot be combined with --with-toolchain or --nightly"
+        fi
+        apply_backend_profile
     fi
 }
 
@@ -1729,10 +1748,12 @@ main() {
         fi
     else
         ECC_ARCHIVE="$(download_ecc)"
-        if [ "$WITH_TOOLCHAIN" = 1 ]; then
+        if [ "$WITH_TOOLCHAIN" = 1 ] || [ "$BACKEND" = 1 ]; then
             OSS_ARCHIVE="$(download_by_source "$OSS_CAD_SHA256" "$OSS_CAD_ASSET_NAME" "$OSS_CAD_URL" "$OSS_CAD_CNB_URL")"
             SIZER_ARCHIVE="$(download_by_source "$SIZER_SHA256" "$SIZER_ASSET_NAME" "$SIZER_URL" "$SIZER_CNB_URL" "$SIZER_CNB_SHA256")"
             KEPLER_ARCHIVE="$(download_by_source "$KEPLER_SHA256" "$KEPLER_ASSET_NAME" "$KEPLER_URL" "$KEPLER_CNB_URL")"
+        fi
+        if [ "$WITH_TOOLCHAIN" = 1 ]; then
             PDK_ARCHIVE="$(download_by_source "$PDK_BASE_SHA256" "$PDK_BASE_ASSET_NAME" "$PDK_BASE_URL" "$PDK_BASE_CNB_URL" "$PDK_BASE_CNB_SHA256")"
             prefetch_pdk_supplementals
         fi
@@ -1768,12 +1789,17 @@ main() {
         say "installed ECC nightly ${NIGHTLY_TAG} to ${DATA_ROOT}/nightly/${NIGHTLY_TAG}"
     else
         install_ecc_bundle "$ECC_ARCHIVE"
-        if [ "$WITH_TOOLCHAIN" = 1 ]; then
+        if [ "$WITH_TOOLCHAIN" = 1 ] || [ "$BACKEND" = 1 ]; then
             OSS_ROOT="$(install_oss_cad "$OSS_ARCHIVE")"
-            PDK_ROOT="$(install_pdk "$PDK_ARCHIVE")"
+            if [ "$WITH_TOOLCHAIN" = 1 ]; then
+                PDK_ROOT="$(install_pdk "$PDK_ARCHIVE")"
+                if [ -z "$PDK_ROOT" ]; then
+                    err "PDK installation failed"
+                fi
+            fi
             SIZER_ROOT="$(install_sizer "$SIZER_ARCHIVE")"
             KEPLER_ROOT="$(install_kepler "$KEPLER_ARCHIVE")"
-            if [ -z "$OSS_ROOT" ] || [ -z "$PDK_ROOT" ] || [ -z "$SIZER_ROOT" ] || [ -z "$KEPLER_ROOT" ]; then
+            if [ -z "$OSS_ROOT" ] || [ -z "$SIZER_ROOT" ] || [ -z "$KEPLER_ROOT" ]; then
                 err "toolchain installation failed"
             fi
         elif select_existing_toolchain; then

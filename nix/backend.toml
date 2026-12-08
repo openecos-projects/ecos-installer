@@ -1,0 +1,22 @@
+# --backend profile: ECC, OSS CAD Suite, ecc-sizer, kepler-formal.
+# These pins are independent of nix/_sources/generated.json and auto-bump.
+# Set each upstream release tag and its archive's SHA-256 together, then run:
+#   nix build .#ecc-installer
+# Download URLs follow the corresponding rules in nix/toolchain.toml.
+# OSS CAD Suite is pinned as one bundle, including Yosys and its other tools.
+
+[ecc]
+version = "v0.1.0-alpha.12"
+sha256 = "fb63d96bf83e999ace04c1d21c2e0767ab5452875651b7ccc5ddb9610c8180aa"
+
+[oss_cad_suite]
+version = "2026-08-27"
+sha256 = "c3ffafe1549d5bf321b85e6ac30b3bc6af0af72093d5f45117380bcc0645a8e2"
+
+[sizer]
+version = "v0.1.0-alpha"
+sha256 = "d33a2167600711f35fb1dcef55983b0d669176988d8722ed8b22c03471dafee7"
+
+[kepler-formal]
+version = "v0.5.0-nightly.20260929"
+sha256 = "1e8ed98e1a635bc21497b63a89cf96410a7a5489d016ea29e7da69c96d9673ae"

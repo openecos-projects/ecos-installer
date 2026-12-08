@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -111,6 +112,7 @@ PLACEHOLDERS = (
     "NIGHTLY_CNB_URL",
     "NIGHTLY_BUNDLE_NAME",
     "NIGHTLY_TAG_RE",
+    "BACKEND_SETTINGS",
 )
 
 NIGHTLY_BUNDLE = "ecc-cli-nightly-linux-x86_64"
@@ -496,6 +498,7 @@ class AssetServer(ThreadingHTTPServer):
     def __init__(self, routes: dict[str, dict[str, Any]]) -> None:
         super().__init__(("127.0.0.1", 0), _AssetHandler)
         self.routes = routes
+        self.requests: list[str] = []
 
 
 class _AssetHandler(BaseHTTPRequestHandler):
@@ -503,6 +506,7 @@ class _AssetHandler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self) -> None:
+        self.server.requests.append(self.path)  # type: ignore[attr-defined]
         route = self.server.routes.get(self.path)  # type: ignore[attr-defined]
         if route is None:
             self.send_error(404)
@@ -558,6 +562,7 @@ def render_installer(
     version: str = "0.1.0-alpha.11",
     ecc_github: str | None = None,
     ecc_cnb: str | None = None,
+    backend: dict[str, str] | None = None,
 ) -> str:
     ecc = assets["ecc-cli-linux-x86_64.tar.gz"]
     oss = assets["oss-cad-suite-linux-x64-20260827.tgz"]
@@ -621,6 +626,15 @@ def render_installer(
         "NIGHTLY_BUNDLE_NAME": NIGHTLY_BUNDLE,
         "NIGHTLY_TAG_RE": NIGHTLY_TAG_RE,
     }
+    backend_settings = {
+        key: value
+        for key, value in mapping.items()
+        if key.startswith(("ECC_", "OSS_CAD_", "SIZER_", "KEPLER_")) and key != "ECC_SIZE"
+    }
+    backend_settings.update(backend or {})
+    mapping["BACKEND_SETTINGS"] = "\n".join(
+        f"    {key}={shlex.quote(value)}" for key, value in backend_settings.items()
+    )
     rendered = template
     for key in PLACEHOLDERS:
         rendered = rendered.replace(f"@{key}@", mapping[key])
@@ -753,6 +767,7 @@ class Harness:
         version: str = "0.1.0-alpha.11",
         ecc_github: str | None = None,
         ecc_cnb: str | None = None,
+        backend: dict[str, str] | None = None,
     ) -> Path:
         text = render_installer(
             self.template,
@@ -761,6 +776,7 @@ class Harness:
             version=version,
             ecc_github=ecc_github,
             ecc_cnb=ecc_cnb,
+            backend=backend,
         )
         return write_installer(text, dest)
 
@@ -1079,6 +1095,149 @@ def test_toolchain_wrapper(h: Harness) -> None:
     for liberty in liberty_paths():
         if (pdk / liberty).stat().st_size <= 0:
             fail(liberty)
+
+
+def register_backend_assets(h: Harness) -> dict[str, str]:
+    # Deliberately differ from every stable pin, including the ECC checksum.
+    versions = {"ECC": "9.0.1", "OSS_CAD": "20260101", "SIZER": "9.0.2", "KEPLER": "9.0.3"}
+    payloads = {
+        "ECC": ("ecc-cli-linux-x86_64.tar.gz", build_ecc_archive(versions["ECC"])),
+        "OSS_CAD": ("oss-cad-suite-linux-x64-20260101.tgz", build_oss_archive()),
+        "SIZER": (
+            "ecc-sizer-9.0.2-linux-x64.tar.gz",
+            build_sizer_archive(version=versions["SIZER"]),
+        ),
+        "KEPLER": (
+            "kepler-formal-9.0.3-linux-x86_64.tar.gz",
+            build_kepler_archive(version=versions["KEPLER"]),
+        ),
+    }
+    settings = {"ECC_TAG": f"v{versions['ECC']}"}
+    for prefix, (name, data) in payloads.items():
+        settings[f"{prefix}_VERSION"] = versions[prefix]
+        settings[f"{prefix}_ASSET_NAME"] = name
+        settings[f"{prefix}_SHA256"] = sha256_bytes(data)
+        for source in ("github", "cnb"):
+            path = f"/backend/{source}/{name}"
+            h.routes[path] = {"data": data}
+            key = "GITHUB_URL" if prefix == "ECC" and source == "github" else "URL"
+            if source == "cnb":
+                key = "CNB_URL"
+            settings[f"{prefix}_{key}"] = f"{h.base}{path}"
+    return settings
+
+
+def test_backend_profile(h: Harness) -> None:
+    settings = register_backend_assets(h)
+    for source in ("auto", "cnb"):
+        root = h.tmp()
+        env = xdg_env(root)
+        requested = len(h.server.requests)
+        result = run_installer(
+            h.installer(root / "installer.sh", backend=settings),
+            env,
+            "--backend",
+            "--download-source",
+            source,
+        )
+        if result.returncode != 0:
+            fail(result.stderr)
+        expected_source = "github" if source == "auto" else source
+        requests = h.server.requests[requested:]
+        if len(requests) != 4 or any(
+            not path.startswith(f"/backend/{expected_source}/") for path in requests
+        ):
+            fail(f"backend must download only its four pinned archives: {requests}")
+        data, bindir, _cache, config = roots(env)
+        dumped = read_wrapper_env(bindir / "ecc", env)
+        expected = {
+            "OSS": str(data / "tools/oss-cad-suite/20260101"),
+            "SIZER_ROOT": str(data / "tools/ecc-sizer/9.0.2"),
+            "KEPLER_ROOT": str(data / "tools/kepler-formal/9.0.3"),
+            "ECC_PDK_ROOT": "",
+            "CHIPCOMPILER_ICS55_PDK_ROOT": "",
+        }
+        if any(dumped[key] != value for key, value in expected.items()):
+            fail(dumped)
+        if any((data / "pdks").rglob("*")):
+            fail("backend installed PDK content")
+        actual_version = subprocess.check_output(
+            [str(bindir / "ecc"), "--version"], env=env, text=True
+        ).strip()
+        if actual_version != "ecc 9.0.1":
+            fail(actual_version)
+        receipt = json.loads((config / "ecc-receipt.json").read_text())
+        if receipt["version"] != "9.0.1":
+            fail(receipt)
+
+
+def test_backend_switch_from_toolchain(h: Harness) -> None:
+    root = h.tmp()
+    env = xdg_env(root)
+    installer = h.installer(root / "installer.sh", backend=register_backend_assets(h))
+    first = run_installer(installer, env, "--with-toolchain")
+    if first.returncode != 0:
+        fail(first.stderr)
+    data, bindir, _cache, _config = roots(env)
+    if "v0.1.0-alpha.11/ecc" not in (bindir / "ecc").read_text():
+        fail("backend pins affected the ordinary toolchain install")
+    result = run_installer(installer, env, "--backend")
+    if result.returncode != 0:
+        fail(result.stderr)
+    dumped = read_wrapper_env(bindir / "ecc", env)
+    if dumped["ECC_PDK_ROOT"] or dumped["CHIPCOMPILER_ICS55_PDK_ROOT"]:
+        fail(f"backend reused the previous PDK: {dumped}")
+    if not (data / "pdks/icsprout55/v1.10.102" / TECH_LEF).is_file():
+        fail("switching profiles removed the previous PDK")
+
+
+def test_backend_conflicting_flags(h: Harness) -> None:
+    root = h.tmp()
+    installer = h.installer(root / "installer.sh")
+    env = xdg_env(root)
+    requested = len(h.server.requests)
+    for flags in (
+        ("--backend", "--nightly"),
+        ("--nightly", "--backend"),
+        ("--backend", "--nightly-tag", "v0.1.0-nightly.20261014"),
+        ("--backend", "--with-toolchain"),
+        ("--with-toolchain", "--backend"),
+    ):
+        result = run_installer(installer, env, *flags)
+        if result.returncode == 0 or "conflicting options: --backend" not in result.stderr:
+            fail(result.stderr)
+    for key, value in (
+        ("ECC_NIGHTLY", "1"),
+        ("ECC_NIGHTLY_TAG", "v0.1.0-nightly.20261014"),
+        ("ECC_WITH_TOOLCHAIN", "1"),
+    ):
+        result = run_installer(installer, env | {key: value}, "--backend")
+        if result.returncode == 0 or "conflicting options: --backend" not in result.stderr:
+            fail(result.stderr)
+    if len(h.server.requests) != requested:
+        fail("conflicting backend options performed downloads")
+
+
+def test_backend_checksum_failure_keeps_wrapper(h: Harness) -> None:
+    root = h.tmp()
+    env = xdg_env(root)
+    settings = register_backend_assets(h)
+    installer = h.installer(root / "installer.sh", backend=settings)
+    first = run_installer(installer, env)
+    if first.returncode != 0:
+        fail(first.stderr)
+    data, bindir, _cache, config = roots(env)
+    before = (bindir / "ecc").read_bytes(), (config / "ecc-receipt.json").read_bytes()
+    for source in ("github", "cnb"):
+        h.routes[f"/backend/{source}/{settings['SIZER_ASSET_NAME']}"] = {"data": b"corrupt"}
+    result = run_installer(installer, env, "--backend")
+    if result.returncode == 0 or "checksum" not in result.stderr.lower():
+        fail(result.stderr)
+    after = (bindir / "ecc").read_bytes(), (config / "ecc-receipt.json").read_bytes()
+    if before != after:
+        fail("failed backend install changed the active wrapper or receipt")
+    if (data / "tools/ecc-sizer/9.0.2").exists():
+        fail("backend accepted an archive with the wrong checksum")
 
 
 def test_ecc_only_upgrade_preserves_toolchain(h: Harness) -> None:
@@ -1921,6 +2080,10 @@ CASES = [
     test_completion_env_opt_out,
     test_completion_failure_keeps_install,
     test_toolchain_wrapper,
+    test_backend_profile,
+    test_backend_switch_from_toolchain,
+    test_backend_conflicting_flags,
+    test_backend_checksum_failure_keeps_wrapper,
     test_ecc_only_upgrade_preserves_toolchain,
     test_failed_first_install,
     test_failed_upgrade_preserves_wrapper,

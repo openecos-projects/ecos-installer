@@ -10,11 +10,22 @@
       config,
       pkgs,
       lib,
+      libs,
       ...
     }:
     let
       ecos = config.ecos;
       model = ecos.model;
+      backend =
+        import ../../model/backend.nix
+          {
+            inherit lib;
+            inherit (libs) semver;
+          }
+          {
+            pins = builtins.fromTOML (builtins.readFile ../../backend.toml);
+            rules = ecos.toolchain;
+          };
 
       # ---- installer render (formerly nix/release/installer.nix) ----
       declared = builtins.fromTOML (builtins.readFile ./placeholders.toml);
@@ -38,18 +49,36 @@
       };
 
       renderValue =
-        name: spec:
+        source: name: spec:
         let
           format = spec.format or "raw";
         in
         if builtins.hasAttr format formats then
-          formats.${format} (lib.getAttrFromPath (lib.splitString "." spec.path) model)
+          formats.${format} (lib.getAttrFromPath (lib.splitString "." spec.path) source)
         else
           throw "unknown format for placeholder ${name}: ${format}";
 
-      mapping = lib.mapAttrs' (
-        name: spec: lib.nameValuePair "@${name}@" (renderValue name spec)
+      backendFields = lib.filterAttrs (
+        name: _:
+        name != "ECC_SIZE"
+        && builtins.any (prefix: lib.hasPrefix prefix name) [
+          "ECC_"
+          "OSS_CAD_"
+          "SIZER_"
+          "KEPLER_"
+        ]
       ) declared;
+      backendSettings = lib.concatStringsSep "\n" (
+        lib.mapAttrsToList (
+          name: spec: "    ${name}=${lib.escapeShellArg (renderValue backend name spec)}"
+        ) backendFields
+      );
+
+      mapping =
+        (lib.mapAttrs' (name: spec: lib.nameValuePair "@${name}@" (renderValue model name spec)) declared)
+        // {
+          "@BACKEND_SETTINGS@" = backendSettings;
+        };
 
       from = builtins.attrNames mapping;
       to = builtins.attrValues mapping;
