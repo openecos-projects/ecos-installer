@@ -19,7 +19,7 @@ nightly_recipe_release() (
       commit="$(jq -er --arg t "$tool" '.provenance.tools[$t].commit' "$NIGHTLY_PREVIOUS")"
       version="$(jq -er --arg t "$tool" '.provenance.tools[$t].version' "$NIGHTLY_PREVIOUS")"
       head="$(nightly_effective_head "$tool" "$(nightly_tool_repo "$tool")")"
-      [[ -z "$head" || "$head" == "$commit" ]] || nightly_die "$tool moved without rebuilding"
+      [[ -z $head || $head == "$commit" ]] || nightly_die "$tool moved without rebuilding"
       [[ ${NIGHTLY_BUNDLE:-0} != 1 ]] || nightly_die "legacy bundles require all tools"
     fi
     tool_version[$tool]="$version"
