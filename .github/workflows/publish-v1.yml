@@ -1,0 +1,108 @@
+name: Signed v1 publication
+on:
+  workflow_call:
+    inputs:
+      channel:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        options: [mirrors, prune, renew-alpha]
+        required: true
+      quota_gib:
+        description: CNB target GiB after pruning (1 to 100)
+        type: number
+        default: 90
+      apply_prune:
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 3 * * 1"
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: signed-v1-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    environment: v1-${{ inputs.channel == 'renew-alpha' && 'alpha' || inputs.channel || 'mirrors' }}
+    outputs:
+      changed: ${{ steps.save.outputs.changed }}
+    env:
+      MODE: ${{ inputs.channel || 'mirrors' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: site
+      - uses: actions/download-artifact@v8
+        if: inputs.channel == 'alpha' || inputs.channel == 'nightly'
+        with:
+          name: v1-input
+          path: assets
+      - name: Verify prior signatures, freeze objects, gate GCD and audits, sign and verify
+        env:
+          ROOT_JSON: ${{ vars.ECOS_TRUST_ROOT }}
+          LICENSES: ${{ vars.COMPONENT_LICENSES }}
+          GCD_GATE_IMAGE: ${{ vars.GCD_GATE_IMAGE }}
+          KEY_ID: ${{ vars.SIGNING_KEY_ID }}
+          PRIVATE_KEY: ${{ secrets.SIGNING_KEY_PEM }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_WRITE_BASE: ${{ secrets.CNB_WRITE_BASE }}
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          QUOTA_GIB: ${{ inputs.quota_gib || 90 }}
+          PRUNE: ${{ inputs.apply_prune }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$key"
+          unset PRIVATE_KEY
+          mkdir -p assets
+          printf '%s\n' "$LICENSES" > assets/licenses.json
+          printf '%s\n' "$ROOT_JSON" > root.json
+          flags=(--apply)
+          if [[ "$MODE" == prune && "$PRUNE" != true ]]; then flags=(); fi
+          python3 nix/scripts/publish.py "$MODE" --trust-root root.json --private "$key" --key-id "$KEY_ID" --quota-gib "$QUOTA_GIB" "${flags[@]}"
+      - name: Archive acceptance and compliance evidence
+        if: hashFiles('compliance/manifest.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.channel }}-compliance
+          path: compliance/
+          if-no-files-found: error
+      - name: Save the complete verified Pages history
+        id: save
+        working-directory: site
+        run: |
+          git add v1
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "Publish signed $MODE metadata"
+            git push origin HEAD:gh-pages
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.save.outputs.changed == 'true'
+        with:
+          path: site
+  pages:
+    needs: publish
+    if: needs.publish.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/deploy-pages@v4

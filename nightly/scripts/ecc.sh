@@ -54,7 +54,9 @@ nightly_recipe_ecc() (
   tar -xzf "$tarball" -C "$smoke"
   "$smoke/ecc" --help >/dev/null
   "$smoke/ecc" --version
-  "$smoke/ecc" version --json >/dev/null
+  # Record the shipped CLI version for Snapshot compatibility. Keep the
+  # generated nightly label in the transition manifest and legacy notes.
+  "$smoke/ecc" version --json | jq -er '.version // .ecc' >"$NIGHTLY_ASSETS_DIR/ecc.runtime-version"
   "$smoke/ecc" doc config --plain >/dev/null
 
   # Clean-distro check: newer glibc than the build image, no development
@@ -63,6 +65,7 @@ nightly_recipe_ecc() (
 
   cp "$tarball" "$NIGHTLY_ASSETS_DIR/"
   nightly_sha256_sidecar "$NIGHTLY_ASSETS_DIR/ecc-cli-linux-x86_64.tar.gz"
+  printf '%s\n' "$run_id" >"$NIGHTLY_ASSETS_DIR/ecc.run"
   nightly_record_built "$tool" "$head" "$version"
   nightly_log "$tool: staged"
 )

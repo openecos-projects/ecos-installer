@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tool:
-        description: Tool to build, or latest to sync the rolling download without rebuilding
+        description: Select components for this run
         required: true
         type: choice
         options:
@@ -17,6 +17,10 @@ on:
           - ecos-studio
           - pdk
           - latest
+      bundle:
+        description: Also build transitional full and CLI bundles (use all)
+        type: boolean
+        default: false
       force:
         description: Build even when the latest nightly already covers HEAD
         required: false
@@ -27,12 +31,15 @@ on:
         required: false
         type: string
 permissions:
-  # The dated nightly prerelease is created on this repository with the
-  # workflow's own token; the write stays scoped to the single build step.
   contents: write
+  pages: write
+  id-token: write
 jobs:
   nightly:
-    name: Build and publish the nightly release
+    if: inputs.tool != 'latest'
+    name: Prepare changed Nightly components
+    permissions:
+      contents: read
     # ubuntu-22.04 matches the ecos-studio release build; the ecc and
     # ecc-sizer recipes only aggregate upstream CI artifacts (ecc still uses
     # docker for its clean-distro smoke test).
@@ -42,17 +49,27 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 180
     env:
+      NIGHTLY_BUNDLE: ${{ inputs.bundle == true && '1' || '' }}
       NIGHTLY_FORCE: ${{ inputs.force == true && '1' || '' }}
       NIGHTLY_SUFFIX: ${{ inputs.suffix || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: site
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - name: Setup Nix
         uses: ./.github/actions/setup-nix
       # Pin the Rust toolchain for the studio chip-viewer build; the
       # runner's preinstalled Rust drifts with the image.
       - name: Setup Rust
-        if: inputs.tool != 'latest'
         uses: dtolnay/rust-toolchain@stable
       - name: Prepare asset staging
         # runner.temp is only available in step contexts, and $GITHUB_ENV
@@ -62,6 +79,15 @@ jobs:
           assets_dir="${{ runner.temp }}/nightly-assets"
           mkdir -p "$assets_dir"
           echo "NIGHTLY_ASSETS_DIR=$assets_dir" >> "$GITHUB_ENV"
+          echo "NIGHTLY_PREVIOUS=$RUNNER_TEMP/previous.json" >> "$GITHUB_ENV"
+      - name: Verify prior channel and exact snapshot before reuse
+        env:
+          ROOT_JSON: ${{ vars.ECOS_TRUST_ROOT }}
+        run: |
+          printf '%s\n' "$ROOT_JSON" > "$RUNNER_TEMP/root.json"
+          python3 nix/scripts/publish.py prior --assets "$NIGHTLY_PREVIOUS" --trust-root "$RUNNER_TEMP/root.json"
+          nix build .#upstream-registry --out-link "$RUNNER_TEMP/upstream"
+          cp "$RUNNER_TEMP/upstream" "$NIGHTLY_ASSETS_DIR/registry.json"
       # The recipe tree hash feeds the skip check (rebuild on recipe change
       # even when no source HEAD moved).
       - name: Record recipe tree
@@ -69,13 +95,19 @@ jobs:
       # Tokens stay scoped to this step: the nix wrapper moves them into
       # unexported shell variables before running any third-party build code
       # (container, make, pnpm) and only hands them to gh invocations.
-      - name: Build and publish
+      - name: Build and stage
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NIGHTLY_READ_TOKEN: ${{ secrets.NIGHTLY_READ_TOKEN }}
         run: |
           set -o pipefail
           nix run .#nightly-build -- ${{ inputs.tool || 'all' }} 2>&1 | tee nightly.log
+      - uses: actions/upload-artifact@v7
+        with:
+          name: v1-input
+          path: ${{ runner.temp }}/nightly-assets
+          compression-level: 0
+          retention-days: 3
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -83,3 +115,21 @@ jobs:
           name: nightly-log
           path: nightly.log
           retention-days: 14
+  publish:
+    needs: nightly
+    uses: ./.github/workflows/publish-v1.yml
+    with:
+      channel: nightly
+    secrets: inherit
+  legacy-latest:
+    if: inputs.tool == 'latest'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-nix
+      - name: Sync the latest optional legacy bundles
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: nix run .#nightly-build -- latest

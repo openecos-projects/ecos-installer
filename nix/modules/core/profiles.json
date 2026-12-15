@@ -1,0 +1,14 @@
+{
+  "pdk_schema": "ics55-v2",
+  "default_pdk_profile": "ics55-9t-standard",
+  "pdk_profiles": {
+    "ics55-9t-lite": ["pdk_pkg:icsprout55-base", "pdk_pkg:ics55-9t-gds", "pdk_pkg:ics55-9t-nldm-core"],
+    "ics55-9t-standard": ["pdk_pkg:icsprout55-base", "pdk_pkg:ics55-9t-gds", "pdk_pkg:ics55-9t-nldm-core", "pdk_pkg:ics55-9t-nldm-sta"],
+    "ics55-9t-full": ["pdk_pkg:icsprout55-base", "pdk_pkg:ics55-9t-gds", "pdk_pkg:ics55-9t-nldm-core", "pdk_pkg:ics55-9t-nldm-sta", "pdk_pkg:ics55-9t-nldm-extra"],
+    "ics55-9t-ccs": [
+      "pdk_pkg:ics55-9t-ccs-hvt-ff", "pdk_pkg:ics55-9t-ccs-hvt-ss", "pdk_pkg:ics55-9t-ccs-hvt-tt",
+      "pdk_pkg:ics55-9t-ccs-lvt-ff", "pdk_pkg:ics55-9t-ccs-lvt-ss", "pdk_pkg:ics55-9t-ccs-lvt-tt",
+      "pdk_pkg:ics55-9t-ccs-svt-ff", "pdk_pkg:ics55-9t-ccs-svt-ss", "pdk_pkg:ics55-9t-ccs-svt-tt"
+    ]
+  }
+}

@@ -179,6 +179,24 @@
         map toolEntity (
           [
             {
+              name = "ecc-sizer";
+              displayName = "ECC Sizer";
+              description = "Portable preplacement and timing optimization runtime.";
+              category = "backend";
+              homepage = "https://github.com/${model.sizer.githubRepo}";
+              requires = [ ];
+              inherit (model.sizer)
+                version
+                url
+                cnbUrl
+                sha256
+                size
+                stripPrefix
+                ;
+              platform = "linux-x86_64";
+              metadataUrl = "";
+            }
+            {
               name = model.ecc.tool.name;
               displayName = model.ecc.tool.displayName;
               description = model.ecc.tool.description;
@@ -204,7 +222,9 @@
               version = model.ossCadSuite.version;
               platform = "linux-x86_64";
               url = model.ossCadSuite.url;
-              cnbUrl = model.ossCadSuite.cnbUrl;
+              # The upstream CNB repository is missing locked dates.
+              # Use the verified OSS copy in the public registry.
+              cnbUrl = "";
               sha256 = model.ossCadSuite.sha256;
               size = model.ossCadSuite.size;
               metadataUrl = "";
@@ -215,15 +235,33 @@
         )
       );
 
-      isFrontend = tool: tool.name == "ecc-fe" || lib.hasPrefix "ecc-fe-" tool.name;
-      assetKey = asset: "tools/assets/${asset.sha256}/${builtins.baseNameOf asset.url}";
-      frontendAssets = map (tool: {
-        inherit (tool) url sha256 size;
-        key = assetKey tool;
-      }) (builtins.filter isFrontend model.tools);
-      freezeFrontend =
+      freezeTool =
+        tool:
+        lib.hasPrefix "ecc-fe" tool.name
+        || builtins.elem tool.name [
+          "riscv-toolchain"
+          "slang"
+          "verilator"
+          "surfer"
+          "yosys"
+        ];
+      assetKey = asset: "v1/objects/sha256/${asset.sha256}/${builtins.baseNameOf asset.url}";
+      frontendAssets =
+        map
+          (tool: {
+            inherit (tool) url sha256 size;
+            key = assetKey tool;
+          })
+          (
+            [
+              model.pdk.base
+              model.ossCadSuite
+            ]
+            ++ builtins.filter freezeTool model.tools
+          );
+      freezeEntity =
         entity:
-        if !(isFrontend entity) then
+        if !(freezeTool entity) then
           entity
         else
           let
@@ -241,10 +279,35 @@
               };
           in
           entity // { versions = map freeze entity.versions; };
-      registry = {
+      # The legacy CNB git archive is an upstream-only override. The public
+      # registry uses the exact GitHub archive frozen and read back from OSS.
+      frozenPdk = pdkEntity // {
+        versions = map (
+          v:
+          v
+          // {
+            platforms.all-platform =
+              (removeAttrs v.platforms.all-platform [
+                "cnb_url"
+                "cnb_sha256"
+                "cnb_strip_prefix"
+              ])
+              // {
+                url = "https://release.openecos.com/${assetKey model.pdk.base}";
+              };
+          }
+        ) pdkEntity.versions;
+      };
+      registry = (builtins.fromJSON (builtins.readFile ./profiles.json)) // {
+        channels = {
+          default = "alpha";
+          stable = "alpha";
+          nightly = "nightly";
+        };
+        upstream_pdk_profile = "ics55-9t-full";
         schema_version = 2;
-        tools = map freezeFrontend tools;
-        pdks = [ pdkEntity ];
+        tools = map freezeEntity tools;
+        pdks = [ frozenPdk ];
         mpcs = [ mpcEntity ];
       };
     in
@@ -252,7 +315,13 @@
       ecos = {
         inherit generated registry;
         upstreamRegistry = pkgs.writeText "upstream-registry.json" (
-          builtins.toJSON (registry // { inherit tools; })
+          builtins.toJSON (
+            registry
+            // {
+              inherit tools;
+              pdks = [ pdkEntity ];
+            }
+          )
         );
         frontendAssets = pkgs.writeText "frontend-assets.json" (builtins.toJSON frontendAssets);
         eccInstaller = pkgs.writeTextFile {

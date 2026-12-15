@@ -13,19 +13,12 @@ nightly_usage() {
   cat >&2 <<'EOF'
 usage: nightly-build <all|ecc|ecc-sizer|kepler-formal|ecos-studio|pdk|release|latest>
 
-Build the given tools and publish one dated nightly prerelease
-(v<base>-nightly.<yyyymmdd>[.N]) on this repository carrying a CLI bundle
-and a full ecos-nightly bundle (ecc/, ecc-sizer/, kepler-formal/, pdk/,
-plus studio/ in the full bundle). A tool is skipped when the
-latest nightly already covers it with an unchanged recipe — its content is
-carried forward from the previous bundle — and when nothing moved, no
-dated release is created. The rolling latest prerelease mirrors the newest
-dated release. `release` alone re-runs only the publish stage; `latest`
-syncs the rolling download without building any tools.
-
+Stage the selected tools and a dated release plan. The separate publisher
+verifies all objects, runs the combination gate and signs the channel.
+NIGHTLY_PREVIOUS must contain the verified previous snapshot ({} on bootstrap).
+NIGHTLY_BUNDLE=1 builds optional legacy archives with the all target.
 environment:
-  GH_TOKEN              required; the workflow's GITHUB_TOKEN (contents:write
-                        on this repository)
+  GH_TOKEN              required; contents:read for staging, write for latest
   NIGHTLY_ASSETS_DIR    required for builds and release; absolute path of the
                         run's asset staging directory (not needed for latest)
   NIGHTLY_READ_TOKEN    required by the ecc and ecc-sizer recipes; read-only
@@ -37,7 +30,6 @@ environment:
   NIGHTLY_SUFFIX=N      integer >= 2 overriding the same-day rerun suffix
                         (default: auto-increment past any colliding tag)
   NIGHTLY_DATE=YYYYMMDD override the tag's date stamp
-  NIGHTLY_KEEP=N        dated nightlies to keep per repository (default 14)
   NIGHTLY_RELEASE_REPO  publish target (default openecos-projects/
                         ecos-installer)
 EOF
@@ -62,7 +54,7 @@ esac
 # which receive a token per invocation. The export attribute must be stripped
 # explicitly: plain assignment preserves it when the caller exported the
 # variable beforehand.
-: "${GH_TOKEN:?nightly builds need GH_TOKEN with contents:write on the release repository}"
+: "${GH_TOKEN:?nightly builds need GH_TOKEN on the release repository}"
 # Used by nightly_gh (lib/common.sh) in this same concatenated script.
 # shellcheck disable=SC2034
 NIGHTLY_GH_TOKEN="$GH_TOKEN"

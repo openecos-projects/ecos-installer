@@ -14,7 +14,7 @@ let
     rules = toolchain;
     inherit locks;
   };
-  older = builtins.replaceStrings [ "0.1.0-alpha.11" ] [ "0.1.0-alpha.10" ] text;
+  older = builtins.replaceStrings [ model.ecc.version ] [ "0.1.0-alpha.10" ] text;
   sameVerDiff = builtins.replaceStrings [ "MIN_GLIBC_MAJOR=\"2\"" ] [ "MIN_GLIBC_MAJOR=\"9\"" ] text;
   malformed = "not an installer\n";
   rejectDiff = builtins.tryEval (
