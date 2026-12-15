@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as temp:
     archive = root / "upstream.tar.gz"
     archive.write_bytes(b"locked frontend")
     digest = sha256(archive.read_bytes()).hexdigest()
-    key = f"tools/assets/{digest}/frontend.tar.gz"
+    key = f"v1/objects/sha256/{digest}/frontend-latest.tar.gz"
     snapshots = root / "assets.json"
     snapshots.write_text(
         json.dumps(
@@ -39,6 +39,7 @@ with tempfile.TemporaryDirectory() as temp:
     registry = root / "candidate.json"
     registry.write_text('{"schema_version":2}')
     public = root / "tools/registry.json"
+    legacy = root / "tools/assets" / digest / "frontend-latest.tar.gz"
     obj = root / key
     env = {
         **os.environ,
@@ -74,6 +75,27 @@ with tempfile.TemporaryDirectory() as temp:
     public.write_bytes(b"previous registry")
     obj.unlink()
     assert run() != 0 and not obj.exists() and public.read_bytes() == b"previous registry"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(b"locked frontend")
+    assert run() == 0 and obj.read_bytes() == legacy.read_bytes()
+    registry.write_text(
+        json.dumps(
+            {
+                "tools": [
+                    {
+                        "cnb_url": f"{base}/{archive.name}",
+                        "sha256": digest,
+                        "size": legacy.stat().st_size,
+                    }
+                ]
+            }
+        )
+    )
+    public.write_bytes(b"previous registry")
+    assert run() != 0 and public.read_bytes() == b"previous registry"
+    archive.write_bytes(legacy.read_bytes())
+    assert run() == 0
+    public.write_bytes(b"previous registry")
     obj.parent.mkdir(parents=True, exist_ok=True)
     obj.write_bytes(b"damaged mirror")
     assert run() != 0 and public.read_bytes() == b"previous registry"

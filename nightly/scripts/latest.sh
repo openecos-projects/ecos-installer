@@ -5,7 +5,8 @@ nightly_recipe_latest() (
   cached_tag="${1:-}"
   cached_dir="${2:-}"
   releases="$(nightly_gh api "repos/${NIGHTLY_RELEASE_REPO}/releases?per_page=100" --paginate | jq -s add)"
-  tag="$(jq -r '.[] | select(.prerelease == true and .draft == false) | .tag_name' <<<"$releases" |
+  # Snapshot-only releases have no legacy bundle to roll forward.
+  tag="$(jq -r '.[] | select(.prerelease == true and .draft == false and any(.assets[]; .name=="ecos-nightly-linux-x86_64.tar.gz")) | .tag_name' <<<"$releases" |
     { grep -E "$NIGHTLY_TAG_RE" || true; } | nightly_sort_tags_desc | sed -n '1p')"
   [ -n "$tag" ] || nightly_die "no dated nightly to publish as latest"
   source_release="$(jq -c --arg tag "$tag" '.[] | select(.tag_name == $tag)' <<<"$releases")"

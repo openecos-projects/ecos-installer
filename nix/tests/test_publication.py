@@ -1,0 +1,577 @@
+"""Offline v1 integration tests. Real tar streams, hashing and Ed25519, no production credentials."""
+
+import base64
+import hashlib
+import io
+import os
+import runpy
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+import tomllib
+
+NIX = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(NIX / "scripts"))
+import envelope as env
+import objects
+import pdk
+import publish
+import snapshot
+
+
+def archive(files, mode="w:gz"):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode=mode) as tar:
+        for path, data in files.items():
+            info = tarfile.TarInfo(path)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def checksums(files):
+    return "".join(f"{sha(data)}  {name}\n" for name, data in files.items()).encode()
+
+
+class Publication(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = {"keys": {}}
+        cls.keys = {}
+        for role in ("stable", "nightly", "mirrors"):
+            key = Path(cls.tmp.name) / role
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
+            raw = subprocess.check_output(
+                ["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"]
+            )[-32:]
+            cls.root["keys"][role] = {"role": role, "public_key": base64.b64encode(raw).decode()}
+            cls.keys[role] = (role, key)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.config = env.load(publish.MIRRORS)
+        self.site = self.work / "site"
+        self.assets = self.work / "assets"
+        self.assets.mkdir()
+        self.remote = {}
+        self.puts = []
+
+    def fetch(self, url, expected, output=None):
+        objects.https(url)
+        if url not in self.remote:
+            raise HTTPError(url, 404, "missing", {}, None)
+        data = self.remote[url]
+        actual = objects.hash_stream(io.BytesIO(data))
+        objects.check(actual, expected)
+        if output:
+            output.write_bytes(data)
+        return actual
+
+    def transfer(self, mid, key, path):
+        self.puts.append((mid, key))
+        url = self.config["mirrors"][mid]["base_url"] + "/" + key
+        self.assertNotIn(url, self.remote)
+        self.remote[url] = path.read_bytes()
+
+    def test_routes_signature_revocation_version_and_expiry(self):
+        key = self.keys["mirrors"]
+        path = publish.sign_routes(self.site, self.root, key, self.config)[0]
+        doc = env.load(path)
+        verify = lambda d, root=self.root, **kw: env.verify(d, root, "mirrors", "mirrors", **kw)
+        first = verify(doc)["version"]
+        publish.sign_routes(self.site, self.root, key, self.config)
+        self.assertGreater(verify(env.load(path), floor=first)["version"], first)
+        with self.assertRaises(ValueError):
+            verify(doc, floor=first)
+        with self.assertRaises(ValueError):
+            verify(doc, self.root | {"revoked_key_ids": ["mirrors"]})
+        with self.assertRaises(ValueError):
+            env.verify(doc, self.root, "mirrors", "nightly")
+        with self.assertRaises(ValueError):
+            env.sign("mirrors", doc["payload"], self.root, "mirrors", self.keys["nightly"][1])
+        with (
+            patch.object(env, "now", return_value=env.now() + timedelta(days=32)),
+            self.assertRaises(ValueError),
+        ):
+            verify(doc)
+        doc["payload"]["mirrors"]["cn-cnb"]["weight"] = 0
+        with self.assertRaises(ValueError):
+            verify(doc)
+
+    def test_tree_chunks_and_paths(self):
+        path = self.work / "a.tgz"
+        path.write_bytes(archive({"top/a/x": b"hello"}))
+        records = (
+            b"D\x00a\x000555\x000\x00\nF\x00a/x\x000444\x005\x00" + sha(b"hello").encode() + b"\n"
+        )
+        self.assertEqual(objects.tree_hash(path, "top", True), sha(records))
+        self.assertNotEqual(objects.tree_hash(path, "top"), sha(records))
+        with self.assertRaises(ValueError):
+            objects.tree_hash(path, "other")
+        path.write_bytes(archive({"../escape": b"x"}))
+        with self.assertRaises(ValueError):
+            objects.tree_hash(path)
+        first = b"a" * (8 * 1024**2)
+        self.assertEqual(
+            objects.hash_stream(io.BytesIO(first + b"x"))["chunk_sha256s"], [sha(first), sha(b"x")]
+        )
+
+    def test_freeze_readback_and_regional_gate(self):
+        path = self.work / "a.tar.gz"
+        path.write_bytes(b"payload")
+        entry = {
+            "archive_name": path.name,
+            "archive_sha256": sha(b"payload"),
+            "size": 7,
+            "strip_prefix": "top",
+        }
+        with (
+            patch.object(objects, "fetch", self.fetch),
+            patch.object(objects, "transfer", self.transfer),
+        ):
+            for field, value in (("size", 1), ("archive_sha256", "a" * 64)):
+                with self.assertRaises(ValueError):
+                    objects.freeze(entry | {field: value}, self.config, path)
+            self.assertFalse(self.puts)
+            frozen = objects.freeze(entry, self.config, path)
+            self.assertEqual(len(self.puts), 3)
+            self.assertEqual(objects.freeze(entry, self.config), frozen)
+            for mirror in frozen["mirrors"]:
+                url = mirror["url"]
+                self.remote[url] = b"corrupt"
+                with self.assertRaises(ValueError):
+                    objects.freeze(entry, self.config, path)
+                self.remote[url] = b"payload"
+            self.config["mirrors"]["global-github"]["enabled"] = False
+            with self.assertRaises(ValueError):
+                objects.freeze(entry, self.config, path)
+            self.config["mirrors"]["r2"] = {
+                "base_url": "https://cdn.example",
+                "region": "global",
+                "weight": 50,
+                "enabled": True,
+            }
+            self.config["regions"]["global"]["data_plane"].append("r2")
+            self.assertEqual(
+                objects.freeze(entry, self.config, path)["mirrors"][-1]["mirror_id"], "r2"
+            )
+            self.config["mirrors"]["cn-oss"]["enabled"] = False
+            with self.assertRaises(ValueError):
+                objects.routes(self.config)
+
+    def test_quota_checks_both_backups_and_protects_shared(self):
+        def obj(data):
+            item = {"archive_name": "a.tgz", "archive_sha256": sha(data), "size": len(data)}
+            with patch.object(objects, "fetch"):
+                return objects.freeze(item, self.config)
+
+        a, b, c = obj(b"a"), obj(b"b"), obj(b"c")
+        snaps = [
+            {"channel": "alpha", "components": {"c": c}},
+            {"channel": "nightly", "components": {"a": a}},
+            {"channel": "nightly", "components": {"a": a, "b": b, "c": c}},
+        ]
+
+        def prune():
+            return objects.prune(snaps, self.config, quota=2, keep=1, apply=True)
+
+        with (
+            patch.object(objects, "transfer") as transfer,
+            patch.object(objects, "fetch", self.fetch),
+        ):
+            for m in b["mirrors"]:
+                with self.assertRaises(HTTPError):
+                    prune()
+                transfer.assert_not_called()
+                self.remote[m["url"]] = b"b"
+            self.assertEqual(len(prune()), 1)
+            transfer.assert_called_once()
+            self.assertIn(sha(b"b"), transfer.call_args.args[1])
+
+    def test_legacy_fixture_9t_and_per_source_hashes(self):
+        fixture = runpy.run_path(str(NIX / "tests/installer-e2e.py"))
+        rules = tomllib.loads((NIX / "toolchain.toml").read_text())
+        self.assertEqual(list(fixture["CELL_LEFS"]), rules["pdk"]["cell_lefs"])
+        self.assertEqual(list(fixture["liberty_paths"]()), rules["pdk"]["liberty_files"])
+        assets = fixture["build_release_assets"]()
+        routes = fixture["default_routes"](assets)
+        name = fixture["BASE_ASSET"]
+        gh, cn = (routes[f"/{mid}/{name}"]["data"] for mid in ("github", "cnb"))
+        self.assertNotEqual(sha(gh), sha(cn))
+        with tarfile.open(fileobj=io.BytesIO(cn)) as tar:
+            self.assertEqual(tar.extractfile("VERSION").read(), b"ics55-v2\n")
+            files = pdk.checksums(tar.extractfile("release-files.sha256").read())
+            self.assertEqual(len(files), 53)
+            self.assertEqual(sum(pdk.layer(f) == "nldm-sta" for f in files), 6)
+        self.assertEqual(sum(bool(a.dest) for a in assets.values()), 7)
+
+    def pdk_registry(self):
+        rules = tomllib.loads((NIX / "toolchain.toml").read_text())
+        packages, files, archives = [], {}, {}
+        commit = "b" * 40
+        base = "https://upstream.example/"
+        for pkg in rules["pdk_pkg"][1:]:
+            name = pkg["id"] + ".tar.bz2"
+            dest = pkg["dest"]
+            vt = dest.split("_")[-1]
+            if pkg["kind"] == "gds":
+                names = (
+                    ["gds/io.gds", "gds/pad.gds"]
+                    if dest == "IP/IO"
+                    else [f"gds/ICsprout55_9T{vt}_basic.gds"]
+                )
+            else:
+                corners = pdk.CORE | pdk.STA | {f"ff_v1p1_{i}c" for i in range(11)}
+                names = [f"liberty/ICsprout55_9T{vt}_{c}_basic_nldm.lib" for c in corners]
+                for speed in ("ss", "ff", "tt"):
+                    path = f"liberty/ICsprout55_9T{vt}_{speed}_v1p1_85c_basic_ccs.lib"
+                    files[f"{dest}/{path}"] = b"ccs"
+                    archives[name.replace("nldm", "ccs_" + speed)] = archive(
+                        {path: b"ccs"}, "w:bz2"
+                    )
+            content = {n: n.encode() for n in names}
+            files.update({f"{dest}/{n}": v for n, v in content.items()})
+            data = archives[name] = archive(content, "w:bz2")
+            packages.append(
+                {
+                    "path": name,
+                    "dest": dest,
+                    "url": base + name,
+                    "sha256": sha(data),
+                    "size": len(data),
+                }
+            )
+        self.remote.update({base + k: v for k, v in archives.items()})
+        src = archive(
+            {
+                "root/VERSION": b"ics55-v2",
+                "root/release-assets.sha256": checksums(archives),
+                "root/release-files.sha256": checksums(files),
+            }
+        )
+        self.remote[base + "base"] = src
+        lock = {
+            "url": base + "base",
+            "sha256": sha(src),
+            "size": len(src),
+            "strip_prefix": "root",
+            "packages": packages,
+        }
+        return [{"versions": [{"version": commit, "platforms": {"all-platform": lock}}]}]
+
+    def inputs(self):
+        tools = {}
+        for cid, pattern in snapshot.PATTERNS.items():
+            name = pattern.replace("*", cid)
+            root = "" if cid == "ecc" else "root/"
+            data = archive({root + "binary": cid.encode()})
+            (self.assets / name).write_bytes(data)
+            (self.assets / (name + ".sha256")).write_text(sha(data))
+            tools[cid] = {"commit": "a" * 40, "version": "1.0", "fresh": True}
+        tools["pdk"] = {"commit": "b" * 40, "version": "b" * 40, "fresh": True}
+        registry = {"pdks": self.pdk_registry(), "tools": []}
+        for cid in snapshot.BACKEND + snapshot.FRONTEND:
+            url = "https://upstream.example/" + cid + ".tgz"
+            data = self.remote[url] = archive({cid: b"x"})
+            entry = {"url": url, "sha256": sha(data), "size": len(data)}
+            if cid == "yosys":
+                oss = {"date": "2026-10-14", "sha256": sha(data)}
+            registry["tools"].append(
+                {
+                    "name": cid,
+                    "versions": [{"version": "1.0", "platforms": {"linux-x86_64": entry}}],
+                }
+            )
+        licenses = {
+            cid: "Apache-2.0" for cid in set(tools) | set(snapshot.BACKEND + snapshot.FRONTEND)
+        }
+        plan = {"tag": "v0.1.0-nightly.20261215", "tools": tools, "oss": oss}
+        return registry, plan, licenses
+
+    def test_incremental_history_compat_and_alpha(self):
+        registry, plan, licenses = self.inputs()
+
+        def build(old):
+            return snapshot.compose(
+                "nightly", registry, plan, old, self.assets, self.work, self.config, licenses
+            )
+
+        key = self.keys["nightly"]
+        with (
+            patch.object(objects, "transfer", self.transfer),
+            patch.object(objects, "fetch", self.fetch),
+            patch.object(snapshot, "fetch", self.fetch),
+            patch.object(pdk, "fetch", self.fetch),
+        ):
+            snap = build({})
+            self.assertEqual(len(snap["pdk_profiles"]), 4)
+            self.assertEqual(len(snap["pdk_profiles"]["ics55-9t-ccs"]), 9)
+            publish.point(self.site, snap, {}, self.root, key)
+            old, prior = env.read_channel(self.site, "nightly", self.root)
+            self.puts.clear()
+            for tool in plan["tools"].values():
+                tool["fresh"] = False
+            self.assertIsNone(build(prior))
+            self.assertFalse(self.puts)
+            name = "ecc-cli-linux-x86_64.tar.gz"
+            data = archive({"binary": b"changed"})
+            (self.assets / name).write_bytes(data)
+            (self.assets / (name + ".sha256")).write_text(sha(data))
+            plan["tools"]["ecc"].update(fresh=True, commit="c" * 40)
+            plan["tag"] += ".2"
+            updated = build(prior)
+            self.assertEqual(len(self.puts), 3)
+            for cid, obj in prior["components"].items():
+                if cid != "ecc":
+                    self.assertEqual(updated["components"][cid], obj)
+            publish.point(self.site, updated, old, self.root, key)
+            latest, _ = env.read_channel(self.site, "nightly", self.root)
+            self.assertGreater(latest["version"], old["version"])
+            self.assertEqual(
+                latest["history"],
+                [{k: old["latest"][k] for k in ("tag", "snapshot_digest", "snapshot_path")}],
+            )
+            self.assertEqual(env.load(self.site / old["latest"]["snapshot_path"])["payload"], prior)
+            compat = env.load(self.site / "v1/compat/nightly-releases.json")
+            self.assertEqual(compat[0]["tag_name"], plan["tag"])
+            self.assertIn("ecc-commit: " + "c" * 40, compat[0]["body"])
+            self.assertIn("ecc-commit: " + "a" * 40, compat[1]["body"])
+            plan["tools"]["pdk"]["commit"] = "d" * 40
+            with self.assertRaises(ValueError):
+                build(prior)
+            alpha = snapshot.compose(
+                "alpha",
+                registry,
+                {
+                    "tag": "v1.0.0-alpha.1",
+                    "tools": {"ecc": plan["tools"]["ecc"] | {"version": "1.0.0-alpha.1"}},
+                    "oss": plan["oss"],
+                },
+                {},
+                self.assets,
+                self.work,
+                self.config,
+                licenses,
+            )
+            with self.assertRaises(ValueError):
+                publish.point(self.site, alpha, {}, self.root, key)
+            publish.point(self.site, alpha, {}, self.root, self.keys["stable"])
+            self.assertEqual(
+                env.read_channel(self.site, "alpha", self.root),
+                env.read_channel(self.site, "stable", self.root),
+            )
+            with self.assertRaises(ValueError):
+                publish.point(self.site, updated, latest, self.root, key)
+
+    def test_legacy_pool_precedes_mutable_upstream(self):
+        path = self.work / "ecc-fe-latest.tar.gz"
+        lock = {"url": "https://example.com/latest", "sha256": sha(b"old")}
+        self.remote[lock["url"]] = b"new"
+        self.remote[f"https://release.openecos.com/tools/assets/{lock['sha256']}/{path.name}"] = (
+            b"old"
+        )
+        with patch.object(snapshot, "fetch", self.fetch):
+            snapshot.fetch_locked(
+                lock, {"archive_sha256": lock["sha256"], "size": 3}, path, self.config
+            )
+            self.assertEqual(path.read_bytes(), b"old")
+
+    def test_publish_blocks_failure_then_promotes_verified_candidate(self):
+        registry, plan, licenses = self.inputs()
+        publish.sign_routes(self.site, self.root, self.keys["mirrors"], self.config)
+        for name, data in (("registry", registry), ("release", plan), ("licenses", licenses)):
+            env.write(self.assets / f"{name}.json", data)
+
+        def gate(candidate, snap, report):
+            channel, staged = env.read_channel(candidate, "nightly", self.root)
+            self.assertEqual(snap, staged)
+            self.assertFalse(staged["provenance"]["verified_gcd_e2e"])
+            env.write(
+                report / "result.json", {"snapshot_digest": channel["latest"]["snapshot_digest"]}
+            )
+
+        def attempt(name):
+            report = self.work / name
+            return publish.publish(
+                "nightly",
+                self.site,
+                self.root,
+                self.keys["nightly"],
+                self.assets,
+                self.work,
+                self.config,
+                report,
+            )
+
+        with (
+            patch.object(objects, "transfer", self.transfer),
+            patch.object(objects, "fetch", self.fetch),
+            patch.object(snapshot, "fetch", self.fetch),
+            patch.object(pdk, "fetch", self.fetch),
+        ):
+            with (
+                patch.object(publish, "combination", side_effect=ValueError("failed")),
+                self.assertRaises(ValueError),
+            ):
+                attempt("bad")
+            self.assertFalse((self.site / "v1/channels/nightly.json").exists())
+            with patch.object(publish, "combination", gate):
+                files = attempt("good")
+            self.assertEqual(files[-1].name, "nightly.json")
+            channel, snap = env.read_channel(self.site, "nightly", self.root)
+            self.assertTrue(snap["provenance"]["verified_gcd_e2e"])
+            self.assertEqual(env.load(self.work / "good/manifest.json"), snap)
+            self.puts.clear()
+            with (
+                patch.object(publish, "transfer", self.transfer),
+                patch.object(publish, "fetch", self.fetch),
+            ):
+                publish.promote(self.site, files, self.config)
+            self.assertEqual(self.puts[0][1], channel["latest"]["snapshot_path"])
+            self.assertEqual(self.puts[-1][1], "v1/channels/nightly.json")
+            self.assertEqual(attempt("unchanged"), [])
+            self.assertFalse((self.work / "unchanged").exists())
+
+    def test_control_copy_rejects_split_brain(self):
+        url = "https://release.openecos.com/v1/channels/nightly.json"
+
+        def guard():
+            publish.check_control_copy(self.site, self.config, "nightly")
+
+        with patch.object(publish, "fetch", self.fetch):
+            guard()
+            self.remote[url] = b"existing version"
+            with self.assertRaises(ValueError):
+                guard()
+            path = self.site / "v1/channels/nightly.json"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(self.remote[url])
+            guard()
+            self.remote[url] = b"advanced on OSS"
+            with self.assertRaises(ValueError):
+                guard()
+
+    def test_bad_pdk_file(self):
+        name = "gds/demo.gds"
+        path = self.work / "input"
+        path.write_bytes(archive({name: b"tampered"}))
+        with pdk.pack(self.work / "out") as tar, self.assertRaisesRegex(ValueError, "SHA mismatch"):
+            pdk.split_package(
+                path, "IP/IO", {"IP/IO/" + name: sha(b"expected")}, set(), {"gds": tar}
+            )
+
+    def test_combination_must_report_every_stage(self):
+        snap = {
+            "channel": "nightly",
+            "release_tag": "test",
+            "compatibility": {},
+            "provenance": {},
+            "components": {},
+        }
+        report = self.work / "report"
+        report.mkdir()
+        result = dict.fromkeys(publish.GATES, True) | {
+            "snapshot_digest": env.digest(snap),
+            "compatibility": {},
+        }
+        for d in ("licenses", "sources"):
+            (report / d).mkdir()
+            (report / d / "info").write_text("evidence")
+        env.write(report / "sbom.spdx.json", {"packages": ["ecc"]})
+        with (
+            patch.dict(os.environ, GCD_GATE_IMAGE="gate@sha256:" + "a" * 64),
+            patch.object(subprocess, "run") as run,
+        ):
+            for stage in publish.GATES:
+                env.write(report / "result.json", result | {stage: False})
+                with self.assertRaises(ValueError):
+                    publish.combination(self.site, snap, report)
+            env.write(report / "result.json", result)
+            publish.combination(self.site, snap, report)
+            self.assertIn("HOME=/tmp/home", run.call_args.args[0])
+            publish.compliance(report, snap)
+            for file in ("THIRD_PARTY_NOTICES", "manifest.json", "provenance.json"):
+                self.assertTrue((report / file).exists())
+
+    def test_shell_recipe_stages_plan_without_bundle(self):
+        sha = "b" * 40
+        prior = self.work / "prior.json"
+        tools = {
+            name: {"commit": sha, "version": "1.2.3"}
+            for name in ("ecc", "ecc-sizer", "kepler-formal", "ecos-studio", "pdk")
+        }
+        env.write(prior, {"provenance": {"recipe_tree": "unchanged", "tools": tools}})
+        lock = self.work / "oss-lock"
+        lock.write_text(
+            '#!/bin/sh\ntest "$3" = ' + sha + " || exit 1\necho 2026-10-14 " + "a" * 64 + "\n"
+        )
+        lock.chmod(0o755)
+        rules = tomllib.loads((NIX / "toolchain.toml").read_text())
+        script = """
+        set -euo pipefail
+        source nightly/lib/common.sh
+        source nightly/scripts/release.sh
+        if nightly_tool_should_build ecc "$COMMIT"; then exit 1; fi
+        nightly_tool_should_build ecc changed
+        nightly_repo_tag() { echo v0.1.0-nightly.20261215; }
+        nightly_effective_head() { echo "$COMMIT"; }
+        nightly_recipe_release
+        """
+        subprocess.run(
+            ["bash", "-c", script],
+            cwd=NIX.parent,
+            check=True,
+            env=os.environ
+            | {
+                "COMMIT": sha,
+                "NIGHTLY_RECIPE_TREE": "unchanged",
+                "NIGHTLY_PREVIOUS": str(prior),
+                "NIGHTLY_ASSETS_DIR": str(self.assets),
+                "NIGHTLY_TAG_BODY_RE": rules["nightly"]["tag_re"],
+                "NIGHTLY_BUNDLE": "0",
+                "NIGHTLY_FORCE": "0",
+                "ECC_OSS_LOCK": str(lock),
+            },
+        )
+        plan = env.load(self.assets / "release.json")
+        self.assertFalse(any(t["fresh"] for t in plan["tools"].values()))
+        self.assertEqual(plan["oss"]["date"], "2026-10-14")
+        self.assertEqual(list(self.assets.iterdir()), [self.assets / "release.json"])
+
+    def test_cron_tag_and_same_day_collision(self):
+        workflow = (NIX.parent / ".github/workflows/nightly.yml").read_text()
+        self.assertIn('cron: "41 18 * * *"', workflow)
+        rules = tomllib.loads((NIX / "toolchain.toml").read_text())
+        script = """
+        set -eu
+        source nightly/lib/common.sh
+        git() { printf 'x refs/tags/v0.1.0-nightly.20261215\\nx refs/tags/v0.1.0-nightly.20261215.2\\n'; }
+        nightly_repo_tag
+        """
+        tag = subprocess.check_output(
+            ["bash", "-c", script],
+            cwd=NIX.parent,
+            text=True,
+            env=os.environ
+            | {"NIGHTLY_TAG_BODY_RE": rules["nightly"]["tag_re"], "NIGHTLY_DATE": "20261215"},
+        ).strip()
+        self.assertEqual(tag, "v0.1.0-nightly.20261215.3")
+
+
+if __name__ == "__main__":
+    unittest.main()

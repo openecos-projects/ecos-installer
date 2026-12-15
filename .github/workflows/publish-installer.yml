@@ -61,6 +61,15 @@ jobs:
         run: nix flake check
       - name: Build installer
         run: nix build .#ecc-installer
+      - name: Stage Alpha release locks from the same checkout
+        run: |
+          nix build .#upstream-registry -o upstream
+          cp upstream registry.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: v1-input
+          path: registry.json
+          retention-days: 30
       - name: Stage installer artifact
         run: |
           mkdir out
@@ -72,9 +81,19 @@ jobs:
           path: out/ecc-installer.sh
           # Must outlive the approval wait on installer-deploy.
           retention-days: 30
+  alpha:
+    needs: build
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publish-v1.yml
+    with:
+      channel: alpha
+    secrets: inherit
   publish:
     name: Publish to OSS
-    needs: [resolve, build]
+    needs: [resolve, build, alpha]
     runs-on: ubuntu-latest
     # Push-triggered (bump merge) runs wait for a required reviewer on the
     # installer-deploy environment; manual dispatches are approved by the

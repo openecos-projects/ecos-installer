@@ -10,6 +10,8 @@
     },
     "requires": [
       "tool:yosys",
+      "tool:ecc-sizer",
+      "tool:kepler-formal",
       "pdk:ics55"
     ],
     "version": "0.1.0-alpha.12"
@@ -18,6 +20,8 @@
     "version": "0.1.0-alpha.11",
     "requires": [
       "tool:yosys",
+      "tool:ecc-sizer",
+      "tool:kepler-formal",
       "pdk:ics55"
     ],
     "platforms": {

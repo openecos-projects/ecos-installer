@@ -24,7 +24,7 @@ cpu = "x86_64"
 min_glibc = "2.34"
 
 # The nightly channel published by nightly.yml: where the dated prereleases
-# live and what the single bundle asset is called. tag_re is the single
+# live and the optional legacy bundles are called. tag_re is the single
 # source of truth for the nightly tag shape: the pipeline gets it injected as
 # NIGHTLY_TAG_BODY_RE and the installer as the NIGHTLY_TAG_RE placeholder.
 # bump never touches this section.
@@ -45,7 +45,7 @@ display_name = "ECOS Chip Compiler"
 description = "ECOS Chip Compiler (ECC) CLI integrating Yosys, ECC-DreamPlace, ECC-Tools, and KLayout for a complete RTL-to-GDS design flow."
 category = "backend"
 homepage = "https://github.com/openecos-projects/ecc"
-requires = ["tool:yosys", "pdk:ics55"]
+requires = ["tool:yosys", "tool:ecc-sizer", "tool:kepler-formal", "pdk:ics55"]
 # rules
 src = { github = "openecos-projects/ecc", prerelease = true }
 version_map = { strip_prefix = "v" }
@@ -69,7 +69,8 @@ cnb_url_template = "https://cnb.cool/ecoslab/oss-cad-suite-build/-/releases/down
 strip_prefix = "oss-cad-suite"
 
 [sizer]
-# installer-only component; not projected into the registry
+# Projected as tool:ecc-sizer in the Alpha and daily Nightly channels.
+strip_prefix = "ecc-sizer-{version^}"
 src = { github = "openecos-projects/ecc-sizer", prerelease = true }
 version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecc-sizer/releases/download/{version}/ecc-sizer-{version^}-linux-x64.tar.gz"
@@ -215,7 +216,7 @@ strip_prefix = "surfer-{version}"
 id = "ics55"
 name = "icsprout55"
 display_name = "ICS55 9T (main)"
-description = "ICsprout 55nm 9-track PDK from a pinned main commit."
+description = "ICS55 9T (ics55-v2), standard by default. Legacy seven-package sets provide full NLDM."
 category = "pdk"
 homepage = "https://github.com/openecos-projects/icsprout55-pdk"
 src = { git = "https://github.com/openecos-projects/icsprout55-pdk.git", branch = "main" }
@@ -245,6 +246,7 @@ liberty_files = [
 id = "icsprout55-base"
 kind = "base"
 url_template = "https://github.com/openecos-projects/icsprout55-pdk/archive/{version}.tar.gz"
+# Transitional upstream only. Public v1 mirrors freeze the GitHub bytes.
 cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/git/archive/{version}.tar.gz"
 needs_cnb_sha256 = true
 cnb_strip_prefix = ""

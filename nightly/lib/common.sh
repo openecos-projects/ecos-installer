@@ -6,14 +6,11 @@
 # nightly/dispatch.sh into the nightly-build app. Nothing here is executed
 # standalone.
 #
-# The nightly product is one dated prerelease per day on this repository,
-# carrying a CLI bundle and a full toolchain bundle with the Studio AppImage.
-# Dated tags are never overwritten; the rolling latest prerelease mirrors
-# the newest dated release.
+# Stage changed components for the signed snapshot publisher. Only the
+# optional compatibility build also assembles two legacy tarballs.
 #
 # Required environment:
-#   GH_TOKEN              the workflow's GITHUB_TOKEN (contents:write on this
-#                         repository) or any token with the same reach
+#   GH_TOKEN              contents:read for staging, write for legacy latest
 #   NIGHTLY_ASSETS_DIR    absolute path of the run's asset staging directory;
 #                         recipes drop <asset>, <asset>.sha256,
 #                         <tool>.commit and <tool>.version there
@@ -32,7 +29,7 @@
 #                         tool's HEAD with an unchanged recipe
 #   NIGHTLY_SUFFIX=N      integer >= 2 overriding the same-day rerun suffix
 #                         (default: auto-increment past any colliding tag)
-#   NIGHTLY_KEEP=N        dated nightlies to keep (default 14)
+#   NIGHTLY_PREVIOUS      verified prior Snapshot payload or {} on bootstrap
 
 # Repo-level release tags are strict SemVer 2.0: v<base>-nightly.<yyyymmdd>[.N]
 # where <base> comes from this repository's own tags (0.1.0 until the first
@@ -384,8 +381,7 @@ nightly_recipe_tree() {
 
 # Sort nightly tags newest-first (stdin, one per line) by the tag's own
 # SemVer semantics: the releases API returns creation order, which a backfill
-# with NIGHTLY_DATE would falsify. Selection sort; nightly tag counts are
-# tiny (bounded by NIGHTLY_KEEP).
+# with NIGHTLY_DATE would falsify. Used only for legacy downloads.
 nightly_sort_tags_desc() {
   local -a tags=()
   mapfile -t tags
@@ -408,50 +404,20 @@ nightly_sort_tags_desc() {
   fi
 }
 
-# Print the newest dated nightly release tag on the publish repository
-# (empty when none exists).
-nightly_latest_release_tag() {
-  nightly_gh api "repos/${NIGHTLY_RELEASE_REPO}/releases?per_page=20" \
-    --jq '.[] | select(.prerelease == true and .draft == false) | .tag_name' |
-    { grep -E "$NIGHTLY_TAG_BODY_RE" || true; } |
-    nightly_sort_tags_desc |
-    sed -n '1p'
-}
-
-# Print one "<field>: <value>" line's value from a release body (first match
-# only; parameter expansion avoids closing any pipe early under pipefail).
-nightly_release_field() {
-  local tag="$1" field="$2"
-  local body value
-  body="$(nightly_gh api "repos/${NIGHTLY_RELEASE_REPO}/releases/tags/${tag}" --jq '.body // ""')"
-  value="$(printf '%s\n' "$body" | sed -n "s/^${field}: \\(.*\\)\$/\\1/p")"
-  value="${value%%$'\n'*}"
-  printf '%s\n' "$value"
-}
-
-# Decide whether <tool> needs a fresh build for <head sha>: build when the
-# newest nightly recorded a different commit for the tool, when the recipe
-# changed, or when forced. Returns 0 to build, 1 to skip.
+# The publisher verifies both envelopes and their digest link before the
+# build. Never take component identity from editable release notes.
 nightly_tool_should_build() {
-  local tool="$1" head="$2"
-  if [ "${NIGHTLY_FORCE:-0}" = "1" ]; then
-    nightly_log "${tool}: NIGHTLY_FORCE=1; building"
+  local tool="$1" head="$2" previous="${NIGHTLY_PREVIOUS:?}"
+  if [[ ${NIGHTLY_FORCE:-0} == 1 || ${NIGHTLY_BUNDLE:-0} == 1 ]]; then
     return 0
   fi
-  local tag recorded stored_tree recipe_tree
-  tag="$(nightly_latest_release_tag)"
-  if [ -z "$tag" ]; then
-    nightly_log "${tool}: no previous nightly; building"
-    return 0
-  fi
-  recorded="$(nightly_release_field "$tag" "${tool}-commit")"
-  stored_tree="$(nightly_release_field "$tag" "nightly-recipe-tree")"
-  recipe_tree="$(nightly_recipe_tree)"
-  if [ "$recorded" = "$head" ] && [ "$stored_tree" = "$recipe_tree" ] && [ "$recipe_tree" != "unknown" ]; then
-    nightly_log "${tool}: ${tag} already covers ${head} with an unchanged recipe; skipping"
+  if jq -e --arg tool "$tool" --arg sha "$head" --arg tree "$(nightly_recipe_tree)" '
+    .provenance.tools[$tool].commit == $sha and
+    .provenance.recipe_tree == $tree and $tree != "unknown"
+  ' "$previous" >/dev/null; then
+    nightly_log "$tool: unchanged at $head"
     return 1
   fi
-  nightly_log "${tool}: building (recorded ${recorded:-none}, HEAD ${head}, recipe ${stored_tree:-none} -> ${recipe_tree})"
   return 0
 }
 
@@ -523,8 +489,7 @@ what \`ecc-installer.sh --nightly\` downloads and validates (see
 ecos-manifest.toml). Layout: \`ecc/\`, \`ecc-sizer/\`, \`kepler-formal/\`,
 \`pdk/\`.
 
-Unstable nightly build; use the stable releases of the individual tools for
-production.
+Experimental Nightly. Alpha is also a test channel.
 EOF
 }
 
@@ -554,7 +519,7 @@ nightly_repo_tag() {
   fi
   date="${NIGHTLY_DATE:-$(date -u +%Y%m%d)}"
   [[ $date =~ ^[0-9]{8}$ ]] || nightly_die "NIGHTLY_DATE must be YYYYMMDD, got '${date}'"
-  tag="v${base}-nightly.${date}"
+  tag="v${base%%-*}-nightly.${date}"
   if [ -n "${NIGHTLY_SUFFIX:-}" ]; then
     if ! [[ $NIGHTLY_SUFFIX =~ ^[1-9][0-9]*$ ]] || [ "$NIGHTLY_SUFFIX" -lt 2 ]; then
       nightly_die "NIGHTLY_SUFFIX must be an integer >= 2, got '${NIGHTLY_SUFFIX}'"
@@ -575,63 +540,6 @@ nightly_repo_tag() {
   [[ $tag =~ $NIGHTLY_TAG_RE ]] ||
     nightly_die "internal error: computed tag '${tag}' does not match the nightly scheme"
   printf '%s\n' "$tag"
-}
-
-# Carry an unchanged tool forward from the previous nightly's bundle into
-# $NIGHTLY_ASSETS_DIR: the published release only carries the combined
-# bundle, so the tool's subtree is extracted from it and repacked under the
-# recorded version's asset name (byte-identical file content).
-nightly_carry_forward() {
-  local tag="$1" tool="$2"
-  local subdir
-  case "$tool" in
-  ecc) subdir=ecc ;;
-  ecc-sizer) subdir=ecc-sizer ;;
-  kepler-formal) subdir=kepler-formal ;;
-  ecos-studio) subdir=studio ;;
-  pdk) subdir=pdk ;;
-  *) nightly_die "unknown tool: $tool" ;;
-  esac
-  nightly_log "carrying forward ${tool} from ${tag}'s bundle"
-  local work version
-  work="$(mktemp -d)"
-  nightly_gh release download "$tag" \
-    --repo "$NIGHTLY_RELEASE_REPO" \
-    --pattern 'ecos-nightly-linux-x86_64.tar.gz' \
-    --dir "$work" \
-    --clobber
-  # Extract only this tool's subtree from the previous bundle.
-  if ! tar -xzf "$work/ecos-nightly-linux-x86_64.tar.gz" -C "$work" \
-    "ecos-nightly-linux-x86_64/${subdir}" 2>/dev/null; then
-    nightly_die "previous bundle ${tag} has no ${subdir}/ subtree; force a full rebuild instead of carrying"
-  fi
-  case "$tool" in
-  ecos-studio)
-    cp "$work/ecos-nightly-linux-x86_64/studio/"*.AppImage "$NIGHTLY_ASSETS_DIR/"
-    ;;
-  ecc)
-    # Static asset name; no version lookup needed.
-    tar -czf "$NIGHTLY_ASSETS_DIR/ecc-cli-linux-x86_64.tar.gz" -C "$work/ecos-nightly-linux-x86_64/ecc" .
-    ;;
-  *)
-    local version
-    version="$(nightly_release_field "$tag" "${tool}-version")"
-    [ -n "$version" ] || nightly_die "no ${tool}-version recorded in ${tag}"
-    tar -czf "$NIGHTLY_ASSETS_DIR/$(nightly_tool_asset_name "$tool" "$version")" \
-      -C "$work/ecos-nightly-linux-x86_64" "$subdir"
-    ;;
-  esac
-  rm -rf "$work"
-}
-
-# The per-tool asset file name for a given recorded version.
-nightly_tool_asset_name() {
-  case "$1" in
-  ecc-sizer) printf 'ecc-sizer-%s-linux-x64.tar.gz\n' "$2" ;;
-  kepler-formal) printf 'kepler-formal-%s-linux-x86_64.tar.gz\n' "$2" ;;
-  pdk) printf 'icsprout55-pdk-%s.tar.gz\n' "$2" ;;
-  *) nightly_die "no versioned asset name for tool: $1" ;;
-  esac
 }
 
 # Run the smoke-test binary <path> with <args...> inside a clean ubuntu:24.04

@@ -39,7 +39,7 @@ put_object() {
     -H "Content-Disposition: inline" \
     -H "Cache-Control: $cache" \
     "${header_args[@]}" \
-    --data-binary @"$file" \
+    --upload-file "$file" \
     "https://${OSS_BUCKET}.${OSS_ENDPOINT}/${key}"
 }
 

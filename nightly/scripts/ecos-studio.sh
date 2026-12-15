@@ -51,10 +51,13 @@ nightly_recipe_ecos_studio() (
   shopt -s nullglob
   sizer_tarballs=("$NIGHTLY_ASSETS_DIR"/ecc-sizer-*-linux-x64.tar.gz)
   if [ ${#sizer_tarballs[@]} -eq 0 ]; then
-    latest_tag="$(nightly_latest_release_tag)"
-    [ -n "$latest_tag" ] ||
-      nightly_die "no sizer runtime available: no fresh build and no previous nightly"
-    nightly_carry_forward "$latest_tag" ecc-sizer
+    previous="${NIGHTLY_PREVIOUS:?}"
+    name="$(jq -er '.components["ecc-sizer"].archive_name' "$previous")"
+    digest="$(jq -er '.components["ecc-sizer"].archive_sha256' "$previous")"
+    url="$(jq -er '.components["ecc-sizer"].mirrors[] | select(.mirror_id=="cn-oss").url' "$previous")"
+    [[ "$name" == ecc-sizer-*-linux-x64.tar.gz && "$name" != */* ]] || nightly_die "invalid Sizer name"
+    curl -fsSL --retry 3 "$url" -o "$NIGHTLY_ASSETS_DIR/$name"
+    echo "$digest  $NIGHTLY_ASSETS_DIR/$name" | sha256sum -c -
     sizer_tarballs=("$NIGHTLY_ASSETS_DIR"/ecc-sizer-*-linux-x64.tar.gz)
   fi
   [ ${#sizer_tarballs[@]} -ge 1 ] || nightly_die "no sizer tarball in $NIGHTLY_ASSETS_DIR"

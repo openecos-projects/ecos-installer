@@ -165,6 +165,7 @@ let
         size
         ;
       cnb_url = lock.cnbUrl;
+      strip_prefix = lock.stripPrefix;
     };
 
   toolSections = [

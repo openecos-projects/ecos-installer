@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "regions": {
+    "cn": {"control_plane": ["cn-oss"], "data_plane": ["cn-cnb", "cn-oss"], "allow_cross_region_fallback": true},
+    "global": {"control_plane": ["global-gh-pages", "cn-oss"], "data_plane": ["global-github", "cn-oss"], "allow_cross_region_fallback": true}
+  },
+  "mirrors": {
+    "cn-oss": {"base_url": "https://release.openecos.com", "region": "cn", "weight": 80, "enabled": true},
+    "cn-cnb": {"base_url": "https://cnb.cool/ecoslab/ecos-installer/-/releases/download", "region": "cn", "weight": 100, "enabled": true, "object_path": "sha256-{sha256}/{name}"},
+    "global-gh-pages": {"base_url": "https://openecos-projects.github.io/ecos-installer", "region": "global", "weight": 100, "enabled": true},
+    "global-github": {"base_url": "https://github.com/openecos-projects/ecos-installer/releases/download", "region": "global", "weight": 100, "enabled": true, "object_path": "sha256-{sha256}/{name}"}
+  }
+}

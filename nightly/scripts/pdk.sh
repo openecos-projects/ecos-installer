@@ -27,6 +27,11 @@ nightly_recipe_pdk() (
   commit="$(jq -er '.version' "$NIGHTLY_PDK_MANIFEST")"
   version="$commit"
 
+  # Snapshot layers are verified and frozen by nix/scripts/pdk.py.
+  if [[ ${NIGHTLY_BUNDLE:-0} != 1 ]]; then
+    nightly_record_built "$tool" "$commit" "$version"
+    exit 0
+  fi
   if ! nightly_tool_should_build "$tool" "$commit"; then
     exit 0
   fi

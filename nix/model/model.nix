@@ -142,6 +142,7 @@ let
   ];
 
   sizerFields = [
+    "strip_prefix"
     "github_repo"
     "asset_name"
     "version"
@@ -262,7 +263,7 @@ let
         cliBundleName = safeBundleName "cli_bundle_name" (
           requireNonEmpty "nightly.cli_bundle_name" (section.cli_bundle_name or "")
         );
-        apiUrl = "https://api.github.com/repos/${repo}/releases";
+        apiUrl = "https://release.openecos.com/v1/compat/nightly-releases.json";
         githubUrl = "https://github.com/${repo}/releases/download";
         cnbUrl = "https://cnb.cool/${cnbRepo}/-/releases/download";
       };
@@ -270,6 +271,7 @@ let
   sizerCheck = checkFields "sizer" sizerFields sizer;
 
   sizerModel = {
+    stripPrefix = requireRelative "sizer.strip_prefix" sizer.strip_prefix;
     version = sizer.version or "";
     name = sizer.asset_name or "";
     url = requireHttpsUrl "sizer.url" (sizer.url or "");
@@ -602,6 +604,7 @@ let
       ++ [
         "ecc"
         "yosys"
+        "ecc-sizer"
       ]
     )
     ++ [ "pdk:${pdkId}" ];
@@ -699,6 +702,12 @@ let
     }
   ) toolModels;
 
+  gdsNames = [
+    "ICsprout55_SC9T_BASIC_HVT_gds.tar.bz2"
+    "ICsprout55_SC9T_BASIC_LVT_gds.tar.bz2"
+    "ICsprout55_SC9T_BASIC_SVT_gds.tar.bz2"
+    "ICsprout_55LLULP1225_IO_0901_gds.tar.bz2"
+  ];
   libertyNames = [
     "ICsprout55_SC9T_BASIC_HVT_liberty_nldm.tar.bz2"
     "ICsprout55_SC9T_BASIC_LVT_liberty_nldm.tar.bz2"
@@ -741,6 +750,15 @@ else if minGlibc.major != 2 || minGlibc.minor != 34 then
   throwUn "unsupported minimum glibc ${platformRaw.min_glibc}"
 else if model.ecc.name != "ecc-cli-linux-x86_64.tar.gz" then
   throwUn "ECC asset must be named ecc-cli-linux-x86_64.tar.gz"
+else if
+  !(builtins.all (dep: builtins.elem dep model.ecc.tool.requires) [
+    "tool:yosys"
+    "tool:ecc-sizer"
+    "tool:kepler-formal"
+    "pdk:ics55"
+  ])
+then
+  throwUn "ECC requires the complete ICS55 9T backend"
 else if model.ecc.url == "" then
   throwUn "missing ECC url"
 else if (requireCnb "ECC" model.ecc.cnbUrl) == "" then
@@ -761,7 +779,15 @@ else if model.pdk.version == "" then
   throwUn "missing ICS55 PDK version"
 else if model.pdk.libertyFiles == [ ] then
   throwUn "PDK liberty_files is empty"
-else if !(builtins.all (n: builtins.any (a: a.name == n) model.pdk.assets) libertyNames) then
+else if
+  !(builtins.all (n: builtins.any (a: a.name == n && a.kind == "gds") model.pdk.assets) gdsNames)
+then
+  throwUn "missing ICS55 9T GDS archive"
+else if
+  !(builtins.all (
+    n: builtins.any (a: a.name == n && a.kind == "liberty") model.pdk.assets
+  ) libertyNames)
+then
   throwUn "missing Liberty archive"
 else if builtins.length model.pdk.cellLefs < 2 then
   throwUn "PDK standard-cell LEF list is incomplete"
