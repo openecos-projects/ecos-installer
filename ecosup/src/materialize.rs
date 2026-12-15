@@ -1,0 +1,194 @@
+use crate::{config::Config, contract, store};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Layer {
+    pub id: String,
+    pub tree_sha256: String,
+    pub dest: String,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct View {
+    pub schema_version: u32,
+    pub kind: String,
+    pub pdk_profile: String,
+    pub layers: Vec<Layer>,
+}
+impl View {
+    pub fn digest(&self) -> Result<String> {
+        store::view_digest(&serde_json::to_value(self)?)
+    }
+    pub fn path(&self, cfg: &Config) -> Result<PathBuf> {
+        Ok(cfg.data.join("views/pdk").join(self.digest()?))
+    }
+    pub fn valid(&self, cfg: &Config) -> Result<bool> {
+        let path = self.path(cfg)?;
+        if !path.is_dir() {
+            return Ok(false);
+        }
+        let m: Value = store::read(&path.join(store::VIEW))?;
+        let spec: View = serde_json::from_value(m.clone())?;
+        Ok(m["view_sha256"] == self.digest()?
+            && spec.digest()? == self.digest()?
+            && m["content_sha256"] == store::tree_hash(&path, true)?
+            && (cfg.opt.materialize != "copy" || m["materialize_mode"] == "copy"))
+    }
+}
+fn clone_file(src: &Path, dst: &Path, copy: bool, allow_link: bool) -> Result<&'static str> {
+    if !copy {
+        let source = File::open(src)?;
+        let dest = File::create_new(dst)?;
+        // SAFETY: both descriptors are live, the FICLONE argument is an fd.
+        if unsafe { libc::ioctl(dest.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } == 0 {
+            store::chmod(dst, 0o444)?;
+            return Ok("reflink");
+        }
+        drop(dest);
+        fs::remove_file(dst)?;
+        if allow_link && fs::hard_link(src, dst).is_ok() {
+            return Ok("hardlink");
+        }
+    }
+    fs::copy(src, dst)?;
+    store::chmod(dst, 0o444)?;
+    Ok("copy")
+}
+fn checksums(manifest: &Path) -> Result<BTreeMap<String, String>> {
+    let mut sums = BTreeMap::new();
+    for line in fs::read_to_string(manifest)?
+        .lines()
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+    {
+        let (hash, name) = line
+            .split_once(char::is_whitespace)
+            .context("invalid release-files.sha256")?;
+        contract::digest(hash)?;
+        let name = name
+            .trim_start()
+            .trim_start_matches('*')
+            .trim_start_matches("./");
+        ensure!(
+            sums.insert(name.into(), hash.into()).is_none(),
+            "duplicate PDK file"
+        );
+    }
+    Ok(sums)
+}
+fn verify_file(sums: &BTreeMap<String, String>, src: &Path, rel: &Path) -> Result<()> {
+    if matches!(
+        rel.extension().and_then(|s| s.to_str()),
+        Some("lib" | "gds")
+    ) {
+        ensure!(
+            sums.get(store::text(rel)?) == Some(&store::file_hash(src)?),
+            "SHA_MISMATCH upstream PDK file {}",
+            rel.display()
+        );
+    }
+    Ok(())
+}
+pub fn verify_external(root: &Path) -> Result<()> {
+    ensure!(
+        fs::read_to_string(root.join("VERSION"))?.trim() == "ics55-v2",
+        "expected ics55-v2 PDK"
+    );
+    let sums = checksums(&root.join("release-files.sha256"))?;
+    for rel in store::entries(root)? {
+        verify_file(&sums, &root.join(&rel), &rel)?;
+    }
+    Ok(())
+}
+
+// The caller has checked every constituent tree against its signed digest.
+pub fn build(cfg: &Config, spec: &View, force: bool) -> Result<PathBuf> {
+    let digest = spec.digest()?;
+    let _guard = cfg.lock(&format!("view-{digest}"))?;
+    let dst = spec.path(cfg)?;
+    if !force && spec.valid(cfg).unwrap_or(false) {
+        return Ok(dst);
+    }
+    cfg.stage(&spec.pdk_profile, "materialize");
+    let tmp = store::staging(cfg)?;
+    let root = tmp.path();
+    let mut modes = BTreeSet::new();
+    let mut sums = None;
+    for layer in &spec.layers {
+        contract::digest(&layer.tree_sha256)?;
+        contract::relative(Path::new(&layer.dest))?;
+        let src = cfg.data.join("trees").join(&layer.tree_sha256);
+        let marker: Value = store::read(&src.join(store::COMPLETE))?;
+        ensure!(
+            marker["ownership"] == "managed"
+                && marker["read_only_data"] == true
+                && marker["tree_sha256"] == layer.tree_sha256,
+            "invalid PDK layer"
+        );
+        let base = src.join("release-files.sha256");
+        let supplement = !base.is_file();
+        if !supplement {
+            ensure!(sums.is_none(), "multiple PDK manifests");
+            sums = Some(checksums(&base)?);
+        }
+        let manifest = sums
+            .as_ref()
+            .context("base must provide release-files.sha256 first")?;
+        for file in store::entries(&src)? {
+            let rel = Path::new(&layer.dest).join(&file);
+            let from = src.join(&file);
+            let to = root.join(&rel);
+            let meta = from.symlink_metadata()?;
+            if meta.is_dir() {
+                fs::create_dir_all(to)?;
+                continue;
+            }
+            ensure!(
+                meta.is_file() && !to.try_exists()?,
+                "PDK file collision: {}",
+                rel.display()
+            );
+            verify_file(manifest, &from, &rel)?;
+            fs::create_dir_all(to.parent().unwrap())?;
+            modes.insert(clone_file(
+                &from,
+                &to,
+                cfg.opt.materialize == "copy",
+                supplement,
+            )?);
+        }
+    }
+    ensure!(
+        fs::read_to_string(root.join("VERSION"))?.trim() == "ics55-v2",
+        "expected ics55-v2"
+    );
+    let mut marker = serde_json::to_value(spec)?;
+    marker["view_sha256"] = json!(digest);
+    marker["materialize_mode"] = json!(if modes.len() == 1 {
+        modes.first().unwrap()
+    } else {
+        "mixed"
+    });
+    marker["materialize_modes"] = json!(modes);
+    marker["content_sha256"] = json!(store::tree_hash(root, true)?);
+    store::write(&root.join(store::VIEW), &marker)?;
+    store::chmod(&root.join(store::VIEW), 0o444)?;
+    // Only these newly-created directories belong to the view. Never chmod linked files.
+    for entry in walkdir::WalkDir::new(root)
+        .min_depth(1)
+        .contents_first(true)
+    {
+        let e = entry?;
+        if e.file_type().is_dir() {
+            store::chmod(e.path(), 0o555)?;
+        }
+    }
+    store::publish_dir(cfg, tmp, &dst, true)?;
+    Ok(dst)
+}

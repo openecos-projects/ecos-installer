@@ -1,0 +1,124 @@
+use crate::{cli::Product, config::Config, contract, crypto, materialize::View, store};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::BTreeMap, fs, path::PathBuf};
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Record {
+    pub profile: String,
+    pub snapshot_digest: String,
+    pub channel: String,
+    pub release_tag: String,
+    pub ecc_only: bool,
+    pub pdk_profile: Option<String>,
+    pub ccs: Vec<String>,
+    pub pdk_root: Option<PathBuf>,
+    pub ownership: String,
+    pub view: Option<View>,
+    pub trees: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
+}
+impl Record {
+    pub fn bind(&mut self, cfg: &Config) -> Result<()> {
+        self.env.clear();
+        self.env
+            .insert("ECOS_SNAPSHOT_DIGEST".into(), self.snapshot_digest.clone());
+        self.env.insert("ECOS_PROFILE".into(), self.profile.clone());
+        for (id, var) in [
+            ("ecc-sizer", "CHIPCOMPILER_ECC_SIZER_ROOT"),
+            ("yosys", "CHIPCOMPILER_OSS_CAD_DIR"),
+            ("kepler-formal", "CHIPCOMPILER_KEPLER_FORMAL_ROOT"),
+        ] {
+            if let Some(digest) = self.trees.get(id) {
+                self.env.insert(
+                    var.into(),
+                    store::text(&cfg.data.join("trees").join(digest))?.into(),
+                );
+            }
+        }
+        if let Some(root) = &self.pdk_root {
+            for var in ["ECC_PDK_ROOT", "CHIPCOMPILER_ICS55_PDK_ROOT"] {
+                self.env.insert(var.into(), store::text(root)?.into());
+            }
+        }
+        Ok(())
+    }
+    pub fn result(&self) -> Value {
+        let mut v = serde_json::to_value(self).unwrap();
+        v["ok"] = json!(true);
+        v
+    }
+}
+pub fn active(cfg: &Config, product: Product) -> Result<Option<Record>> {
+    let ptr = cfg.state.join(format!("active/{}.json", product.name()));
+    if !ptr.try_exists()? {
+        return Ok(None);
+    }
+    let pointer: Value = store::read(&ptr)?;
+    let id = pointer["binding"].as_str().context("binding")?;
+    contract::digest(id)?;
+    let record: Record = store::read(&cfg.state.join(format!("bindings/{id}.json")))?;
+    ensure!(
+        pointer["snapshot_digest"] == record.snapshot_digest
+            && pointer["profile"] == record.profile
+            && crypto::hash(serde_json::to_vec(&record)?) == id,
+        "corrupt active binding"
+    );
+    Ok(Some(record))
+}
+pub fn records(cfg: &Config, all: bool) -> Result<Vec<Record>> {
+    let mut records = vec![];
+    for entry in fs::read_dir(cfg.state.join(if all { "bindings" } else { "profiles" }))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|s| s == "json") {
+            records.push(store::read(&path)?);
+        }
+    }
+    Ok(records)
+}
+pub fn pinned(cfg: &Config, id: &str) -> Result<Record> {
+    contract::digest(id)?;
+    for p in [Product::Cli, Product::Studio] {
+        if let Some(r) = active(cfg, p)? {
+            if r.snapshot_digest == id {
+                return Ok(r);
+            }
+        }
+    }
+    let path = cfg.state.join(format!("installations/{id}.json"));
+    store::read(&path).context("snapshot has not been installed")
+}
+
+pub fn register(cfg: &Config, record: Value) -> Result<()> {
+    let _guard = cfg.lock("registry")?;
+    let path = cfg.state.join("installations/registry.json");
+    let mut reg: Value = if path.try_exists()? {
+        store::read(&path)?
+    } else {
+        json!({"schema_version":1,"entries":{}})
+    };
+    let id = crypto::hash(crypto::canonical(&record)?);
+    reg["entries"][id] = record;
+    store::write(&path, &reg)
+}
+pub fn activate(cfg: &Config, product: Product, r: &Record) -> Result<()> {
+    let _guard = cfg.lock(&format!("active-{}", product.name()))?;
+    let id = crypto::hash(serde_json::to_vec(r)?);
+    cfg.stage("ecc", "activate");
+    store::write(&cfg.state.join(format!("bindings/{id}.json")), r)?;
+    store::write(&cfg.state.join(format!("profiles/{}.json", r.profile)), r)?;
+    store::write(
+        &cfg.state
+            .join(format!("installations/{}.json", r.snapshot_digest)),
+        r,
+    )?;
+    register(cfg, r.result())?;
+    // A single rename commits the active environment, including its exact PDK selection.
+    store::write(
+        &cfg.state.join(format!("active/{}.json", product.name())),
+        &json!({
+            "profile":r.profile,"snapshot_digest":r.snapshot_digest,"binding":id,"updated_at":chrono::Utc::now()
+        }),
+    )
+}

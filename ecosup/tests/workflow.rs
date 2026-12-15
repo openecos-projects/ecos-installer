@@ -1,0 +1,261 @@
+mod support;
+use serde_json::json;
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::PathBuf,
+};
+use support::*;
+
+#[test]
+fn signed_channel_rollback_expiry_revocation_and_role_isolation() {
+    let home = Home::new();
+    let mut p = json!({"channel":"alpha","version":2,"published_at":"2026-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","min_ecosup_version":"0.1.0","latest":{}});
+    home.verify(sign("channel", p.clone(), "stable", 1), true);
+    home.verify(sign("channel", p.clone(), "nightly", 2), false);
+    home.verify(sign("channel", p.clone(), "mirrors", 3), false);
+    let mut altered = sign("channel", p.clone(), "stable", 1);
+    altered["payload"]["version"] = json!(4);
+    home.verify(altered, false);
+    p["version"] = json!(1);
+    home.verify(sign("channel", p.clone(), "stable", 1), false);
+    p["version"] = json!(3);
+    let mut expired = p.clone();
+    expired["expires_at"] = json!("2020-01-01T00:00:00Z");
+    home.verify(sign("channel", expired, "stable", 1), false);
+    let mut revoked = root();
+    revoked["revoked_key_ids"] = json!(["stable"]);
+    revoked["version"] = json!(1);
+    revoked["expires_at"] = json!("2099-01-01T00:00:00Z");
+    home.verify(sign("root", revoked, "root", 4), true);
+    home.verify(sign("channel", p.clone(), "stable", 1), false);
+    p["channel"] = json!("nightly");
+    home.verify(sign("channel", p, "nightly", 2), true);
+}
+#[test]
+fn profile_self_check_failure_preserves_active_ndjson_and_lease() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let events = h.run(&["install", "--channel", "stable"], true);
+    assert_eq!(events[0]["event"], "plan");
+    assert_eq!(events[0]["download_bytes"], 0);
+    assert!(events[0]["required_disk_bytes"].as_u64().unwrap() >= 6 << 30);
+    let good = events.last().unwrap();
+    assert_eq!(good["event"], "complete");
+    assert_eq!(good["pdk_profile"], "ics55-9t-standard");
+    assert_eq!(good["env"].as_object().unwrap().len(), 7);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    h.snapshot(2, true);
+    let failed = h.run(&["install"], false);
+    let error = failed.last().unwrap();
+    assert_eq!(error["event"], "error");
+    assert_eq!(error["code"], "SELF_CHECK_FAILED");
+    assert_eq!(error["previous_active_preserved"], true);
+    assert_eq!(before, fs::read(active).unwrap());
+    let out = h.cmd().args(["exec", "--", "ecc", "env"]).output().unwrap();
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains(good["snapshot_digest"].as_str().unwrap()));
+    h.run(&["install", "--version", "v1", "--profile", "studio"], true);
+    let id = good["snapshot_digest"].as_str().unwrap();
+    let check=h.cmd().args(["exec","--snapshot",id,"--","sh","-c",r#"test -f "$ECOS_HOME"/state/leases/*.json && test "$ECC_PDK_ROOT" = "$CHIPCOMPILER_ICS55_PDK_ROOT""#]).status().unwrap();
+    assert!(check.success());
+    assert_eq!(fs::read_dir(h.path("state/leases")).unwrap().count(), 0);
+}
+#[test]
+fn cross_commit_inode_reuse_and_pollution_rebuilds_every_view() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let a = h.run(&["install"], true).pop().unwrap();
+    h.snapshot(2, false);
+    let b = h.run(&["install"], true).pop().unwrap();
+    let path =
+        |r: &serde_json::Value| PathBuf::from(r["pdk_root"].as_str().unwrap()).join("IP/a.lib");
+    let (first, second) = (path(&a), path(&b));
+    assert_ne!(first, second);
+    let tree = h
+        .path("data/trees")
+        .join(b["trees"]["pdk_pkg:ics55-9t-nldm-core"].as_str().unwrap())
+        .join("IP/a.lib");
+    let inode = |p: &PathBuf| fs::metadata(p).unwrap().ino();
+    let old = inode(&tree);
+    if inode(&first) != old {
+        // On CoW filesystems exercise the same pollution scenario using explicit test links.
+        for p in [&first, &second] {
+            fs::set_permissions(p.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+            fs::remove_file(p).unwrap();
+            fs::hard_link(&tree, p).unwrap();
+        }
+    }
+    assert_eq!(inode(&first), inode(&second));
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&first, "x").unwrap();
+    h.run(&["doctor", "--verify-integrity"], false);
+    let report = h.run(&["doctor", "--repair"], true).pop().unwrap();
+    assert_eq!(report["rebuilt_views"].as_array().unwrap().len(), 2);
+    for p in [&tree, &first, &second] {
+        assert_ne!(inode(p), old);
+        assert_eq!(fs::read_to_string(p).unwrap(), "a");
+    }
+    assert!(h.path("data/quarantine").exists());
+    h.run(&["doctor", "--verify-integrity"], true);
+}
+#[test]
+fn upgrades_preserve_minimal_and_incremental_pdk_choices() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    h.run(&["install", "--ecc-only"], true);
+    h.snapshot(2, false);
+    let r = h.run(&["install"], true).pop().unwrap();
+    assert_eq!(r["trees"].as_object().unwrap().len(), 1);
+    h.run(
+        &["install", "--with-toolchain", "--pdk-profile", "lite"],
+        true,
+    );
+    let root = |tier: &str| {
+        PathBuf::from(
+            h.run(&["pdk", "add", tier], true).pop().unwrap()["pdk_root"]
+                .as_str()
+                .unwrap(),
+        )
+    };
+    assert!(root("standard").join("IP/b.lib").exists());
+    assert!(root("extra").join("IP/c.lib").exists());
+    assert!(root("ccs").join("IP/d.lib").exists());
+    assert!(root("lite").join("IP/c.lib").exists());
+    h.run(&["pdk", "status"], true);
+    h.run(&["list", "--all"], true);
+}
+#[test]
+fn copy_mode_and_appimage_seed_survive_unmount() {
+    let h = Home::new();
+    let s = h.snapshot(1, false);
+    let sha = s["components"]["ecc-sizer"]["archive_sha256"]
+        .as_str()
+        .unwrap();
+    fs::remove_file(h.path(&format!("data/objects/sha256/{sha}/archive.tar"))).unwrap();
+    let seed = h.path(".mount_123/sizer/bin/Sizer");
+    fs::create_dir_all(seed.parent().unwrap()).unwrap();
+    fs::write(&seed, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&seed, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = format!("ecc-sizer={}", h.path(".mount_123/sizer").display());
+    let r = h
+        .run(
+            &[
+                "install",
+                "--profile",
+                "studio",
+                "--seed",
+                &source,
+                "--materialize=copy",
+            ],
+            true,
+        )
+        .pop()
+        .unwrap();
+    assert!(!r.to_string().contains(".mount_"));
+    fs::remove_file(seed).unwrap();
+    let file = PathBuf::from(r["pdk_root"].as_str().unwrap()).join("IP/a.lib");
+    let tree = h
+        .path("data/trees")
+        .join(r["trees"]["pdk_pkg:ics55-9t-nldm-core"].as_str().unwrap())
+        .join("IP/a.lib");
+    assert_ne!(
+        file.metadata().unwrap().ino(),
+        tree.metadata().unwrap().ino()
+    );
+    let cli = h.run(&["install"], true).pop().unwrap();
+    assert_eq!(cli["trees"], r["trees"]);
+    assert_eq!(cli["pdk_root"], r["pdk_root"]);
+    assert_ne!(cli["profile"], r["profile"]);
+}
+#[test]
+fn legacy_discovery_and_external_readonly_ownership() {
+    let h = Home::new();
+    let receipt = h.path(".config/ecc/ecc-receipt.json");
+    save(&receipt, &json!({"pdk_root":"old"}));
+    let before = receipt.metadata().unwrap().mtime();
+    for dir in ["ecc", "ecos-studio"] {
+        fs::create_dir_all(h.path(".local/share").join(dir)).unwrap();
+    }
+    let r = h.run(&["list"], true).pop().unwrap();
+    assert_eq!(r["legacy"].as_array().unwrap().len(), 3);
+    assert_eq!(before, receipt.metadata().unwrap().mtime());
+    h.snapshot(1, false);
+    let shared = h.path("team");
+    fs::create_dir_all(shared.join("IP")).unwrap();
+    fs::write(shared.join("VERSION"), "ics55-v2").unwrap();
+    fs::write(shared.join("IP/a.lib"), "a").unwrap();
+    fs::write(
+        shared.join("release-files.sha256"),
+        format!("{}  IP/a.lib\n", hash("a")),
+    )
+    .unwrap();
+    let path = shared.to_str().unwrap();
+    h.run(&["pdk", "import", path], true);
+    let r = h
+        .run(&["install", "--shared-pdk", path], true)
+        .pop()
+        .unwrap();
+    assert_eq!(r["ownership"], "shared-readonly");
+    assert_eq!(r["pdk_root"], path);
+    h.run(&["doctor", "--repair"], true);
+    assert_eq!(fs::read_dir(&shared).unwrap().count(), 3);
+    assert_eq!(shared.join("IP/a.lib").metadata().unwrap().nlink(), 1);
+}
+
+#[test]
+fn legacy_seven_package_mapping_and_space_guard() {
+    let h = Home::new();
+    let mut snap = h.snapshot(1, false);
+    snap["pdk_profiles"] = json!({});
+    let components = snap["components"].as_object_mut().unwrap();
+    components.retain(|id, _| !id.starts_with("pdk_pkg:ics55-9t-"));
+    for vt in ["HVT", "LVT", "SVT"] {
+        for kind in ["liberty_nldm", "gds"] {
+            components.insert(
+                format!("pdk_pkg:ICsprout55_SC9T_BASIC_{vt}_{kind}"),
+                h.component(true, &[("test", vt)]),
+            );
+        }
+    }
+    components.insert(
+        "pdk_pkg:ICsprout_55LLULP1225_IO_0901_gds".into(),
+        h.component(true, &[("file", "IO")]),
+    );
+    h.publish(2, &snap);
+    let plan = h.run(&["resolve"], true).pop().unwrap();
+    assert_eq!(plan["pdk_profile"], "ics55-9t-full");
+    assert_eq!(plan["components"].as_array().unwrap().len(), 12);
+    assert!(plan["required_disk_bytes"].as_u64().unwrap() >= 15 << 30);
+    snap["components"]["ecc"]["unpacked_size"] = json!(1u64 << 52);
+    h.publish(3, &snap);
+    let events = h.run(&["install"], false);
+    assert_eq!(events[0]["disk_ok"], false);
+    assert_eq!(events.last().unwrap()["code"], "INSUFFICIENT_DISK");
+    assert!(!h.path("state/active/cli.json").exists());
+}
+#[test]
+fn upstream_file_digest_required_even_for_signed_archive() {
+    let h = Home::new();
+    let mut snap = h.snapshot(1, false);
+    snap["components"]["pdk_pkg:ics55-9t-nldm-core"] =
+        h.component(true, &[("IP/a.lib", "tampered")]);
+    h.publish(2, &snap);
+    let err = h.run(&["install"], false).pop().unwrap();
+    assert_eq!(err["code"], "SHA_MISMATCH");
+    assert!(!h.path("state/active/cli.json").exists());
+}
+#[test]
+fn explicit_snapshot_survives_upgrade_and_ecc_only_clears_inherited_roots() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let old = h.run(&["install", "--ecc-only"], true).pop().unwrap();
+    h.snapshot(2, false);
+    h.run(&["install", "--with-toolchain"], true);
+    let id = old["snapshot_digest"].as_str().unwrap();
+    assert!(h.cmd().env("ECC_PDK_ROOT","leak").env("CHIPCOMPILER_ECC_SIZER_ROOT","leak")
+        .args(["exec","--snapshot",id,"--","sh","-c",r#"test -z "$ECC_PDK_ROOT$CHIPCOMPILER_ECC_SIZER_ROOT" && test "$ECOS_SNAPSHOT_DIGEST" = "$1""#,"sh",id])
+        .status().unwrap().success());
+}
