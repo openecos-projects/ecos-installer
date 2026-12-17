@@ -31,10 +31,36 @@ def base_files(path, prefix):
     with tarfile.open(path) as tar:
         if tar.extractfile(f"{prefix}/VERSION").read().strip() != b"ics55-v2":
             raise ValueError("expected ICS55 9T")
-        return tuple(
-            checksums(tar.extractfile(f"{prefix}/release-{kind}.sha256").read())
-            for kind in ("assets", "files")
-        )
+        pattern = re.compile(rf"{re.escape(prefix)}/((?:sha256/)?release-[^/]*\.sha256)")
+        manifests = {}
+        for member in tar:
+            match = pattern.fullmatch(member.name)
+            if not match:
+                continue
+            name = match[1]
+            if not member.isfile() or name in manifests:
+                raise ValueError(f"invalid or duplicate PDK manifest: {name}")
+            manifests[name] = member
+        split = any(name.startswith("sha256/") for name in manifests)
+        if split and any("/" not in name for name in manifests):
+            raise ValueError("ambiguous PDK manifests")
+
+        def read(kind):
+            name = ("sha256/" if split else "") + f"release-{kind}.sha256"
+            if name not in manifests:
+                raise ValueError(f"missing PDK manifest: {name}")
+            return checksums(tar.extractfile(manifests[name]).read())
+
+        def merged(kind, ccs_kind):
+            sums = read(kind)
+            if split:
+                ccs = read(ccs_kind)
+                if overlap := sums.keys() & ccs.keys():
+                    raise ValueError(f"duplicate PDK checksum: {min(overlap)}")
+                sums.update(ccs)
+            return sums
+
+        return merged("assets", "ccs-lib-archives"), merged("files", "ccs-lib-files")
 
 
 def layer(path):

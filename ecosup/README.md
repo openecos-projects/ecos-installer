@@ -61,7 +61,9 @@ ecosup pdk import /srv/pdk/ics55
 ecosup install --shared-pdk /nfs/eda/ics55
 ```
 
-`pdk add lite|standard|extra|full|ccs` 针对当前产品的已安装 Snapshot 补层，保留已装高档位。`extra` 补齐到 full。仅有上游三包 NLDM 和四包 GDS 的旧快照映射到 full。受管视图的每个 Liberty 和 GDS 文件均在组装前比对 base 的 `release-files.sha256`。共享或导入目录须含 `VERSION`（`ics55-v2`）和上游校验清单。
+`pdk add lite|standard|extra|full|ccs` 针对当前产品的已安装 Snapshot 补层，保留已装高档位。`extra` 补齐到 full。仅有上游三包 NLDM 和四包 GDS 的旧快照映射到 full。
+
+受管视图、共享和导入目录均须含 `VERSION`（`ics55-v2`）。`ecosup` 按 `sha256/release-files.sha256` 逐一校验 NLDM 和 GDS 文件，含 CCS 文件时还需 `sha256/release-ccs-lib-files.sha256`。旧版可使用根目录的单一 `release-files.sha256`。混用两种布局或重复列出同一路径会导致校验失败。
 
 `import` 默认登记 `imported`，加 `--shared-readonly` 或安装时指定 `--shared-pdk` 使用 `shared-readonly`。已有活动环境时导入会在自检成功后绑定该目录。外部目录只读引用，不向其中复制、改权、建硬链或删除文件。在外部 PDK 上执行增补会新建受管视图。团队 NFS 采用单发布者，工具链和可写状态放在用户本地可执行分区。
 

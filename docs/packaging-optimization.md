@@ -48,17 +48,29 @@ python3 tools/slim-yosys/verify_slim_yosys.py "$out/yosys/slim-yosys.tar.gz" --r
 
 ## ICS55 9T 派生包
 
-`PDK` 指向解压后含 `IP/` 的根。可信检出目录 `PDK_SOURCE` 指向 `pdk/icsprout55-pdk`。两者相同时可省略 `--manifests`。示例固定上游 `a90410c7` 的文件清单，`OSS_BASE` 为对象源站根 URL。可重复指定 `--mirror ID BASE_URL`。许可证和通知引用应来自本次发布的审计材料。
+`PDK` 指向解压后含 `IP/` 的根。可信检出目录 `PDK_SOURCE` 指向 `pdk/icsprout55-pdk`。两者相同时可省略 `--manifests`。示例固定上游 `185a5ed` 的两份文件清单，`OSS_BASE` 为对象源站根 URL。可重复指定 `--mirror ID BASE_URL`。许可证和通知引用应来自本次发布的审计材料。
 
 ```bash
 python3 tools/pdk-tiering/build_9t_tiers.py "$PDK" "$out/tiers" \
   --manifests "$PDK_SOURCE" --release v2-2026.10.28 --jobs 4 \
-  --release-files-sha256 87b28880df6afaa92489dd8b75b62de6f91a3b97c2365f7e51aacccff31ec796 \
+  --release-files-sha256 77c49f7178ad3ec91a6be653c98147d8fc76a0885e4bcfbf29ebed8df02ddab3 \
+  --release-ccs-lib-files-sha256 59403754a0ba63dbd516e59360d7310a4e22ac75bf3e2ab5ef0c3c3e30b58359 \
   --license Apache-2.0 --third-party-notices THIRD_PARTY_NOTICES \
   --mirror cn-oss "$OSS_BASE"
 ```
 
-`release-files.sha256` 是文件内容的唯一校验依据。严格匹配 101 个路径、目录与 Vt，拒绝重复项、错角、缺项和越界路径。仅打包 53 个派生文件，边写 tar 边核对实际字节。上游目录内其他文件不会被捎入。`release-assets.sha256` 仅提供原归档的身份。上游 9 个 CCS 包按 HVT/LVT/SVT × ff/ss/tt 映射，48 个 CCS 文件的路径及预期摘要记录在 `provenance.json`，无须下载或重打 CCS。
+上游 `185a5ed` 保留 `ics55-v2` 和 `v2-2026.10.28`，16 个归档及 101 个文件的摘要不变。分拆后的四份清单缺一不可，清单自身的 SHA-256 均写入 `provenance.json`。
+
+| 清单 | 条目数 | SHA-256 |
+|---|---:|---|
+| `sha256/release-assets.sha256` | 7 | `a313beefbd562cdc637da6d4bd0d6a0b62ad8907df86a58366e400e534494556` |
+| `sha256/release-ccs-lib-archives.sha256` | 9 | `69b80db4c9cdfc4fa8427c680cf775cc4f73d0851e1762d177bab131fc5ffea2` |
+| `sha256/release-files.sha256` | 53 | `77c49f7178ad3ec91a6be653c98147d8fc76a0885e4bcfbf29ebed8df02ddab3` |
+| `sha256/release-ccs-lib-files.sha256` | 48 | `59403754a0ba63dbd516e59360d7310a4e22ac75bf3e2ab5ef0c3c3e30b58359` |
+
+旧版根目录的 `release-assets.sha256` 和 `release-files.sha256` 各自包含全部条目。例如 `a90410c7` 仅指定 `--release-files-sha256 87b28880df6afaa92489dd8b75b62de6f91a3b97c2365f7e51aacccff31ec796`，省略 CCS 清单参数。工具拒绝混用两种布局、重复归档名或重复文件路径。
+
+工具严格匹配 101 个文件路径、目录与 Vt，拒绝错角、缺项和越界路径。仅打包 53 个 NLDM/GDS 文件，边写 tar 边核对实际字节。上游 9 个 CCS 包按 HVT/LVT/SVT × ff/ss/tt 映射，48 个 CCS 文件的路径及预期摘要记录在 `provenance.json`，无须下载或重打 CCS。
 
 | 组件 | 内容 | 本机 tar.bz2 字节 |
 |---|---|---:|

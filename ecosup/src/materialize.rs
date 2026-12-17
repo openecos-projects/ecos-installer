@@ -61,15 +61,14 @@ fn clone_file(src: &Path, dst: &Path, copy: bool, allow_link: bool) -> Result<&'
     store::chmod(dst, 0o444)?;
     Ok("copy")
 }
-fn checksums(manifest: &Path) -> Result<BTreeMap<String, String>> {
-    let mut sums = BTreeMap::new();
+fn read_checksums(manifest: &Path, sums: &mut BTreeMap<String, String>) -> Result<()> {
     for line in fs::read_to_string(manifest)?
         .lines()
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
     {
         let (hash, name) = line
             .split_once(char::is_whitespace)
-            .context("invalid release-files.sha256")?;
+            .with_context(|| format!("invalid checksum in {}", manifest.display()))?;
         contract::digest(hash)?;
         let name = name
             .trim_start()
@@ -77,10 +76,31 @@ fn checksums(manifest: &Path) -> Result<BTreeMap<String, String>> {
             .trim_start_matches("./");
         ensure!(
             sums.insert(name.into(), hash.into()).is_none(),
-            "duplicate PDK file"
+            "duplicate PDK file: {name}"
         );
     }
-    Ok(sums)
+    Ok(())
+}
+
+fn load_manifests(root: &Path) -> Result<Option<BTreeMap<String, String>>> {
+    let base = root.join("sha256/release-files.sha256");
+    let ccs = root.join("sha256/release-ccs-lib-files.sha256");
+    let legacy = root.join("release-files.sha256");
+    let mut sums = BTreeMap::new();
+    let has_ccs = ccs.try_exists()?;
+    if base.try_exists()? || has_ccs {
+        ensure!(!legacy.try_exists()?, "ambiguous PDK manifests");
+        ensure!(base.is_file(), "missing sha256/release-files.sha256");
+        read_checksums(&base, &mut sums)?;
+        if has_ccs {
+            read_checksums(&ccs, &mut sums)?;
+        }
+    } else if legacy.try_exists()? {
+        read_checksums(&legacy, &mut sums)?;
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(sums))
 }
 fn verify_file(sums: &BTreeMap<String, String>, src: &Path, rel: &Path) -> Result<()> {
     if matches!(
@@ -100,7 +120,7 @@ pub fn verify_external(root: &Path) -> Result<()> {
         fs::read_to_string(root.join("VERSION"))?.trim() == "ics55-v2",
         "expected ics55-v2 PDK"
     );
-    let sums = checksums(&root.join("release-files.sha256"))?;
+    let sums = load_manifests(root)?.context("missing PDK release-files.sha256")?;
     for rel in store::entries(root)? {
         verify_file(&sums, &root.join(&rel), &rel)?;
     }
@@ -131,11 +151,11 @@ pub fn build(cfg: &Config, spec: &View, force: bool) -> Result<PathBuf> {
                 && marker["tree_sha256"] == layer.tree_sha256,
             "invalid PDK layer"
         );
-        let base = src.join("release-files.sha256");
-        let supplement = !base.is_file();
-        if !supplement {
+        let layer_sums = load_manifests(&src)?;
+        let supplement = layer_sums.is_none();
+        if let Some(base) = layer_sums {
             ensure!(sums.is_none(), "multiple PDK manifests");
-            sums = Some(checksums(&base)?);
+            sums = Some(base);
         }
         let manifest = sums
             .as_ref()

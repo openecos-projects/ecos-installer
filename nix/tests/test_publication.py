@@ -220,9 +220,10 @@ class Publication(unittest.TestCase):
             self.assertEqual(sum(pdk.layer(f) == "nldm-sta" for f in files), 6)
         self.assertEqual(sum(bool(a.dest) for a in assets.values()), 7)
 
-    def pdk_registry(self):
+    def pdk_registry(self, split=False):
         rules = tomllib.loads((NIX / "toolchain.toml").read_text())
         packages, files, archives = [], {}, {}
+        ccs_files, ccs_archives = {}, {}
         commit = "b" * 40
         base = "https://upstream.example/"
         for pkg in rules["pdk_pkg"][1:]:
@@ -236,14 +237,20 @@ class Publication(unittest.TestCase):
                     else [f"gds/ICsprout55_9T{vt}_basic.gds"]
                 )
             else:
-                corners = pdk.CORE | pdk.STA | {f"ff_v1p1_{i}c" for i in range(11)}
+                corners = {
+                    f"{pv}_{t}c"
+                    for pv in ("ss_v0p9", "ss_v1p08", "ff_v1p1", "ff_v1p32")
+                    for t in (-40, 125, 85)
+                } | {f"tt_v{v}_{t}c" for v in ("1p0", "1p2") for t in (25, 85)}
                 names = [f"liberty/ICsprout55_9T{vt}_{c}_basic_nldm.lib" for c in corners]
                 for speed in ("ss", "ff", "tt"):
-                    path = f"liberty/ICsprout55_9T{vt}_{speed}_v1p1_85c_basic_ccs.lib"
-                    files[f"{dest}/{path}"] = b"ccs"
-                    archives[name.replace("nldm", "ccs_" + speed)] = archive(
-                        {path: b"ccs"}, "w:bz2"
-                    )
+                    ccs = {
+                        n.replace("_nldm.lib", "_ccs.lib"): n.encode()
+                        for n in names
+                        if f"_{speed}_" in n
+                    }
+                    ccs_files.update({f"{dest}/{n}": v for n, v in ccs.items()})
+                    ccs_archives[name.replace("nldm", "ccs_" + speed)] = archive(ccs, "w:bz2")
             content = {n: n.encode() for n in names}
             files.update({f"{dest}/{n}": v for n, v in content.items()})
             data = archives[name] = archive(content, "w:bz2")
@@ -256,14 +263,20 @@ class Publication(unittest.TestCase):
                     "size": len(data),
                 }
             )
-        self.remote.update({base + k: v for k, v in archives.items()})
-        src = archive(
-            {
-                "root/VERSION": b"ics55-v2",
-                "root/release-assets.sha256": checksums(archives),
-                "root/release-files.sha256": checksums(files),
+        self.remote.update({base + k: v for k, v in (archives | ccs_archives).items()})
+        if split:
+            manifests = {
+                "root/sha256/release-assets.sha256": checksums(archives),
+                "root/sha256/release-files.sha256": checksums(files),
+                "root/sha256/release-ccs-lib-archives.sha256": checksums(ccs_archives),
+                "root/sha256/release-ccs-lib-files.sha256": checksums(ccs_files),
             }
-        )
+        else:
+            manifests = {
+                "root/release-assets.sha256": checksums(archives | ccs_archives),
+                "root/release-files.sha256": checksums(files | ccs_files),
+            }
+        src = archive({"root/VERSION": b"ics55-v2", **manifests})
         self.remote[base + "base"] = src
         lock = {
             "url": base + "base",
@@ -273,6 +286,51 @@ class Publication(unittest.TestCase):
             "packages": packages,
         }
         return [{"versions": [{"version": commit, "platforms": {"all-platform": lock}}]}]
+
+    def test_split_pdk_build(self):
+        registry = {"pdks": self.pdk_registry(split=True)}
+        emitted = {}
+
+        def emit(cid, path, prefix, *_):
+            emitted[cid] = path
+
+        with patch.object(pdk, "fetch", self.fetch):
+            pdk.build(registry, self.work, emit)
+        assets, files = pdk.base_files(emitted.pop(pdk.BASE), "root")
+        self.assertEqual((len(assets), sum("_ccs_" in n for n in assets)), (16, 9))
+        self.assertEqual((len(files), sum(n.endswith("_ccs.lib") for n in files)), (101, 48))
+        self.assertEqual(len(emitted), 13)
+        seen = {}
+        for cid, path in emitted.items():
+            with tarfile.open(path) as tar:
+                for member in tar:
+                    self.assertEqual(cid, pdk.PREFIX + pdk.layer(member.name))
+                    self.assertNotIn(member.name, seen)
+                    seen[member.name] = sha(tar.extractfile(member).read())
+        self.assertEqual(seen, files)
+
+    def test_invalid_split_pdk_manifests(self):
+        path = self.work / "base.tar.gz"
+        manifests = {
+            "root/VERSION": b"ics55-v2",
+            "root/sha256/release-assets.sha256": checksums({"base.tar": b"a"}),
+            "root/sha256/release-files.sha256": checksums({"base.lib": b"b"}),
+            "root/sha256/release-ccs-lib-archives.sha256": checksums({"ccs.tar": b"c"}),
+            "root/sha256/release-ccs-lib-files.sha256": checksums({"ccs.lib": b"d"}),
+        }
+        for kind, ccs_kind in (("assets", "archives"), ("files", "files")):
+            base = f"release-{kind}.sha256"
+            ccs = f"root/sha256/release-ccs-lib-{ccs_kind}.sha256"
+            data = manifests[f"root/sha256/{base}"]
+            for error, members in (
+                ("ambiguous", manifests | {f"root/{base}": data}),
+                ("missing", {k: v for k, v in manifests.items() if k != ccs}),
+                ("duplicate", manifests | {ccs: manifests[ccs] + data}),
+            ):
+                with self.subTest(kind=kind, error=error):
+                    path.write_bytes(archive(members))
+                    with self.assertRaisesRegex(ValueError, error):
+                        pdk.base_files(path, "root")
 
     def inputs(self):
         tools = {}

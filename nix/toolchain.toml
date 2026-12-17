@@ -253,7 +253,7 @@ cnb_strip_prefix = ""
 name_template = "icsprout55-pdk-{version}.tar.gz"
 strip_prefix = "icsprout55-pdk-{version}"
 
-# Upstream main records the digests of the supplemental release assets in release-assets.sha256.
+# The seven NLDM/GDS digests are in sha256/release-assets.sha256 (legacy: release-assets.sha256).
 [[pdk_pkg]]
 id = "ICsprout55_SC9T_BASIC_HVT_gds"
 kind = "gds"

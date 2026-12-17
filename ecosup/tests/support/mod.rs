@@ -118,6 +118,9 @@ impl Home {
         json!({"archive_name":"fixture.tar","size":bytes.len(),"archive_sha256":sha,"tree_sha256":tree,"read_only_data":ro,"chunk_size":8388608,"chunk_sha256s":[sha],"strip_prefix":"","mirrors":[]})
     }
     pub fn snapshot(&self, version: u64, bad: bool) -> Value {
+        self.snapshot_with_manifests(version, bad, false)
+    }
+    pub fn snapshot_with_manifests(&self, version: u64, bad: bool, split: bool) -> Value {
         let ecc = if bad {
             "#!/bin/sh\nexit 9\n"
         } else {
@@ -139,6 +142,7 @@ esac
             components[id] = self.component(false, &[(name, "#!/bin/sh\nexit 0\n")]);
         }
         let mut manifest = String::new();
+        let mut ccs = String::new();
         let mut layers = vec!["pdk_pkg:icsprout55-base".to_string()];
         for (suffix, name, body) in [
             ("gds", "chip.gds", "chip"),
@@ -148,19 +152,25 @@ esac
             ("ccs-hvt-ss", "d.lib", "d"),
         ] {
             let file = format!("IP/{name}");
-            manifest.push_str(&format!("{}  {file}\n", hash(body)));
+            let sums = if split && suffix.starts_with("ccs-") {
+                &mut ccs
+            } else {
+                &mut manifest
+            };
+            sums.push_str(&format!("{}  {file}\n", hash(body)));
             let id = format!("pdk_pkg:ics55-9t-{suffix}");
             components[&id] = self.component(true, &[(&file, body)]);
             layers.push(id);
         }
-        components[&layers[0]] = self.component(
-            true,
-            &[
-                ("VERSION", "ics55-v2\n"),
-                ("commit", &version.to_string()),
-                ("release-files.sha256", &manifest),
-            ],
-        );
+        let commit = version.to_string();
+        let mut base = vec![("VERSION", "ics55-v2\n"), ("commit", commit.as_str())];
+        if split {
+            base.push(("sha256/release-files.sha256", &manifest));
+            base.push(("sha256/release-ccs-lib-files.sha256", &ccs));
+        } else {
+            base.push(("release-files.sha256", &manifest));
+        }
+        components[&layers[0]] = self.component(true, &base);
         let snap = json!({"schema_version":1,"channel":"alpha","platform":"linux-x86_64","published_at":"2026-01-01T00:00:00Z","release_tag":format!("v{version}"),"compatibility":{"ecc_version":"1","ecc_commit":"abc","cli_protocol_version":2,"workspace_schema_version":2,"pdk_schema":"ics55-v2"},
             "components":components,"suites":{"ecc_only":["ecc"],"backend_default":["ecc","yosys","ecc-sizer","kepler-formal","pdk:ics55-9t-standard"]},
             "pdk_profiles":{"ics55-9t-lite":layers[..3],"ics55-9t-standard":layers[..4],"ics55-9t-full":layers[..5],"ics55-9t-ccs":layers[5..]}});

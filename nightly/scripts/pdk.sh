@@ -47,6 +47,13 @@ nightly_recipe_pdk() (
   stage="$workdir/icsprout55-pdk-${version}"
   mv "$workdir/base-x/$top_expected" "$stage"
 
+  assets_manifest="$stage/release-assets.sha256"
+  if [[ -e "$stage/sha256/release-assets.sha256" ]]; then
+    [[ ! -e $assets_manifest ]] || nightly_die "ambiguous PDK manifests"
+    assets_manifest="$stage/sha256/release-assets.sha256"
+  fi
+  [[ -f $assets_manifest ]] || nightly_die "missing PDK release-assets.sha256"
+
   # Packages: extract each release asset as-is into its dest path (the
   # installer's extract_archive semantics).
   while read -r pkg; do
@@ -60,7 +67,7 @@ nightly_recipe_pdk() (
     curl -fsSL --retry 3 --retry-delay 5 "$url" -o "$workdir/pkg.tar.bz2" || nightly_die "download failed: ${url}"
     digest="$(jq -er '.sha256' <<<"$pkg")"
     echo "$digest  $workdir/pkg.tar.bz2" | sha256sum -c -
-    awk -v name="$id" -v hash="$digest" '$2 == name && $1 == hash {found=1} END {exit !found}' "$stage/release-assets.sha256" ||
+    awk -v name="$id" -v hash="$digest" '$2 == name && $1 == hash {found=1} END {exit !found}' "$assets_manifest" ||
       nightly_die "digest for $id differs from PDK main"
     nightly_pdk_extract "$workdir/pkg.tar.bz2" "$stage/$dest"
   done <<<"$(jq -c '.packages[]' "$NIGHTLY_PDK_MANIFEST")"

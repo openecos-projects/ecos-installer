@@ -91,9 +91,37 @@ class PdkTests(unittest.TestCase):
             text=True,
         )
 
+    def split_manifests(self):
+        directory = self.root / "sha256"
+        directory.mkdir()
+        for kind, ccs_kind in (("files", "files"), ("assets", "archives")):
+            original = self.root / f"release-{kind}.sha256"
+            lines = original.read_text().splitlines(keepends=True)
+            (directory / original.name).write_text(
+                "".join(line for line in lines if "_ccs" not in line)
+            )
+            (directory / f"release-ccs-lib-{ccs_kind}.sha256").write_text(
+                "".join(line for line in lines if "_ccs" in line)
+            )
+            original.unlink()
+        return directory
+
     def test_exact_tiers_and_snapshot(self):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.check_tiers(self.root)
+
+    def test_split_tiers_and_pinned_manifests(self):
+        directory = self.split_manifests()
+        pins = []
+        for name in ("release-files", "release-ccs-lib-files"):
+            path = directory / f"{name}.sha256"
+            pins.extend([f"--{name}-sha256", hashlib.sha256(path.read_bytes()).hexdigest()])
+        result = self.build(*pins)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.check_tiers(directory)
+
+    def check_tiers(self, directory):
         data = json.loads((self.out / "snapshot-fragment.json").read_bytes())
         profiles = data["pdk_profiles"]
         self.assertEqual(
@@ -103,6 +131,15 @@ class PdkTests(unittest.TestCase):
         self.assertEqual(profiles["ics55-9t-standard"], profiles["ics55-9t-full"][:-1])
         self.assertEqual(data["compatibility"]["default_pdk_profile"], "ics55-9t-standard")
         provenance = json.loads((self.out / "provenance.json").read_bytes())
+        self.assertEqual(
+            {k: v for k, v in provenance.items() if k.endswith("_sha256")},
+            {
+                path.name.replace("-", "_").replace(".", "_"): hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
+                for path in directory.glob("release-*.sha256")
+            },
+        )
         self.assertEqual(set(profiles["ics55-9t-ccs"]), set(provenance["ccs"]))
         self.assertEqual(sum(len(g["files"]) for g in provenance["ccs"].values()), 48)
         self.assertEqual(len(provenance["sources"]), 16)
@@ -136,6 +173,42 @@ class PdkTests(unittest.TestCase):
                 component["tree_sha256"], archive.tree_digest(self.root, names, readonly=True)
             )
         self.assertEqual(seen, set(self.paths))
+
+    def test_split_pin_rejects_manifest_tampering(self):
+        directory = self.split_manifests()
+        for name in ("release-files", "release-ccs-lib-files"):
+            with self.subTest(name=name):
+                path = directory / f"{name}.sha256"
+                original = path.read_bytes()
+                pin = hashlib.sha256(original).hexdigest()
+                path.write_bytes(b"0" * 64 + original[64:])
+                result = self.build(f"--{name}-sha256", pin)
+                self.assertIn(f"SHA_MISMATCH: {path.name}", result.stderr)
+                self.assertFalse(self.out.exists())
+                path.write_bytes(original)
+
+    def test_ccs_pin_requires_split_layout(self):
+        result = self.build("--release-ccs-lib-files-sha256", "0" * 64)
+        self.assertIn("ValueError: --release-ccs-lib-files-sha256 requires split", result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_invalid_split_manifests(self):
+        directory = self.split_manifests()
+        for kind, ccs_kind in (("files", "files"), ("assets", "archives")):
+            with self.subTest(kind=kind):
+                base = directory / f"release-{kind}.sha256"
+                legacy = self.root / base.name
+                legacy.write_bytes(base.read_bytes())
+                self.assertIn("ambiguous", self.build().stderr)
+                legacy.unlink()
+                ccs = directory / f"release-ccs-lib-{ccs_kind}.sha256"
+                original = ccs.read_bytes()
+                ccs.write_bytes(original + base.read_bytes())
+                self.assertIn("duplicate PDK checksum", self.build().stderr)
+                ccs.unlink()
+                self.assertIn("missing PDK manifest", self.build().stderr)
+                ccs.write_bytes(original)
+                self.assertFalse(self.out.exists())
 
     def test_fragment_passes_release_gate_with_artifacts(self):
         result = self.build("--third-party-notices", "THIRD_PARTY_NOTICES")

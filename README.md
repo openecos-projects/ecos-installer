@@ -60,7 +60,7 @@ ecosup pdk import /opt/eda/ics55 --shared-readonly
 ecosup install --shared-pdk /opt/eda/ics55
 ```
 
-`extra` completes the full NLDM set. Additions use the active snapshot and keep existing layers. Older snapshots with the seven upstream GDS/NLDM packages map to full. The installer verifies derived Liberty and GDS files against `release-files.sha256`. Imported and team directories remain external and untouched.
+`extra` completes the full NLDM set. Additions use the active snapshot and keep existing layers. Older snapshots with the seven upstream GDS/NLDM packages map to full. For managed, imported and shared PDKs, `ecosup` checks each Liberty and GDS file against `sha256/release-files.sha256` (NLDM/GDS) and `sha256/release-ccs-lib-files.sha256` (CCS, required when CCS files are present). Older PDKs can use a single root `release-files.sha256`. Mixing the two layouts fails verification. Imported and team directories remain external and untouched.
 
 ## Alpha, Nightly and recovery
 

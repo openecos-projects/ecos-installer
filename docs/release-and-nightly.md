@@ -61,7 +61,7 @@ python3 nix/scripts/envelope.py verify snapshot nightly "site/v1/snapshots/$dige
 
 - **Alpha** 由 `publish-installer.yml` 对指定 ECC 标签构建。先核对 ECC 对应的 OSS CAD 日期和 SHA，再从同一 checkout 构建 `upstream-registry`。共用 `publish-v1.yml` 完成验收签名，之后才发布引导脚本。一个标签只能绑定一个快照，输入改变应使用新标签。
 - **Nightly** 保留 `41 18 * * *`（UTC，每日北京时间次日 02:41）。标签为 `v<base>-nightly.<yyyymmdd>[.N]`，同日冲突自动递增。先验签上一指针和快照，再依据绿灯 commit、配方和锁记录准备组件。只改变 ECC 时沿用原 PDK 和其他未变对象。所有组件一致则不创建日期 Release。手动 `force` 可重建，`bundle=true` 配合 all 可附带过渡期 CLI 与 Studio 整包，`latest` 仅同步最近一次整包。历史 GitHub 标签和 OSS 快照持续保留。
-- **9T** 唯一基线为 `ics55-v2`。Nix 的旧版 Registry 保留 base 加七个上游补包，对应 full。v1 以锁定 base 的 `release-assets.sha256` 和 `release-files.sha256` 校验所有输入和每个文件，再分为互斥层。lite 包含 base、四组共五个 GDS 和九个核心 NLDM，默认 standard 增加六个 WCL/ML，full 再增加 33 个角文件。CCS 为 HVT/LVT/SVT 与 ff/ss/tt 组合的九个可叠加层。Sizer、Kepler 与 Yosys 均为显式后端依赖。前端按需选择。
+- **9T** 唯一基线为 `ics55-v2`。Nix 的旧版 Registry 保留 base 加七个上游补包，对应 full。v1 从锁定的 base 读取 `sha256/` 下的 `release-assets.sha256`、`release-ccs-lib-archives.sha256`、`release-files.sha256` 和 `release-ccs-lib-files.sha256`，校验 16 个归档和 101 个文件后分层。旧版使用根目录的 `release-assets.sha256` 和 `release-files.sha256`。两种布局不可混用。Nightly 兼容包仅用对应布局的 `release-assets.sha256` 校验七个 NLDM/GDS 补包。lite 包含 base、四组共五个 GDS 和九个核心 NLDM，默认 standard 增加六个 WCL/ML，full 再增加 33 个角文件。CCS 为 HVT/LVT/SVT 与 ff/ss/tt 组合的九个可叠加层。Sizer、Kepler 与 Yosys 均为显式后端依赖。前端按需选择。
 - **对象** 在 `v1/objects/sha256/<archive_sha256>/<name>` 冻结精确字节，GitHub/CNB 使用 `sha256-<digest>` 标签。所有声明启用的数据源须匿名整包读回，检查长度、8 MiB 分块和整包 SHA，国内外各有本区来源。任一错包阻断晋级。旧 CNB git archive 的独立 `cnb_sha256` 和空 `cnb_strip_prefix` 仅用于过渡上游视图，v1 直接复制 GitHub base。历史 Yosys 可用下列命令逐个补镜像，日期和哈希从对应 ECC 锁取得。
 
 ```sh

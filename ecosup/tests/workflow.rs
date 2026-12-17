@@ -128,6 +128,102 @@ fn upgrades_preserve_minimal_and_incremental_pdk_choices() {
     h.run(&["list", "--all"], true);
 }
 #[test]
+fn split_manifests_verify_managed_layers_and_ccs_addition() {
+    let h = Home::new();
+    h.snapshot_with_manifests(1, false, true);
+    let install = h.run(&["install"], true).pop().unwrap();
+    let standard = PathBuf::from(install["pdk_root"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(standard.join("IP/chip.gds")).unwrap(),
+        "chip"
+    );
+    assert_eq!(fs::read_to_string(standard.join("IP/a.lib")).unwrap(), "a");
+    assert!(!standard.join("IP/d.lib").exists());
+
+    let add = h.run(&["pdk", "add", "ccs"], true).pop().unwrap();
+    let combined = PathBuf::from(add["pdk_root"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(combined.join("IP/b.lib")).unwrap(), "b");
+    assert_eq!(fs::read_to_string(combined.join("IP/d.lib")).unwrap(), "d");
+    h.run(&["doctor", "--verify-integrity"], true);
+}
+
+#[test]
+fn split_manifests_reject_inconsistent_managed_layers() {
+    for (layer, name) in [
+        ("gds", "chip.gds"),
+        ("nldm-core", "a.lib"),
+        ("ccs-hvt-ss", "d.lib"),
+    ] {
+        let h = Home::new();
+        let mut snap = h.snapshot_with_manifests(1, false, true);
+        let file = format!("IP/{name}");
+        snap["components"][format!("pdk_pkg:ics55-9t-{layer}")] =
+            h.component(true, &[(&file, "tampered")]);
+        h.publish(2, &snap);
+        let error = if layer.starts_with("ccs-") {
+            h.run(&["install"], true);
+            h.run(&["pdk", "add", "ccs"], false)
+        } else {
+            h.run(&["install"], false)
+        }
+        .pop()
+        .unwrap();
+        assert_eq!(error["code"], "SHA_MISMATCH");
+        assert!(error["message"].as_str().unwrap().contains(&file));
+    }
+}
+
+#[test]
+fn external_split_manifests_verify_import_and_shared_install() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let root = h.path("team");
+    fs::create_dir_all(root.join("IP")).unwrap();
+    fs::create_dir(root.join("sha256")).unwrap();
+    fs::write(root.join("VERSION"), "ics55-v2").unwrap();
+    fs::write(root.join("IP/a.lib"), "a").unwrap();
+    let base = root.join("sha256/release-files.sha256");
+    let ccs = root.join("sha256/release-ccs-lib-files.sha256");
+    let file = root.join("IP/basic_ccs.lib");
+    fs::write(&base, format!("{}  IP/a.lib\n", hash("a"))).unwrap();
+    let path = root.to_str().unwrap();
+    let import = ["pdk", "import", path];
+    let shared = ["install", "--shared-pdk", path];
+    h.run(&import, true);
+    fs::write(&file, "ccs").unwrap();
+    assert_eq!(
+        h.run(&import, false).last().unwrap()["code"],
+        "SHA_MISMATCH"
+    );
+    fs::write(&ccs, format!("{}  IP/basic_ccs.lib\n", hash("ccs"))).unwrap();
+    h.run(&import, true);
+    let receipt = h.run(&shared, true).pop().unwrap();
+    assert_eq!(receipt["pdk_root"], path);
+    assert_eq!(receipt["ownership"], "shared-readonly");
+
+    fs::write(&file, "tampered").unwrap();
+    for args in [import, shared] {
+        assert_eq!(h.run(&args, false).last().unwrap()["code"], "SHA_MISMATCH");
+    }
+    fs::write(&file, "ccs").unwrap();
+    let reject = |expected: &str| {
+        let error = h.run(&import, false).pop().unwrap();
+        assert!(
+            error["message"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+    };
+    let legacy = root.join("release-files.sha256");
+    fs::copy(&base, &legacy).unwrap();
+    reject("ambiguous PDK manifests");
+    fs::remove_file(legacy).unwrap();
+    fs::copy(&base, &ccs).unwrap();
+    reject("duplicate PDK file");
+    fs::remove_file(base).unwrap();
+    reject("missing sha256/release-files.sha256");
+}
+
+#[test]
 fn copy_mode_and_appimage_seed_survive_unmount() {
     let h = Home::new();
     let s = h.snapshot(1, false);

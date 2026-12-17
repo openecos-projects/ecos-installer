@@ -19,16 +19,43 @@ RELEASE = "v2-2026.10.28"
 RELEASES = "https://github.com/openecos-projects/icsprout55-pdk/releases"
 
 
-def checksums(path):
+def checksums(path, pin=None):
     result = {}
+    if not path.is_file():
+        raise ValueError(f"missing PDK manifest: {path}")
     raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if pin is not None and pin != digest:
+        raise ValueError(f"SHA_MISMATCH: {path.name}")
     for line in raw.decode().splitlines():
         match = re.fullmatch(r"([a-f0-9]{64}) [ *](.+)", line)
         if not match or match[2] in result:
             raise ValueError(f"invalid or duplicate checksum in {path}: {line}")
         checked_path(match[2])
         result[match[2]] = match[1]
-    return result, hashlib.sha256(raw).hexdigest()
+    return result, digest
+
+
+def load_manifests(root, files_pin, ccs_pin):
+    split = any((root / "sha256").glob("release-*.sha256"))
+    if split and any(root.glob("release-*.sha256")):
+        raise ValueError("ambiguous PDK manifests")
+    if not split and ccs_pin is not None:
+        raise ValueError("--release-ccs-lib-files-sha256 requires split sha256/ manifests")
+    directory = root / "sha256" if split else root
+    digests = {}
+    files, digests["release_files_sha256"] = checksums(
+        directory / "release-files.sha256", files_pin
+    )
+    assets, digests["release_assets_sha256"] = checksums(directory / "release-assets.sha256")
+    if split:
+        for target, kind, pin in ((files, "files", ccs_pin), (assets, "archives", None)):
+            name = f"release-ccs-lib-{kind}.sha256"
+            ccs, digests[f"release_ccs_lib_{kind}_sha256"] = checksums(directory / name, pin)
+            if overlap := target.keys() & ccs.keys():
+                raise ValueError(f"duplicate PDK checksum in {name}: {min(overlap)}")
+            target.update(ccs)
+    return files, assets, digests
 
 
 def layout():
@@ -58,13 +85,9 @@ def layout():
 
 
 def build(args, out):
-    manifest = args.manifests or args.root
-    files = manifest / "release-files.sha256"
-    hashes, files_digest = checksums(files)
-    if args.release_files_sha256 and args.release_files_sha256 != files_digest:
-        raise ValueError("SHA_MISMATCH: release-files.sha256")
-    assets = manifest / "release-assets.sha256"
-    origins, assets_digest = checksums(assets)
+    hashes, origins, digests = load_manifests(
+        args.manifests or args.root, args.release_files_sha256, args.release_ccs_lib_files_sha256
+    )
     tiers, ccs = layout()
     required = {path for tier in tiers.values() for path in tier}
     required.update(path for group in ccs.values() for path in group["files"])
@@ -136,8 +159,7 @@ def build(args, out):
             release=args.release,
             sources=sources,
             ccs=ccs,
-            release_files_sha256=files_digest,
-            release_assets_sha256=assets_digest,
+            **digests,
             derived={"pdk_pkg:ics55-9t-" + k: v for k, v in tiers.items()},
         ),
     )
@@ -148,11 +170,14 @@ def main():
     parser.add_argument("root", type=Path, help="extracted PDK root containing IP/")
     parser.add_argument("output", type=Path)
     parser.add_argument(
-        "--manifests", type=Path, help="trusted PDK checkout containing both release-*.sha256 files"
+        "--manifests", type=Path, help="trusted PDK checkout with manifests in sha256/ or at root"
     )
     parser.add_argument("--release", default=RELEASE)
     parser.add_argument(
         "--release-files-sha256", help="pin the trusted release-files.sha256 itself"
+    )
+    parser.add_argument(
+        "--release-ccs-lib-files-sha256", help="pin sha256/release-ccs-lib-files.sha256"
     )
     parser.add_argument("--third-party-notices", help="reviewed THIRD_PARTY_NOTICES reference")
     parser.add_argument(
