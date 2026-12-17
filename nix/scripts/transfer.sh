@@ -21,11 +21,21 @@ global-github)
     gh release create "$tag" --repo "$repo" --target "${GITHUB_SHA:?}" --prerelease --title "$tag" --notes "Immutable ECOS component" "$file"
   fi
   ;;
-cn-cnb | delete-cnb)
-  # Adapter for the operator's CNB release asset gateway (create-only PUT).
-  args=(--upload-file "$file" -H 'If-None-Match: *')
-  if [[ $provider == delete-cnb ]]; then args=(-X DELETE); fi
-  curl --proto '=https' -fsS -H "Authorization: Bearer ${CNB_TOKEN:?}" "${args[@]}" "${CNB_WRITE_BASE:?}/$key"
+cn-cnb)
+  if [[ -n ${CNB_WRITE_BASE:-} ]]; then
+    # Optional custom gateway override (create-only PUT).
+    curl --proto '=https' -fsS -H "Authorization: Bearer ${CNB_TOKEN:?}" --upload-file "$file" -H 'If-None-Match: *' "${CNB_WRITE_BASE}/$key"
+  else
+    # Default: direct CNB Release OpenAPI (two-step presigned upload + confirm).
+    python3 "$(dirname "$0")/cnb_api.py" upload "$key" "$file"
+  fi
+  ;;
+delete-cnb)
+  if [[ -n ${CNB_WRITE_BASE:-} ]]; then
+    curl --proto '=https' -fsS -H "Authorization: Bearer ${CNB_TOKEN:?}" -X DELETE "${CNB_WRITE_BASE}/$key"
+  else
+    python3 "$(dirname "$0")/cnb_api.py" delete "$key"
+  fi
   ;;
 *)
   echo "pre-stage additional providers before publishing" >&2
