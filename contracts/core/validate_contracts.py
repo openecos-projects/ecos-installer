@@ -767,6 +767,10 @@ def check_static_gates(
             violations.append(
                 "Producer code violation (P1-22): ecos-factory/apps/web/src/eda/receipt.ts dynamically constructs unregistered factory.* codes"
             )
+        if re.search(r"occurrence_id\s*=\s*`occ_", fac_text):
+            violations.append(
+                "Producer code violation (P1-22): ecos-factory/apps/web/src/eda/receipt.ts emits 'occ_' instead of schema-required 'err_' occurrence_id prefix"
+            )
         for match in re.finditer(r'code:\s*"(factory\.[a-z0-9_]+)"', fac_text):
             code = match.group(1)
             if code not in registered_codes:
