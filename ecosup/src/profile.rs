@@ -144,9 +144,13 @@ pub fn register(cfg: &Config, record: Value) -> Result<()> {
     reg["entries"][id] = record;
     store::write(&path, &reg)
 }
+pub fn binding_id(r: &Record) -> Result<String> {
+    Ok(crypto::hash(serde_json::to_vec(r)?))
+}
+
 pub fn activate(cfg: &Config, product: Product, r: &Record) -> Result<()> {
     let _guard = cfg.lock(&format!("active-{}", product.name()))?;
-    let id = crypto::hash(serde_json::to_vec(r)?);
+    let id = binding_id(r)?;
     cfg.stage("ecc", "activate");
     store::write(&cfg.state.join(format!("bindings/{id}.json")), r)?;
     store::write(&cfg.state.join(format!("profiles/{}.json", r.profile)), r)?;

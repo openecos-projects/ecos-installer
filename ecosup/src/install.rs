@@ -137,18 +137,44 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
             "unknown or duplicate seed {id}"
         );
     }
-    let before_active_digest = old.as_ref().map(|prev| prev.snapshot_digest.clone());
+    // P1-N18: Capture FULL canonical binding identity (snapshot_digest + profile + trees + view + pdk_root + env)
+    // before mutating, and attempt explicit rollback to `old` if the active binding drifted during failure.
+    let before_active_id = old
+        .as_ref()
+        .and_then(|prev| profile::binding_id(prev).ok());
     if let Err(err) = execute(cfg, &routes, &s, r, target.profile, seeds, mode) {
-        let after_active = profile::active(cfg, target.profile)
-            .map(|opt| opt.map(|rec| rec.snapshot_digest))
+        let mut rolled_back = false;
+        let mut after_active = profile::active(cfg, target.profile)
+            .and_then(|opt| match opt {
+                Some(rec) => Ok(Some(profile::binding_id(&rec)?)),
+                None => Ok(None),
+            })
             .map_err(|_| ());
+        if let (Some(prev_rec), Some(prev_id)) = (old.as_ref(), before_active_id.as_deref()) {
+            let drifted = match &after_active {
+                Ok(Some(cur_id)) => cur_id != prev_id,
+                Ok(None) | Err(()) => true,
+            };
+            if drifted && profile::activate(cfg, target.profile, prev_rec).is_ok() {
+                let rechecked = profile::active(cfg, target.profile)
+                    .and_then(|opt| match opt {
+                        Some(rec) => Ok(Some(profile::binding_id(&rec)?)),
+                        None => Ok(None),
+                    })
+                    .map_err(|_| ());
+                if matches!(&rechecked, Ok(Some(cur_id)) if cur_id == prev_id) {
+                    rolled_back = true;
+                }
+                after_active = rechecked;
+            }
+        }
         let observed = crate::events::resolve_previous_active_state(
-            before_active_digest.as_deref(),
+            before_active_id.as_deref(),
             match &after_active {
                 Ok(opt) => Ok(opt.as_deref()),
                 Err(()) => Err(()),
             },
-            false,
+            rolled_back,
         );
         return Err(anyhow::Error::new(crate::events::classify_error_with_state(
             &err, observed,

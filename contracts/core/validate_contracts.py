@@ -23,6 +23,7 @@ import hashlib
 import importlib.util
 import itertools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -367,7 +368,7 @@ def validate_contracts(
     core_version = str(taxonomy.get("core_version") or "1.0.0")
 
     seen_codes: dict[str, str] = {}
-    raw_common = taxonomy.get("common_codes", {})
+    raw_common = taxonomy.get("core_codes") or taxonomy.get("common_codes") or {}
     common_pairs = (
         raw_common.items()
         if isinstance(raw_common, dict)
@@ -375,7 +376,7 @@ def validate_contracts(
     )
     for code, common in common_pairs:
         if common["category"] not in valid_categories:
-            errors.append(f"taxonomy common code {code}: invalid category {common['category']}")
+            errors.append(f"taxonomy core code {code}: invalid category {common['category']}")
         seen_codes[code] = "core:taxonomy"
 
     slice_schema = loaded_schemas.get("ecos-installer/contracts/core/domain-slice.v1.schema.json")
@@ -538,6 +539,17 @@ def check_lockfile(workspace_root: Path, computed_digests: dict[str, str], *, pu
         repo_revs = lock_data.get("repo_revisions")
         if not isinstance(repo_revs, dict) or not repo_revs:
             errs.append("contracts.lock.json missing non-empty 'repo_revisions' map (P1-01)")
+        else:
+            # P1-01: Verify every recorded repo_revision strictly matches actual git HEAD!
+            actual_revs = _collect_repo_revisions(workspace_root, public_only=False)
+            for repo, actual_sha in sorted(actual_revs.items()):
+                rec_sha = repo_revs.get(repo)
+                if not rec_sha:
+                    errs.append(f"contracts.lock.json missing repo_revisions entry for '{repo}'")
+                elif actual_sha != "unknown" and rec_sha != actual_sha:
+                    errs.append(
+                        f"contracts.lock.json repo_revisions drift for '{repo}': lock={rec_sha} actual={actual_sha}"
+                    )
         for rel, digest in sorted(computed_digests.items()):
             if rel not in recorded:
                 errs.append(f"contracts.lock.json missing entry: {rel}")
@@ -593,6 +605,8 @@ def check_static_gates(
     workspace_root: Path,
     commercial_codes: set[str],
     registered_codes: set[str],
+    *,
+    public_only: bool = False,
 ) -> list[str]:
     """SPI §6 Three Static Architecture Gates (Python AST) + Producer Code Check + Full Open-Core Audit (P0-18 / P1-03)."""
     violations: list[str] = []
@@ -689,7 +703,23 @@ def check_static_gates(
                         f"Gate-2 violation: UI consumer embeds raw EDA tool log pattern in {rel_posix}"
                     )
 
-    # Full Open-Core isolation check across .ts, .vue, .json, .js (including package manifests & dist!) in ecos-studio/ecos/gui (P1-03)
+    # P0-18 / P1-N11: Producer canonical-code gate for Web HTTP ErrorTranslator (`ecc_web/apps/api/src/errors.ts`).
+    web_errors_path = workspace_root / "ecc_web/apps/api/src/errors.ts"
+    if not public_only and registered_codes and web_errors_path.is_file():
+        web_text = web_errors_path.read_text(encoding="utf-8", errors="replace")
+        emitted_code_re = re.compile(
+            r"(?:diagnosticCode\s*:\s*|makeEnvelope\([^,]+,\s*|:\s*\n?\s*)'([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?)'"
+        )
+        for match in emitted_code_re.finditer(web_text):
+            emitted = match.group(1)
+            if emitted not in registered_codes:
+                line_no = web_text.count("\n", 0, match.start()) + 1
+                violations.append(
+                    f"Producer code violation (P1-N11): ecc_web/apps/api/src/errors.ts:{line_no} "
+                    f"emits unregistered canonical code '{emitted}'"
+                )
+
+    # Full Open-Core isolation check across .ts, .vue, .json, .js, .mjs in ecos-studio/ecos/gui (P1-03)
     studio_root = workspace_root / "ecos-studio/ecos/gui"
     if studio_root.is_dir():
         commercial_file_re = re.compile(
@@ -700,11 +730,15 @@ def check_static_gates(
             if commercial_codes
             else None
         )
-        for ext in ("*.ts", "*.vue", "*.json", "*.js", "*.mjs"):
-            for src_file in sorted(studio_root.rglob(ext)):
-                rel_posix = src_file.relative_to(workspace_root).as_posix()
-                if "node_modules" in rel_posix or rel_posix.endswith(".test.ts"):
+        pruned_dirs = {"node_modules", ".git", "release", "out"}
+        allowed_exts = {".ts", ".vue", ".json", ".js", ".mjs"}
+        for dirpath, dirnames, filenames in os.walk(studio_root):
+            dirnames[:] = sorted(d for d in dirnames if d not in pruned_dirs)
+            for fname in sorted(filenames):
+                src_file = Path(dirpath) / fname
+                if src_file.suffix not in allowed_exts or fname.endswith(".test.ts"):
                     continue
+                rel_posix = src_file.relative_to(workspace_root).as_posix()
                 text = src_file.read_text(encoding="utf-8", errors="replace")
                 if commercial_file_re.search(text):
                     violations.append(f"Open-Core violation: Studio references commercial slice/package: {rel_posix}")
@@ -729,7 +763,12 @@ def main() -> int:
         args.root,
         public_only=args.public_only,
     )
-    gate_violations = check_static_gates(args.root, commercial_codes, registered_codes)
+    gate_violations = check_static_gates(
+        args.root,
+        commercial_codes,
+        registered_codes,
+        public_only=args.public_only,
+    )
     lock_errors = (
         []
         if args.write_lock is not None
