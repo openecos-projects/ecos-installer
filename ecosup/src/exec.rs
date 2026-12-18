@@ -114,9 +114,47 @@ fn check(cfg: &Config, r: &Record, cmd: &str, args: &[&str]) -> Result<Vec<u8>> 
     );
     Ok(out.stdout)
 }
-pub fn self_check(cfg: &Config, r: &Record, snap: &Snapshot) -> Result<()> {
-    cfg.stage("ecc", "self_check");
-    let version: Value = serde_json::from_slice(&check(cfg, r, "ecc", &["version", "--json"])?)?;
+/// ADR-D7 strict 7-field `ecc version --json` contract validator.
+pub fn validate_ecc_version_contract(version: &Value, snap: &Snapshot) -> Result<()> {
+    let obj = version
+        .as_object()
+        .context("PROTOCOL_MISMATCH: ecc version --json must be a JSON object")?;
+    ensure!(
+        obj.get("schema_version").and_then(Value::as_u64) == Some(2),
+        "PROTOCOL_MISMATCH: ecc version --json requires schema_version == 2"
+    );
+    ensure!(
+        obj.get("version")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        "PROTOCOL_MISMATCH: missing ecc version string"
+    );
+    ensure!(
+        obj.get("commit")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        "PROTOCOL_MISMATCH: missing ecc commit string"
+    );
+    ensure!(
+        obj.get("cli_protocol_version").and_then(Value::as_u64) == Some(2),
+        "PROTOCOL_MISMATCH: unsupported ECC cli_protocol_version (expected 2)"
+    );
+    ensure!(
+        obj.get("workspace_schema_version").and_then(Value::as_u64) == Some(3),
+        "PROTOCOL_MISMATCH: unsupported ECC workspace_schema_version (expected 3)"
+    );
+    ensure!(
+        obj.get("pdk_schema")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        "PROTOCOL_MISMATCH: missing pdk_schema"
+    );
+    ensure!(
+        obj.get("supported_pdk_profiles")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty()))),
+        "PROTOCOL_MISMATCH: supported_pdk_profiles must be an array of non-empty strings"
+    );
     for (reported, expected) in [
         ("version", "ecc_version"),
         ("commit", "ecc_commit"),
@@ -129,10 +167,13 @@ pub fn self_check(cfg: &Config, r: &Record, snap: &Snapshot) -> Result<()> {
             "ECC {reported} mismatch"
         );
     }
-    ensure!(
-        version["cli_protocol_version"] == 2,
-        "unsupported ECC protocol"
-    );
+    Ok(())
+}
+
+pub fn self_check(cfg: &Config, r: &Record, snap: &Snapshot) -> Result<()> {
+    cfg.stage("ecc", "self_check");
+    let version: Value = serde_json::from_slice(&check(cfg, r, "ecc", &["version", "--json"])?)?;
+    validate_ecc_version_contract(&version, snap)?;
     if let Some(tier) = &r.pdk_profile {
         ensure!(
             version["supported_pdk_profiles"]
@@ -204,4 +245,65 @@ pub fn self_check(cfg: &Config, r: &Record, snap: &Snapshot) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn sample_snapshot() -> Snapshot {
+        Snapshot {
+            schema_version: 1,
+            channel: "alpha".into(),
+            release_tag: "v1".into(),
+            platform: "linux-x86_64".into(),
+            compatibility: json!({
+                "ecc_version": "0.1.0",
+                "ecc_commit": "abc123",
+                "cli_protocol_version": 2,
+                "workspace_schema_version": 3,
+                "pdk_schema": "ics55-v2"
+            }),
+            suites: BTreeMap::new(),
+            components: BTreeMap::new(),
+            pdk_profiles: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn enforces_strict_7_field_d7_version_contract() {
+        let snap = sample_snapshot();
+        let valid = json!({
+            "schema_version": 2,
+            "version": "0.1.0",
+            "commit": "abc123",
+            "cli_protocol_version": 2,
+            "workspace_schema_version": 3,
+            "pdk_schema": "ics55-v2",
+            "supported_pdk_profiles": ["ics55-9t-standard"]
+        });
+        assert!(validate_ecc_version_contract(&valid, &snap).is_ok());
+
+        let missing_schema = json!({
+            "version": "0.1.0",
+            "commit": "abc123",
+            "cli_protocol_version": 2,
+            "workspace_schema_version": 3,
+            "pdk_schema": "ics55-v2",
+            "supported_pdk_profiles": ["ics55-9t-standard"]
+        });
+        assert!(validate_ecc_version_contract(&missing_schema, &snap).is_err());
+
+        let old_ws_schema = json!({
+            "schema_version": 2,
+            "version": "0.1.0",
+            "commit": "abc123",
+            "cli_protocol_version": 2,
+            "workspace_schema_version": 2,
+            "pdk_schema": "ics55-v2",
+            "supported_pdk_profiles": ["ics55-9t-standard"]
+        });
+        assert!(validate_ecc_version_contract(&old_ws_schema, &snap).is_err());
+    }
 }

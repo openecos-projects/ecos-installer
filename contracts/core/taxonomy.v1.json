@@ -177,6 +177,13 @@
       "retry_mode": "never",
       "summary_en": "Persisted diagnostic artifact failed schema validation.",
       "summary_zh": "落盘的诊断文件结构损坏，未通过契约校验。"
+    },
+    "worker.interrupted": {
+      "category": "resource",
+      "default_severity": "error",
+      "retry_mode": "transient",
+      "summary_en": "Execution was interrupted without a confirmed native signal.",
+      "summary_zh": "执行发生中断且未获得确认信号。"
     }
   }
 }

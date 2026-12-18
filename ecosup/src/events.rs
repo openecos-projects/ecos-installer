@@ -1,4 +1,202 @@
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::fmt;
+
+/// 5-state previous active binding disposition emitted on installer errors/completions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviousActiveState {
+    Preserved,
+    Replaced,
+    Restored,
+    Absent,
+    Unknown,
+}
+
+impl PreviousActiveState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Preserved => "preserved",
+            Self::Replaced => "replaced",
+            Self::Restored => "restored",
+            Self::Absent => "absent",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn is_preserved(self) -> bool {
+        matches!(self, Self::Preserved | Self::Restored)
+    }
+}
+
+/// Typed installer error taxonomy (ADR-D7 / Stage B).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallerError {
+    InsufficientDisk {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
+    SignatureInvalid {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
+    ShaMismatch {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
+    SelfCheckFailed {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
+    ProtocolMismatch {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
+    NetworkUnavailable {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
+    InstallFailed {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
+}
+
+impl InstallerError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InsufficientDisk { .. } => "INSUFFICIENT_DISK",
+            Self::SignatureInvalid { .. } => "SIGNATURE_INVALID",
+            Self::ShaMismatch { .. } => "SHA_MISMATCH",
+            Self::SelfCheckFailed { .. } => "SELF_CHECK_FAILED",
+            Self::ProtocolMismatch { .. } => "PROTOCOL_MISMATCH",
+            Self::NetworkUnavailable { .. } => "NETWORK_UNAVAILABLE",
+            Self::InstallFailed { .. } => "INSTALL_FAILED",
+        }
+    }
+
+    pub fn taxonomy_code(&self) -> &'static str {
+        match self {
+            Self::InsufficientDisk { .. } => "installer.insufficient_disk",
+            Self::SignatureInvalid { .. } => "installer.signature_invalid",
+            Self::ShaMismatch { .. } => "installer.sha_mismatch",
+            Self::SelfCheckFailed { .. } => "installer.self_check_failed",
+            Self::ProtocolMismatch { .. } => "installer.protocol_mismatch",
+            Self::NetworkUnavailable { .. } => "installer.network_unavailable",
+            Self::InstallFailed { .. } => "installer.install_failed",
+        }
+    }
+
+    pub fn recoverable(&self) -> bool {
+        !matches!(self, Self::SignatureInvalid { .. } | Self::ProtocolMismatch { .. })
+    }
+
+    pub fn previous_active_state(&self) -> PreviousActiveState {
+        match self {
+            Self::InsufficientDisk {
+                previous_active_state,
+                ..
+            }
+            | Self::SignatureInvalid {
+                previous_active_state,
+                ..
+            }
+            | Self::ShaMismatch {
+                previous_active_state,
+                ..
+            }
+            | Self::SelfCheckFailed {
+                previous_active_state,
+                ..
+            }
+            | Self::ProtocolMismatch {
+                previous_active_state,
+                ..
+            }
+            | Self::NetworkUnavailable {
+                previous_active_state,
+                ..
+            }
+            | Self::InstallFailed {
+                previous_active_state,
+                ..
+            } => *previous_active_state,
+        }
+    }
+
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::InsufficientDisk { detail, .. }
+            | Self::SignatureInvalid { detail, .. }
+            | Self::ShaMismatch { detail, .. }
+            | Self::SelfCheckFailed { detail, .. }
+            | Self::ProtocolMismatch { detail, .. }
+            | Self::NetworkUnavailable { detail, .. }
+            | Self::InstallFailed { detail, .. } => detail,
+        }
+    }
+}
+
+impl fmt::Display for InstallerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code(), self.detail())
+    }
+}
+
+impl std::error::Error for InstallerError {}
+
+pub fn classify_error(err: &anyhow::Error) -> InstallerError {
+    if let Some(typed) = err.downcast_ref::<InstallerError>() {
+        return typed.clone();
+    }
+    let message = format!("{err:#}");
+    let default_state = PreviousActiveState::Preserved;
+    if err.chain().any(|e| {
+        e.downcast_ref::<std::io::Error>()
+            .and_then(|io| io.raw_os_error())
+            == Some(libc::ENOSPC)
+    }) || message.contains("INSUFFICIENT_DISK")
+    {
+        return InstallerError::InsufficientDisk {
+            detail: message,
+            previous_active_state: default_state,
+        };
+    }
+    if message.contains("SIGNATURE_INVALID") {
+        return InstallerError::SignatureInvalid {
+            detail: message,
+            previous_active_state: default_state,
+        };
+    }
+    if message.contains("SHA_MISMATCH") {
+        return InstallerError::ShaMismatch {
+            detail: message,
+            previous_active_state: default_state,
+        };
+    }
+    if message.contains("PROTOCOL_MISMATCH") {
+        return InstallerError::ProtocolMismatch {
+            detail: message,
+            previous_active_state: default_state,
+        };
+    }
+    if message.contains("SELF_CHECK_FAILED") {
+        return InstallerError::SelfCheckFailed {
+            detail: message,
+            previous_active_state: default_state,
+        };
+    }
+    if message.contains("NETWORK_UNAVAILABLE") {
+        return InstallerError::NetworkUnavailable {
+            detail: message,
+            previous_active_state: default_state,
+        };
+    }
+    InstallerError::InstallFailed {
+        detail: message,
+        previous_active_state: default_state,
+    }
+}
 
 pub fn emit(json: bool, event: &str, mut fields: Value) {
     fields["protocol_version"] = json!(1);
@@ -16,29 +214,47 @@ pub fn emit(json: bool, event: &str, mut fields: Value) {
         println!("{}", serde_json::to_string_pretty(&fields).unwrap());
     }
 }
+
 pub fn error(json: bool, err: &anyhow::Error) {
-    let message = format!("{err:#}");
-    let code = if err.chain().any(|e| {
-        e.downcast_ref::<std::io::Error>()
-            .and_then(|io| io.raw_os_error())
-            == Some(libc::ENOSPC)
-    }) {
-        "INSUFFICIENT_DISK"
-    } else {
-        [
-            "INSUFFICIENT_DISK",
-            "SIGNATURE_INVALID",
-            "SELF_CHECK_FAILED",
-            "SHA_MISMATCH",
-            "NETWORK_UNAVAILABLE",
-        ]
-        .into_iter()
-        .find(|c| message.contains(c))
-        .unwrap_or("INSTALL_FAILED")
-    };
+    let classified = classify_error(err);
+    let prev_state = classified.previous_active_state();
     emit(
         json,
         "error",
-        json!({"code":code,"message":message,"previous_active_preserved":true,"recoverable":code!="SIGNATURE_INVALID"}),
+        json!({
+            "code": classified.code(),
+            "taxonomy_code": classified.taxonomy_code(),
+            "message": classified.detail(),
+            "previous_active_state": prev_state.as_str(),
+            "previous_active_preserved": prev_state.is_preserved(),
+            "recoverable": classified.recoverable(),
+        }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_typed_and_string_errors_with_5_state_disposition() {
+        let sig = classify_error(&anyhow::anyhow!("SIGNATURE_INVALID: bad ed25519"));
+        assert_eq!(sig.code(), "SIGNATURE_INVALID");
+        assert_eq!(sig.taxonomy_code(), "installer.signature_invalid");
+        assert!(!sig.recoverable());
+        assert_eq!(sig.previous_active_state(), PreviousActiveState::Preserved);
+
+        let typed = InstallerError::SelfCheckFailed {
+            detail: "ecc crashed".into(),
+            previous_active_state: PreviousActiveState::Restored,
+        };
+        let wrapped = anyhow::Error::new(typed);
+        let classified = classify_error(&wrapped);
+        assert_eq!(classified.code(), "SELF_CHECK_FAILED");
+        assert_eq!(classified.previous_active_state(), PreviousActiveState::Restored);
+        assert!(classified.previous_active_state().is_preserved());
+        assert!(!PreviousActiveState::Replaced.is_preserved());
+        assert!(!PreviousActiveState::Absent.is_preserved());
+        assert!(!PreviousActiveState::Unknown.is_preserved());
+    }
 }
