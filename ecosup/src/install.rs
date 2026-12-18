@@ -33,34 +33,64 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
         Product::Studio => format!("studio-{}", s.release_tag.trim_start_matches('v')),
     };
     let old = profile::active(cfg, target.profile)?;
+    let with_agent =
+        target.with_agent || (!target.ecc_only && old.as_ref().is_some_and(|r| r.with_agent));
+    let with_cpu_sim =
+        target.with_cpu_sim || (!target.ecc_only && old.as_ref().is_some_and(|r| r.with_cpu_sim));
     let ecc_only = target.ecc_only
-        || (!target.with_toolchain
+        || (!with_agent
+            && !with_cpu_sim
+            && !target.with_toolchain
             && target.shared_pdk.is_none()
             && target.pdk_profile.is_none()
             && old.as_ref().is_some_and(|r| r.ecc_only));
     let suite = if ecc_only {
         "ecc_only"
+    } else if with_agent {
+        "studio_agent"
     } else {
         "backend_default"
     };
     let mut trees = BTreeMap::new();
-    for id in s.suites.get(suite).context("missing suite")? {
-        if id.starts_with("pdk:") || id.starts_with("pdk_pkg:") {
-            continue;
+    let mut suites = vec![suite];
+    if with_cpu_sim {
+        suites.push("frontend_cpu_sim");
+    }
+    for name in suites {
+        let ids = s
+            .suites
+            .get(name)
+            .with_context(|| format!("snapshot {} lacks suite {name}", s.release_tag))?;
+        for id in ids {
+            if id.starts_with("pdk:") || id.starts_with("pdk_pkg:") {
+                continue;
+            }
+            let c = s
+                .components
+                .get(id)
+                .with_context(|| format!("missing {id}"))?;
+            trees.insert(id.clone(), c.tree_sha256.clone());
         }
-        let c = s
-            .components
-            .get(id)
-            .with_context(|| format!("missing {id}"))?;
-        trees.insert(id.clone(), c.tree_sha256.clone());
     }
     ensure!(trees.contains_key("ecc"), "invalid suite");
+    for id in ["ecos-agent", "ecc-fe", "slang", "verilator"] {
+        ensure!(
+            trees.contains_key(id) == with_agent,
+            "unexpected {id} selection for {suite}"
+        );
+    }
+    ensure!(
+        trees.contains_key("riscv-toolchain") == with_cpu_sim,
+        "invalid CPU simulation suite"
+    );
     let mut r = Record {
         profile,
         snapshot_digest: digest,
         channel: s.channel.clone(),
         release_tag: s.release_tag.clone(),
         ecc_only,
+        with_agent,
+        with_cpu_sim,
         pdk_profile: None,
         ccs: vec![],
         pdk_root: None,
@@ -231,7 +261,7 @@ pub fn execute(
     if let Some(spec) = &r.view {
         r.pdk_root = Some(materialize::build(cfg, spec, false)?);
     }
-    r.bind(cfg)?;
+    r.bind(cfg).context("SELF_CHECK_FAILED")?;
     exec::self_check(cfg, &r, s).context("SELF_CHECK_FAILED")?;
     profile::activate(cfg, product, &r)?;
     cfg.emit("complete", r.result());

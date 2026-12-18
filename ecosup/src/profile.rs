@@ -11,6 +11,10 @@ pub struct Record {
     pub channel: String,
     pub release_tag: String,
     pub ecc_only: bool,
+    #[serde(default)]
+    pub with_agent: bool,
+    #[serde(default)]
+    pub with_cpu_sim: bool,
     pub pdk_profile: Option<String>,
     pub ccs: Vec<String>,
     pub pdk_root: Option<PathBuf>,
@@ -19,13 +23,29 @@ pub struct Record {
     pub trees: BTreeMap<String, String>,
     pub env: BTreeMap<String, String>,
 }
+pub const ECC_PATHS: &[&str] = &["ecc/ecc", "ecc", "bin/ecc"];
+
 impl Record {
+    pub fn executable(&self, cfg: &Config, id: &str, paths: &[&str]) -> Result<PathBuf> {
+        let digest = self
+            .trees
+            .get(id)
+            .with_context(|| format!("missing {id}"))?;
+        let root = cfg.data.join("trees").join(digest);
+        paths
+            .iter()
+            .map(|path| root.join(path))
+            .find(|path| path.is_file())
+            .with_context(|| format!("missing {id} executable"))
+    }
     pub fn bind(&mut self, cfg: &Config) -> Result<()> {
         self.env.clear();
         self.env
             .insert("ECOS_SNAPSHOT_DIGEST".into(), self.snapshot_digest.clone());
         self.env.insert("ECOS_PROFILE".into(), self.profile.clone());
         for (id, var) in [
+            ("ecc-fe", "ECOS_FE_COMPILER_ROOT"),
+            ("ecc-fe", "CHIPCOMPILER_ECC_FE_ROOT"),
             ("ecc-sizer", "CHIPCOMPILER_ECC_SIZER_ROOT"),
             ("yosys", "CHIPCOMPILER_OSS_CAD_DIR"),
             ("kepler-formal", "CHIPCOMPILER_KEPLER_FORMAL_ROOT"),
@@ -35,6 +55,26 @@ impl Record {
                     var.into(),
                     store::text(&cfg.data.join("trees").join(digest))?.into(),
                 );
+            }
+        }
+        for (id, var, paths) in [
+            ("ecc", "ECOS_ECC_BIN", ECC_PATHS),
+            ("ecc-fe", "ECOS_FE_CLI", &["bin/ecc-fe", "ecc-fe"][..]),
+            ("slang", "ECOS_SLANG", &["bin/slang", "slang"][..]),
+            (
+                "verilator",
+                "ECOS_VERILATOR",
+                &["bin/verilator", "verilator"][..],
+            ),
+            (
+                "ecos-agent",
+                "ECOS_AGENT_BIN",
+                &["ecos-agent", "bin/ecos-agent"][..],
+            ),
+        ] {
+            if self.trees.contains_key(id) {
+                let exe = self.executable(cfg, id, paths)?;
+                self.env.insert(var.into(), store::text(&exe)?.into());
             }
         }
         if let Some(root) = &self.pdk_root {
@@ -58,11 +98,13 @@ pub fn active(cfg: &Config, product: Product) -> Result<Option<Record>> {
     let pointer: Value = store::read(&ptr)?;
     let id = pointer["binding"].as_str().context("binding")?;
     contract::digest(id)?;
-    let record: Record = store::read(&cfg.state.join(format!("bindings/{id}.json")))?;
+    // Check the exact bytes written by activate, including pre-Agent records without the new flags.
+    let bytes = fs::read(cfg.state.join(format!("bindings/{id}.json")))?;
+    ensure!(crypto::hash(&bytes) == id, "corrupt active binding");
+    let record: Record = serde_json::from_slice(&bytes)?;
     ensure!(
         pointer["snapshot_digest"] == record.snapshot_digest
-            && pointer["profile"] == record.profile
-            && crypto::hash(serde_json::to_vec(&record)?) == id,
+            && pointer["profile"] == record.profile,
         "corrupt active binding"
     );
     Ok(Some(record))

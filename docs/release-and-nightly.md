@@ -15,6 +15,10 @@ ecosup install --channel nightly --version v0.1.0-nightly.20261215.2 --offline
 
 日期标签为示例。历史安装从已验签的 history 找到原 Snapshot，使用其中的 ECC commit、PDK commit、OSS CAD 日期和各组件摘要。离线回溯要求本地已有相应元数据和对象。旧版 `ecc check-update` 可把 Releases 地址指向 `https://release.openecos.com/v1/compat/nightly-releases.json`，数组中的 `body` 保留独立的 `ecc-version` 和 `ecc-commit` 行。该数组只用于兼容提示，不作安装信任依据。
 
+CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选择 `studio_agent`，增加 ECOS Agent、ECC FE、Slang 和 Verilator。只有 `--with-cpu-sim` 会追加 `frontend_cpu_sim` 及 RISC-V 工具链。两项选择在升级时保留。
+
+`nix build .#runner-manifest` 为 `ecc_web` 单独生成 schema v1 清单，含四个运行组件、Slang 和 Verilator、ICS55 2.0.0 及七个补包、`mpc-frame` 和 `mpc-user-kit`。PDK 基础包仍按提交锁定。清单不包含 Agent、ECC FE 或 RISC-V 工具链。
+
 ## 首次部署
 
 1. 初始化并保护同仓库的 `gh-pages` 分支，保留完整历史，禁用强推，Pages 来源选择 GitHub Actions。工作流把该分支检出为 `site/`。OSS 端启用版本管理，给 CDN 配置可匿名读取、支持 Range 的 HTTPS 域名。禁止 CDN 转码或自动解压归档。可变指针使用 no-cache，快照与对象允许长期缓存，避免缓存 404。
@@ -70,7 +74,7 @@ python3 nix/scripts/publish.py suite --site site --trust-root root.json --date "
 
 ## 组合验收与合规
 
-发布环境变量 `COMPONENT_LICENSES` 为 JSON 对象，键是 Registry 中各工具名以及 `pdk`、`ecos-studio`，值为审核过的许可证表达式。Kepler Formal 使用 Apache-2.0。配置 `GCD_GATE_IMAGE` 为带 `@sha256:<64-hex>` 的受控验收镜像。镜像需预装发布版 ecosup、受信公钥、GCD 用例及审计材料。入口参数依次为通道、标签、候选摘要。工作流只挂载只读 `/candidate/v1` 和可写 `/report`，使用空 HOME/XDG 以及系统 PATH。
+发布环境变量 `COMPONENT_LICENSES` 为 JSON 对象，键是 Registry 中各工具名（含 `ecos-agent`）以及 `pdk`、`ecos-studio`，值为审核过的许可证表达式。Kepler Formal 使用 Apache-2.0。配置 `GCD_GATE_IMAGE` 为带 `@sha256:<64-hex>` 的受控验收镜像。镜像需预装发布版 ecosup、受信公钥、GCD 用例及审计材料。入口参数依次为通道、标签、候选摘要。工作流只挂载只读 `/candidate/v1` 和可写 `/report`，使用空 HOME/XDG 以及系统 PATH。
 
 镜像必须用候选签名索引实际安装、核对 `ecc version --json`，运行 GCD RTL-to-GDS。向 `/report/result.json` 写入 `snapshot_digest`、由实测协议转换得到的 `compatibility`，以及全部布尔绿灯 `synthesis`、`read_slang`、`abc`、`preplace`、`timing_opt`、`rcx`、`sta`、`kepler_lec`、`harden_gds_merge`、`kepler_dependencies_audit`、`klayout_gpl_audit`。后两项需合规负责人确认 Kepler 传递依赖与 KLayout GPL-3.0-or-later 进程内集成。还需提供含 packages 的 `sbom.spdx.json`、`licenses/` 和 `sources/`，包括适用的对应源码或长期可取的来源和摘要。
 

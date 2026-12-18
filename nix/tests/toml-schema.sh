@@ -47,6 +47,11 @@ expect_fail nonbase-cnb "needs_cnb_sha256 is only valid on the base package"
 mutate 's|github = "openecos-projects/ecc"|github = "noslash"|'
 expect_fail bad-src-owner "must look like owner/repo"
 
+mutate 's/^\[ecos-agent\]$/[ecos-agent]\npost_install = []/'
+expect_fail unknown-agent-field "unknown field(s)"
+mutate 's/^\[mpc-user-kit\]$/[mpc-user-kit]\npost_install = []/'
+expect_fail unknown-kit-field "unknown field(s)"
+
 # a synthetic fixture repo drives discovery via --repo-root
 fixture="$TMPDIR/fixture-repo"
 mkdir -p "$fixture/nix/_sources"

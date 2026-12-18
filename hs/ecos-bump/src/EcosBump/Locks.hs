@@ -80,6 +80,7 @@ validateEntry needsCnb v = do
     Nothing -> Right Nothing
     Just A.Null -> Right Nothing
     Just x -> case jStr x of
+      Just "" -> Right Nothing
       Just s | hexOk s -> Right (Just s)
       _ -> err "cnb_sha256 must be 64 lowercase hex chars"
   if needsCnb

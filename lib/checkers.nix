@@ -13,6 +13,7 @@ rec {
   inherit hexSha;
 
   categories = [
+    "agent"
     "backend"
     "formal"
     "frontend"

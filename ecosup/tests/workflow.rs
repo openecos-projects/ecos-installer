@@ -43,7 +43,33 @@ fn profile_self_check_failure_preserves_active_ndjson_and_lease() {
     let good = events.last().unwrap();
     assert_eq!(good["event"], "complete");
     assert_eq!(good["pdk_profile"], "ics55-9t-standard");
-    assert_eq!(good["env"].as_object().unwrap().len(), 7);
+    assert_eq!(good["env"].as_object().unwrap().len(), 8);
+    assert_eq!(good["with_agent"], false);
+    assert_eq!(good["with_cpu_sim"], false);
+    for id in [
+        "ecos-agent",
+        "ecc-fe",
+        "slang",
+        "verilator",
+        "riscv-toolchain",
+    ] {
+        assert!(good["trees"].get(id).is_none());
+    }
+    let out = h
+        .cmd()
+        .env("ECOS_AGENT_BIN", "stale")
+        .env("ECOS_FE_CLI", "stale")
+        .env("ECOS_ECC_BIN", "stale")
+        .args([
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            r#"test -x "$ECOS_ECC_BIN" && test -z "$ECOS_AGENT_BIN$ECOS_FE_CLI""#,
+        ])
+        .status()
+        .unwrap();
+    assert!(out.success());
     let active = h.path("state/active/cli.json");
     let before = fs::read(&active).unwrap();
     h.snapshot(2, true);
@@ -354,4 +380,182 @@ fn explicit_snapshot_survives_upgrade_and_ecc_only_clears_inherited_roots() {
     assert!(h.cmd().env("ECC_PDK_ROOT","leak").env("CHIPCOMPILER_ECC_SIZER_ROOT","leak")
         .args(["exec","--snapshot",id,"--","sh","-c",r#"test -z "$ECC_PDK_ROOT$CHIPCOMPILER_ECC_SIZER_ROOT" && test "$ECOS_SNAPSHOT_DIGEST" = "$1""#,"sh",id])
         .status().unwrap().success());
+}
+
+#[test]
+fn agent_binds_tools_and_excludes_cpu_sim() {
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    let sha = snap["components"]["riscv-toolchain"]["archive_sha256"]
+        .as_str()
+        .unwrap();
+    fs::remove_file(h.path(&format!("data/objects/sha256/{sha}/archive.tar"))).unwrap();
+    let r = h.run(&["install", "--with-agent"], true).pop().unwrap();
+    assert_eq!(r["with_agent"], true);
+    assert_eq!(r["with_cpu_sim"], false);
+    for id in snap["suites"]["frontend_cpu_sim"].as_array().unwrap() {
+        assert!(r["trees"].get(id.as_str().unwrap()).is_none());
+    }
+    let out = h
+        .cmd()
+        .args(["exec", "--", "ecos-agent", "probe", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        probe()
+    );
+    assert!(h
+        .cmd()
+        .args(["exec", "--", "ecc-fe", "--version"])
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn agent_upgrade_only_needs_the_four_new_archives() {
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    let old = h.run(&["install"], true).pop().unwrap();
+    // Leave only extracted trees. The plan must reuse all backend and PDK layers.
+    let cache = h.path("data/objects/sha256");
+    let backup = h.path("archives");
+    fs::rename(&cache, &backup).unwrap();
+    let plan = h.run(&["resolve", "--with-agent"], true).pop().unwrap();
+    let delta = ["ecc-fe", "ecos-agent", "slang", "verilator"];
+    let downloads: Vec<_> = plan["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["action"] == "download")
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(downloads, delta);
+    let mut bytes = 0;
+    fs::create_dir_all(&cache).unwrap();
+    for id in delta {
+        let component = &snap["components"][id];
+        bytes += component["size"].as_u64().unwrap();
+        let sha = component["archive_sha256"].as_str().unwrap();
+        fs::rename(backup.join(sha), cache.join(sha)).unwrap();
+    }
+    assert_eq!(plan["download_bytes"], bytes);
+    let new = h.run(&["install", "--with-agent"], true).pop().unwrap();
+    assert_eq!(old["pdk_root"], new["pdk_root"]);
+    for (id, tree) in old["trees"].as_object().unwrap() {
+        assert_eq!(tree, &new["trees"][id]);
+    }
+}
+
+#[test]
+fn invalid_agent_probe_keeps_previous_binding() {
+    let h = Home::new();
+    let mut snap = h.snapshot(1, false);
+    h.run(&["install"], true);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    let mut version = 1;
+    let mut reject = |output: String, major: u64| {
+        version += 1;
+        snap["components"]["ecos-agent"] = h.agent(&output);
+        snap["compatibility"]["ecos_agent_contract_major"] = json!(major);
+        h.publish(version, &snap);
+        let err = h.run(&["install", "--with-agent"], false).pop().unwrap();
+        assert_eq!(err["code"], "SELF_CHECK_FAILED", "{err}");
+        assert_eq!(before, fs::read(&active).unwrap());
+    };
+    for (key, bad) in [
+        ("backendAvailable", json!(false)),
+        ("frontendAvailable", json!(false)),
+        ("contractMajor", json!(2)),
+        ("schemaVersion", json!(2)),
+        ("serverName", json!("other")),
+        ("contractDigest", json!("x".repeat(64))),
+    ] {
+        let mut value = probe();
+        value[key] = bad;
+        reject(value.to_string(), 1);
+    }
+    reject(probe().to_string(), 2);
+    reject("invalid".to_string(), 1);
+    reject(format!("{:<16383}", probe().to_string()), 1);
+}
+
+#[test]
+fn cpu_sim_is_independent_and_both_options_survive_upgrades() {
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    let sim = h.run(&["install", "--with-cpu-sim"], true).pop().unwrap();
+    assert!(sim["trees"].get("ecos-agent").is_none());
+    h.run(&["install", "--ecc-only"], true);
+    let r = h
+        .run(&["install", "--with-agent", "--with-cpu-sim"], true)
+        .pop()
+        .unwrap();
+    assert!(r["trees"]["ecos-agent"].is_string());
+    for id in snap["suites"]["frontend_cpu_sim"].as_array().unwrap() {
+        assert!(r["trees"][id.as_str().unwrap()].is_string());
+    }
+    assert!(h
+        .cmd()
+        .args(["exec", "--", "riscv-gcc", "--version"])
+        .status()
+        .unwrap()
+        .success());
+    h.snapshot(2, false);
+    let next = h.run(&["install"], true).pop().unwrap();
+    assert_eq!(next["with_cpu_sim"], true);
+    assert_eq!(next["with_agent"], true);
+    let minimal = h.run(&["install", "--ecc-only"], true).pop().unwrap();
+    assert_eq!(minimal["trees"].as_object().unwrap().len(), 1);
+    for flag in ["--with-agent", "--with-cpu-sim"] {
+        h.run(&["install", "--ecc-only", flag], false);
+    }
+}
+
+#[test]
+fn legacy_binding_and_snapshot_remain_usable_without_agent_suites() {
+    let h = Home::new();
+    let mut snap = h.snapshot(1, false);
+    for suite in ["studio_agent", "frontend_cpu_sim"] {
+        snap["suites"].as_object_mut().unwrap().remove(suite);
+    }
+    h.publish(2, &snap);
+    h.run(&["install"], true);
+
+    // Recreate the binding format used before the option flags and ECOS_ECC_BIN.
+    let active = h.path("state/active/cli.json");
+    let mut ptr: serde_json::Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
+    let binding = |id: &str| h.path(&format!("state/bindings/{id}.json"));
+    let mut old: serde_json::Value =
+        serde_json::from_slice(&fs::read(binding(ptr["binding"].as_str().unwrap())).unwrap())
+            .unwrap();
+    for key in ["with_agent", "with_cpu_sim"] {
+        old.as_object_mut().unwrap().remove(key);
+    }
+    old["env"].as_object_mut().unwrap().remove("ECOS_ECC_BIN");
+    let id = hash(serde_json::to_vec(&old).unwrap());
+    save(&binding(&id), &old);
+    ptr["binding"] = json!(id);
+    save(&active, &ptr);
+    let r = h.run(&["pdk", "status"], true).pop().unwrap();
+    assert_eq!(r["with_agent"], false);
+    assert_eq!(r["with_cpu_sim"], false);
+    assert!(h
+        .cmd()
+        .args(["exec", "--", "ecc", "version", "--json"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    for (flag, suite) in [
+        ("--with-agent", "studio_agent"),
+        ("--with-cpu-sim", "frontend_cpu_sim"),
+    ] {
+        let err = h.run(&["install", flag], false).pop().unwrap();
+        assert!(err["message"].as_str().unwrap().contains(suite));
+    }
+    h.run(&["install"], true);
 }

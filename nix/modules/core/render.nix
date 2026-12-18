@@ -1,7 +1,4 @@
-# Render layer: turn the merged model into the two published artifacts
-# (the installer text and the registry attrset). Absorbs the former
-# nix/release/{installer,registry}.nix functions; with everything inside
-# the module system, lib comes from the module arguments.
+# Render the installer, registry, and runner manifest from the merged model.
 { self, ... }:
 
 {
@@ -148,32 +145,28 @@
           ];
         };
 
-      mpcEntity =
-        let
-          mpc = model.mpc;
-        in
-        {
-          id = mpc.id;
-          display_name = mpc.displayName;
-          description = mpc.description;
-          category = mpc.category;
-          homepage = mpc.homepage;
-          versions = [
-            {
-              version = mpc.version;
-              platforms.${mpc.platform} = {
-                url = mpc.url;
-                sha256 = mpc.sha256;
-                size = mpc.size;
-                strip_prefix = mpc.stripPrefix;
-                update_source = {
-                  type = mpc.updateSource.type;
-                  branch = mpc.updateSource.branch;
-                };
+      mpcEntity = mpc: {
+        id = mpc.id;
+        display_name = mpc.displayName;
+        description = mpc.description;
+        category = mpc.category;
+        homepage = mpc.homepage;
+        versions = [
+          {
+            version = mpc.version;
+            platforms.${mpc.platform} = {
+              url = mpc.url;
+              sha256 = mpc.sha256;
+              size = mpc.size;
+              strip_prefix = mpc.stripPrefix;
+              update_source = {
+                type = mpc.updateSource.type;
+                branch = mpc.updateSource.branch;
               };
-            }
-          ];
-        };
+            };
+          }
+        ];
+      };
 
       tools = builtins.sort (a: b: a.name < b.name) (
         map toolEntity (
@@ -239,6 +232,7 @@
         tool:
         lib.hasPrefix "ecc-fe" tool.name
         || builtins.elem tool.name [
+          "ecos-agent"
           "riscv-toolchain"
           "slang"
           "verilator"
@@ -308,12 +302,91 @@
         schema_version = 2;
         tools = map freezeEntity tools;
         pdks = [ frozenPdk ];
-        mpcs = [ mpcEntity ];
+        mpcs = map mpcEntity (builtins.sort (a: b: a.id < b.id) model.mpcs);
+      };
+      runnerAsset =
+        assetName: asset:
+        {
+          asset_name = assetName;
+          inherit (asset) url sha256 size;
+        }
+        // optionalStringField (asset.cnbUrl or "") "cnb_url"
+        // optionalStringField (asset.stripPrefix or "") "strip_prefix";
+
+      runnerComponent =
+        assetName: component: runnerAsset assetName component // { inherit (component) version; };
+      manifestTool =
+        name:
+        let
+          tool = model.toolsByName.${name};
+        in
+        runnerComponent tool.assetName tool;
+      runnerComponents = {
+        ecc = runnerComponent model.ecc.name model.ecc // {
+          inherit (model.ecc) tag;
+        };
+        oss-cad-suite = runnerComponent model.ossCadSuite.name model.ossCadSuite;
+        ecc-sizer = runnerComponent model.sizer.name model.sizer;
+        kepler-formal = manifestTool "kepler-formal";
+      };
+
+      pdk = model.pdk;
+      pdkAsset = pkg: runnerAsset pkg.name pkg // { inherit (pkg) id kind; };
+
+      mpcContracts = {
+        mpc-frame = "legacy_spec_v0";
+        mpc-user-kit = "mpc66_v1";
+      };
+
+      runnerManifest = {
+        schema_version = 1;
+        platform = {
+          inherit (model.platform) os cpu;
+          min_glibc = with model.platform.minGlibc; "${toString major}.${toString minor}";
+        };
+        toolchain_versions = {
+          ecc = runnerComponents.ecc.version;
+          ossCadSuite = runnerComponents.oss-cad-suite.version;
+          eccSizer = runnerComponents.ecc-sizer.version;
+          keplerFormal = runnerComponents.kepler-formal.version;
+        };
+        runner_components = runnerComponents;
+        fastcheck_tools = lib.genAttrs [ "slang" "verilator" ] manifestTool;
+        pdk = {
+          inherit (pdk) id name;
+          # The web runner identifies the 9T release independently of its pinned archive commit.
+          version = if lib.hasPrefix "v" pdk.version then lib.removePrefix "v" pdk.version else "2.0.0";
+          tag = if lib.hasPrefix "v" pdk.version then pdk.version else "v2.0.0";
+          tech_lef = pdk.techLef;
+          cell_lefs = pdk.cellLefs;
+          liberty_files = pdk.libertyFiles;
+          base =
+            pdkAsset pdk.base
+            // optionalStringField pdk.base.cnbSha256 "cnb_sha256"
+            // lib.optionalAttrs (pdk.base ? cnbStripPrefix) {
+              cnb_strip_prefix = pdk.base.cnbStripPrefix;
+            };
+          packages = map (pkg: pdkAsset pkg // { inherit (pkg) dest; }) pdk.assets;
+        };
+        mpcs = lib.mapAttrs (id: mpc: {
+          inherit id;
+          inherit (mpc)
+            version
+            url
+            sha256
+            size
+            platform
+            ;
+          display_name = mpc.displayName;
+          strip_prefix = mpc.stripPrefix;
+          contract_version = mpcContracts.${id};
+        }) model.mpcsById;
       };
     in
     {
       ecos = {
-        inherit generated registry;
+        inherit generated registry runnerManifest;
+        runnerManifestFile = pkgs.writeText "runner-manifest.json" (builtins.toJSON runnerManifest + "\n");
         upstreamRegistry = pkgs.writeText "upstream-registry.json" (
           builtins.toJSON (
             registry

@@ -11,6 +11,7 @@ from envelope import digest, now, stamp
 from objects import check, fetch, freeze, hash_stream, tree_hash
 
 BACKEND = ["ecc", "yosys", "ecc-sizer", "kepler-formal"]
+AGENT = ["ecos-agent"]
 FRONTEND = [
     "ecc-fe",
     "ecc-fe-cpu-rtl",
@@ -157,7 +158,7 @@ def compose(channel, registry, plan, previous, assets, work, config, licenses):
 
     sources = {}
     versions = {t["name"]: t["versions"][0] for t in registry["tools"]}
-    for cid in BACKEND + FRONTEND + (["ecos-studio"] if nightly else []):
+    for cid in BACKEND + FRONTEND + AGENT + (["ecos-studio"] if nightly else []):
         if nightly and cid in PATTERNS:
             info = tools[cid]
             if info["fresh"]:
@@ -252,6 +253,8 @@ def compose(channel, registry, plan, previous, assets, work, config, licenses):
         "platform": "linux-x86_64",
         "compatibility": {
             "ecc_version": ecc["version"],
+            "ecos_agent_version": components["ecos-agent"]["version"],
+            "ecos_agent_contract_major": 1,
             "ecc_commit": ecc["commit"],
             "cli_protocol_version": 2,
             "workspace_schema_version": 2,
@@ -260,8 +263,16 @@ def compose(channel, registry, plan, previous, assets, work, config, licenses):
             "default_pdk_profile": default,
         },
         "suites": {
-            "backend_default": BACKEND + ["pdk:" + default],
             "ecc_only": ["ecc"],
+            "backend_default": BACKEND + ["pdk:" + default],
+            "studio_agent": BACKEND + ["pdk:" + default, "ecc-fe", "slang", "verilator"] + AGENT,
+            "frontend_cpu_sim": [
+                "ecc-fe-cpu-rtl",
+                "ecc-fe-soc-ysyx-am",
+                "ecc-fe-difftest-ref",
+                "ecc-fe-examples",
+                "riscv-toolchain",
+            ],
             "frontend": FRONTEND,
         },
         "components": components,

@@ -22,6 +22,11 @@ curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh |
 
 The default installation includes ECC, Yosys, ECC Sizer, Kepler Formal and the **standard ICS55 9T** PDK. `--ecc-only` selects a minimal install. Upgrades carry forward the selected suite and PDK tier. Use `--with-toolchain` to expand a minimal installation. The plan reports download, reuse and peak disk bytes, available space and destination. Allow at least 6 GiB for standard and 15 GiB for full on a cold install. The estimate grows with archive sizes and copy requirements.
 
+A fresh CLI install uses `backend_default` and skips Agent and frontend tools. Use the same options for `resolve`, `fetch` and `install`.
+
+- `ecosup install --with-agent` selects `studio_agent`, adding ECOS Agent, ECC FE, Slang and Verilator (about 44 MiB). Run `ecosup exec -- ecos-agent probe --json` to check backend and frontend availability.
+- `--with-cpu-sim` independently adds `frontend_cpu_sim` (about 537 MiB), including the RISC-V toolchain. Combine both flags for Agent with CPU simulation.
+
 ## Choose a region or work offline
 
 | Option | Signed control files | Component data |
@@ -129,6 +134,7 @@ Default checks do not download the real ECC, OSS CAD Suite, or PDK archives.
 | `archive` | `tarfile` safety on synthetic tars: traversal, absolute paths, control characters, escaping links, FIFOs, empty Liberty inventories |
 | `installer-syntax` | `dash -n`, `bash -n`, and `shellcheck -s dash -S error` on the generated script |
 | `installer-e2e` | Installer fixtures and rendering integration. Run the Rust tests above for the v1 download and activation protocol. |
+| `runner-manifest-render` | Validate the separate `nix build .#runner-manifest` output for `ecc_web` against schema v1, including ICS55 2.0.0, seven supplements and both MPC contracts |
 | `registry-render` | Build `tool-registry.json` from the manifest: entity counts, supported ECC versions and a single version for the other tools, PDK package shape, CNB mirror fields (`cnb_url` presence against the model, base `cnb_sha256`, absence elsewhere), dependency closure, retired-field rejection, plus negative eval cases for the closed field sets |
 | `registry-url-tests` | Offline unit tests for the URL checker (HEAD with ranged GET fallback, redirect handling, traversal and empty-URL coverage) |
 | `lock-edit` | `lock-edit` updates one lock entry atomically without touching decoy entries or the canonical formatting; missing entries fail without touching the file |

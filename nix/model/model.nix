@@ -55,6 +55,7 @@ let
   ];
 
   toolSections = [
+    "ecos-agent"
     "ecc-fe"
     "ecc-fe-cpu-rtl"
     "ecc-fe-soc-ysyx-am"
@@ -67,12 +68,16 @@ let
     "surfer"
   ];
 
+  mpcSections = [
+    "mpc-frame"
+    "mpc-user-kit"
+  ];
+
   platformRaw = requireSection "platform";
   ecc = requireSection "ecc";
   oss = requireSection "oss_cad_suite";
   sizer = requireSection "sizer";
   pdkRaw = requireSection "pdk";
-  mpcRaw = requireSection "mpc-frame";
   nightlyRaw = requireSection "nightly";
 
   pdkPkgsRaw =
@@ -155,6 +160,7 @@ let
 
   toolFields = [
     "name"
+    "asset_name"
     "display_name"
     "description"
     "category"
@@ -522,6 +528,7 @@ let
       category = requireCategory "${key}.category" (section.category or "");
       homepage = requireHttpsUrl "${key}.homepage" (section.homepage or "");
       version = toolVersion;
+      assetName = requireNonEmpty "${key}.asset_name" (section.asset_name or "");
       platform = platformKey;
       url = requireSuffix "${key}.url" archiveSuffixes (requireHttpsUrl "${key}.url" (section.url or ""));
       # Optional CNB mirror (only kepler-formal carries one today); like
@@ -548,53 +555,45 @@ let
 
   toolModels = map parseTool toolSections;
 
-  mpcSection = checkFields "mpc-frame" mpcFields mpcRaw;
-
-  updateSource =
+  parseMpc =
+    key:
     let
-      src = checkFields "mpc-frame.update_source" [
+      section = checkFields key mpcFields (requireSection key);
+      id = requireId "${key}.id" (section.id or "");
+      homepage = requireHttpsUrl "${key}.homepage" (section.homepage or "");
+      src = checkFields "${key}.update_source" [
         "type"
         "branch"
-      ] (mpcSection.update_source or { });
-      branch =
-        let
-          b = src.branch or "";
-        in
-        if b != "" && !hasControl b && builtins.match ".*[[:space:]].*" b == null then
-          b
+      ] (section.update_source or { });
+      branch = src.branch or "";
+      updateSource =
+        if (src.type or "") != "github_branch" then
+          throwUn "${key}.update_source.type must be github_branch: ${src.type or ""}"
+        else if branch == "" || hasControl branch || builtins.match ".*[[:space:]].*" branch != null then
+          throwUn "${key}.update_source.branch must be a non-empty branch name without whitespace"
+        else if githubRepo homepage == "" then
+          throwUn "${key}.update_source requires the homepage to be a canonical https://github.com/<owner>/<repo> URL"
         else
-          throwUn "mpc-frame.update_source.branch must be a non-empty branch name without whitespace";
+          {
+            type = "github_branch";
+            inherit branch;
+          };
     in
-    if (src.type or "") == "github_branch" then
-      {
-        type = "github_branch";
-        inherit branch;
-      }
-    else
-      throwUn "mpc-frame.update_source.type must be github_branch: ${src.type or ""}";
+    {
+      id = if id == key then id else throwUn "${key}.id must match the section name, got ${id}";
+      inherit homepage updateSource;
+      displayName = requireNonEmpty "${key}.display_name" (section.display_name or "");
+      description = requireNonEmpty "${key}.description" (section.description or "");
+      category = requireCategory "${key}.category" (section.category or "");
+      version = requireNonEmpty "${key}.version" (section.version or "");
+      platform = requirePlatformKey "${key}.platform" (section.platform or "all-platform");
+      url = requireSuffix "${key}.url" archiveSuffixes (requireHttpsUrl "${key}.url" (section.url or ""));
+      sha256 = requireHex key (section.sha256 or "");
+      size = requireSize key (requireInt "${key}.size" (section.size or 0));
+      stripPrefix = requireNonEmpty "${key}.strip_prefix" (section.strip_prefix or "");
+    };
 
-  mpcHomepageCheck =
-    if githubRepo (requireHttpsUrl "mpc-frame.homepage" (mpcSection.homepage or "")) == "" then
-      throwUn "mpc-frame.update_source requires the homepage to be a canonical https://github.com/<owner>/<repo> URL"
-    else
-      null;
-
-  mpcModel = {
-    id = requireId "mpc-frame.id" (mpcSection.id or "");
-    displayName = requireNonEmpty "mpc-frame.display_name" (mpcSection.display_name or "");
-    description = requireNonEmpty "mpc-frame.description" (mpcSection.description or "");
-    category = requireCategory "mpc-frame.category" (mpcSection.category or "");
-    homepage = requireHttpsUrl "mpc-frame.homepage" (mpcSection.homepage or "");
-    version = requireNonEmpty "mpc-frame.version" (mpcSection.version or "");
-    platform = requirePlatformKey "mpc-frame.platform" (mpcSection.platform or "all-platform");
-    url = requireSuffix "mpc-frame.url" archiveSuffixes (
-      requireHttpsUrl "mpc-frame.url" (mpcSection.url or "")
-    );
-    sha256 = requireHex "mpc-frame" (mpcSection.sha256 or "");
-    size = requireSize "mpc-frame" (requireInt "mpc-frame.size" (mpcSection.size or 0));
-    stripPrefix = requireNonEmpty "mpc-frame.strip_prefix" (mpcSection.strip_prefix or "");
-    updateSource = updateSource;
-  };
+  mpcs = map parseMpc mpcSections;
 
   # Registry dependency targets: tool entity names plus the PDK entity id.
   toolNames = map (t: t.name) toolModels;
@@ -725,7 +724,9 @@ let
     # (nix/modules/core/placeholders.toml) can reference one tool by a
     # dot-separated path.
     toolsByName = builtins.listToAttrs (map (t: lib.nameValuePair t.name t) tools);
-    mpc = mpcModel;
+    inherit mpcs;
+    mpcsById = builtins.listToAttrs (map (m: lib.nameValuePair m.id m) mpcs);
+    mpc = builtins.head mpcs;
     platform = platform;
   };
 
@@ -737,8 +738,8 @@ let
     nonBaseCountCheck
     orphanCheck
     ossAssetNameCheck
-    mpcHomepageCheck
   ]
+  ++ map (m: m.updateSource) mpcs
   ++ orderedPkgsCheck
   ++ destKindCheck
   ++ map (t: t.latestCheck) toolModels

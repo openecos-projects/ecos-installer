@@ -343,20 +343,22 @@ class Publication(unittest.TestCase):
             tools[cid] = {"commit": "a" * 40, "version": "1.0", "fresh": True}
         tools["pdk"] = {"commit": "b" * 40, "version": "b" * 40, "fresh": True}
         registry = {"pdks": self.pdk_registry(), "tools": []}
-        for cid in snapshot.BACKEND + snapshot.FRONTEND:
+        for cid in snapshot.BACKEND + snapshot.FRONTEND + snapshot.AGENT:
             url = "https://upstream.example/" + cid + ".tgz"
             data = self.remote[url] = archive({cid: b"x"})
             entry = {"url": url, "sha256": sha(data), "size": len(data)}
             if cid == "yosys":
                 oss = {"date": "2026-10-14", "sha256": sha(data)}
+            version = "0.1.0" if cid == "ecos-agent" else "1.0"
             registry["tools"].append(
                 {
                     "name": cid,
-                    "versions": [{"version": "1.0", "platforms": {"linux-x86_64": entry}}],
+                    "versions": [{"version": version, "platforms": {"linux-x86_64": entry}}],
                 }
             )
         licenses = {
-            cid: "Apache-2.0" for cid in set(tools) | set(snapshot.BACKEND + snapshot.FRONTEND)
+            cid: "Apache-2.0"
+            for cid in set(tools) | set(snapshot.BACKEND + snapshot.FRONTEND + snapshot.AGENT)
         }
         plan = {"tag": "v0.1.0-nightly.20261215", "tools": tools, "oss": oss}
         return registry, plan, licenses
@@ -377,10 +379,31 @@ class Publication(unittest.TestCase):
             patch.object(pdk, "fetch", self.fetch),
         ):
             snap = build({})
+            backend = ["ecc", "yosys", "ecc-sizer", "kepler-formal", "pdk:ics55-9t-standard"]
+            self.assertEqual(
+                snap["suites"],
+                {
+                    "ecc_only": ["ecc"],
+                    "backend_default": backend,
+                    "studio_agent": backend + ["ecc-fe", "slang", "verilator", "ecos-agent"],
+                    "frontend_cpu_sim": [
+                        "ecc-fe-cpu-rtl",
+                        "ecc-fe-soc-ysyx-am",
+                        "ecc-fe-difftest-ref",
+                        "ecc-fe-examples",
+                        "riscv-toolchain",
+                    ],
+                    "frontend": snapshot.FRONTEND,
+                },
+            )
+            self.assertEqual(snap["compatibility"]["ecos_agent_contract_major"], 1)
+            self.assertEqual(snap["compatibility"]["ecos_agent_version"], "0.1.0")
+            self.assertEqual(snap["components"]["ecos-agent"]["version"], "0.1.0")
             self.assertEqual(len(snap["pdk_profiles"]), 4)
             self.assertEqual(len(snap["pdk_profiles"]["ics55-9t-ccs"]), 9)
             publish.point(self.site, snap, {}, self.root, key)
             old, prior = env.read_channel(self.site, "nightly", self.root)
+            agent = self.remote.pop("https://upstream.example/ecos-agent.tgz")
             self.puts.clear()
             for tool in plan["tools"].values():
                 tool["fresh"] = False
@@ -412,6 +435,7 @@ class Publication(unittest.TestCase):
             plan["tools"]["pdk"]["commit"] = "d" * 40
             with self.assertRaises(ValueError):
                 build(prior)
+            self.remote["https://upstream.example/ecos-agent.tgz"] = agent
             alpha = snapshot.compose(
                 "alpha",
                 registry,
@@ -426,6 +450,7 @@ class Publication(unittest.TestCase):
                 self.config,
                 licenses,
             )
+            self.assertEqual(alpha["suites"], snap["suites"])
             with self.assertRaises(ValueError):
                 publish.point(self.site, alpha, {}, self.root, key)
             publish.point(self.site, alpha, {}, self.root, self.keys["stable"])

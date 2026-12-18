@@ -139,7 +139,8 @@ ruleFields = ["src", "version_map", "url_template", "cnb_url_template", "name_te
 
 toolSections :: [Text]
 toolSections =
-  [ "ecc-fe",
+  [ "ecos-agent",
+    "ecc-fe",
     "ecc-fe-cpu-rtl",
     "ecc-fe-soc-ysyx-am",
     "ecc-fe-difftest-ref",
@@ -151,10 +152,13 @@ toolSections =
     "surfer"
   ]
 
+mpcSections :: [Text]
+mpcSections = ["mpc-frame", "mpc-user-kit"]
+
 knownSections :: [Text]
 -- "nightly" carries no lock data (the installer reads it verbatim); bump
 -- only tolerates it, model.nix validates its fields.
-knownSections = ["platform", "ecc", "oss_cad_suite", "sizer", "pdk", "mpc-frame", "nightly"] ++ toolSections
+knownSections = ["platform", "ecc", "oss_cad_suite", "sizer", "pdk", "nightly"] ++ toolSections ++ mpcSections
 
 -- | Decode one component section into an Entry.
 componentEntry :: [Text] -> Text -> Map.Map Text Value -> Decode Entry
@@ -242,16 +246,17 @@ loadRules path = do
     oss <- componentEntry eccLike "oss_cad_suite" doc
     sizer <- componentEntry ruleFields "sizer" doc
     tools <- mapM (\k -> componentEntry toolLike k doc) toolSections
-    mpc <- componentEntry mpcFields "mpc-frame" doc
+    mpcs <- mapM (\k -> componentEntry mpcFields k doc) mpcSections
     pkgs <- case Map.lookup "pdk_pkg" doc of
       Just (Array xs) -> mapM (\case Table t -> pkgEntry pdkSrc t; _ -> err "pdk_pkg" "entries must be tables") xs
       Just _ -> err "pdk_pkg" "must be an array of tables"
       Nothing -> err "pdk_pkg" "missing [[pdk_pkg]] tables"
-    let allEntries = [ecc, oss, sizer] ++ tools ++ [mpc] ++ pkgs
+    let allEntries = [ecc, oss, sizer] ++ tools ++ mpcs ++ pkgs
+        expectedCount = 3 + length toolSections + length mpcSections + 8
         ids = map (unComponentId . eId) allEntries
         dupes = [x | x <- ids, length (filter (== x) ids) > 1]
     check "pdk_pkg" ("duplicate lock entry id(s): " <> intercalate ", " (map T.unpack dupes)) (null dupes)
-    check "toolchain.toml" ("expected 22 lock entries, got " <> show (length allEntries)) (length allEntries == 22)
+    check "toolchain.toml" ("expected " <> show expectedCount <> " lock entries, got " <> show (length allEntries)) (length allEntries == expectedCount)
     pure allEntries
   pure (Rules entries)
   where

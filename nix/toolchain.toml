@@ -7,15 +7,14 @@
 # to (version/url/sha256/size) lives in the machine-generated
 # nix/_sources/generated.json; never edit that file by hand.
 #
-# Two Nix projections merge this file with the lock file (nix/locks.nix):
-#   - templates/ecc-installer.sh.in via nix/generate.nix (installer pins)
-#   - nix/generate-registry.nix (tool-registry.json for ECOS Studio)
+# nix/modules/core/render.nix projects the merged model into the installer,
+# Studio registry and ecc_web runner manifest.
 #
 # Template placeholders: {version} = locked upstream version as-is,
 # {version^} = without a leading "v", {registry} = after version_map,
 # {registry^} = again without a leading "v". version_map is one of
 # "identity" (default), "strip_dashes", or { strip_prefix = "<literal>" }.
-# Field sets per section are validated in nix/model.nix; unknown sections or
+# Field sets per section are validated in nix/model/model.nix; unknown sections or
 # fields fail the build.
 
 [platform]
@@ -75,6 +74,18 @@ src = { github = "openecos-projects/ecc-sizer", prerelease = true }
 version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecc-sizer/releases/download/{version}/ecc-sizer-{version^}-linux-x64.tar.gz"
 cnb_url_template = "https://cnb.cool/ecoslab/ecc-sizer/-/releases/download/{version}/ecc-sizer-{version^}-linux-x64.tar.gz"
+
+[ecos-agent]
+name = "ecos-agent"
+display_name = "ECOS Agent"
+description = "MCP server for ECC backend and frontend tools."
+category = "agent"
+homepage = "https://github.com/openecos-projects/ecos-agent"
+requires = ["tool:ecc", "tool:ecc-fe", "tool:slang", "tool:verilator"]
+src = { github = "openecos-projects/ecos-agent" }
+version_map = { strip_prefix = "v" }
+url_template = "https://github.com/openecos-projects/ecos-agent/releases/download/{version}/ecos-agent-linux-x86_64.tar.gz"
+strip_prefix = "ecos-agent"
 
 # The ecc-fe family and surfer below are still pinned to the mutable
 # `-latest` tags of openecos-projects/ecos-resource-assets. Immutable
@@ -317,4 +328,16 @@ url_template = "https://github.com/openecos-projects/mpc-frame/archive/{version}
 # consistency check is exempted (nix/locks.nix) and strip_prefix stays static
 # until the first bump advances the version to commit form.
 strip_prefix = "mpc-frame-01ac0615e3b6d73db605afaf7c67851ef0cf5767"
+update_source = { type = "github_branch", branch = "main" }
+
+[mpc-user-kit]
+id = "mpc-user-kit"
+display_name = "MPC User Kit (mpc66-v1)"
+description = "User kit for designing and validating MPC macros against the mpc66-v1 contract."
+category = "mpc"
+homepage = "https://github.com/openecos-projects/mpc-user-kit"
+platform = "all-platform"
+src = { git = "https://github.com/openecos-projects/mpc-user-kit", branch = "main" }
+url_template = "https://github.com/openecos-projects/mpc-user-kit/archive/{version}.tar.gz"
+strip_prefix = "mpc-user-kit-{version}"
 update_source = { type = "github_branch", branch = "main" }

@@ -29,6 +29,13 @@ pub fn root() -> Value {
     }
     json!({"keys":keys,"revoked_key_ids":[]})
 }
+pub fn probe() -> Value {
+    json!({
+        "schemaVersion":1, "serverName":"ecc-mcp", "contractMajor":1,
+        "contractDigest":hash("contract"), "backendAvailable":true, "frontendAvailable":true
+    })
+}
+
 pub struct Home(pub tempfile::TempDir);
 impl Home {
     pub fn new() -> Self {
@@ -117,6 +124,23 @@ impl Home {
         fs::write(obj.join("archive.tar"), &bytes).unwrap();
         json!({"archive_name":"fixture.tar","size":bytes.len(),"archive_sha256":sha,"tree_sha256":tree,"read_only_data":ro,"chunk_size":8388608,"chunk_sha256s":[sha],"strip_prefix":"","mirrors":[]})
     }
+    pub fn agent(&self, probe: &str) -> Value {
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+test "$*" = "probe --json"
+test "$ECOS_AGENT_BIN" = "$0"
+test "$ECOS_ECC_BIN" = "$(command -v ecc)"
+test "$ECOS_FE_CLI" = "$(command -v ecc-fe)"
+test "$ECOS_FE_CLI" = "$ECOS_FE_COMPILER_ROOT/bin/ecc-fe"
+test "$ECOS_FE_COMPILER_ROOT" = "$CHIPCOMPILER_ECC_FE_ROOT"
+test "$ECOS_SLANG" = "$(command -v slang)"
+test "$ECOS_VERILATOR" = "$(command -v verilator)"
+echo '{probe}'
+"#
+        );
+        self.component(false, &[("ecos-agent", &script)])
+    }
     pub fn snapshot(&self, version: u64, bad: bool) -> Value {
         self.snapshot_with_manifests(version, bad, false)
     }
@@ -141,6 +165,24 @@ esac
         ] {
             components[id] = self.component(false, &[(name, "#!/bin/sh\nexit 0\n")]);
         }
+        for (id, path) in [
+            ("ecc-fe", "bin/ecc-fe"),
+            ("slang", "slang"),
+            ("verilator", "bin/verilator"),
+            ("riscv-toolchain", "bin/riscv-gcc"),
+        ] {
+            components[id] =
+                self.component(false, &[(path, "#!/bin/sh\ntest \"$1\" = --version\n")]);
+        }
+        for id in [
+            "ecc-fe-cpu-rtl",
+            "ecc-fe-soc-ysyx-am",
+            "ecc-fe-difftest-ref",
+            "ecc-fe-examples",
+        ] {
+            components[id] = self.component(false, &[("data", id)]);
+        }
+        components["ecos-agent"] = self.agent(&probe().to_string());
         let mut manifest = String::new();
         let mut ccs = String::new();
         let mut layers = vec!["pdk_pkg:icsprout55-base".to_string()];
@@ -171,8 +213,13 @@ esac
             base.push(("release-files.sha256", &manifest));
         }
         components[&layers[0]] = self.component(true, &base);
-        let snap = json!({"schema_version":1,"channel":"alpha","platform":"linux-x86_64","published_at":"2026-01-01T00:00:00Z","release_tag":format!("v{version}"),"compatibility":{"ecc_version":"1","ecc_commit":"abc","cli_protocol_version":2,"workspace_schema_version":2,"pdk_schema":"ics55-v2"},
-            "components":components,"suites":{"ecc_only":["ecc"],"backend_default":["ecc","yosys","ecc-sizer","kepler-formal","pdk:ics55-9t-standard"]},
+        let snap = json!({"schema_version":1,"channel":"alpha","platform":"linux-x86_64","published_at":"2026-01-01T00:00:00Z","release_tag":format!("v{version}"),"compatibility":{"ecos_agent_version":"0.1.0","ecos_agent_contract_major":1,"ecc_version":"1","ecc_commit":"abc","cli_protocol_version":2,"workspace_schema_version":2,"pdk_schema":"ics55-v2"},
+            "components":components,"suites":{
+                "ecc_only":["ecc"],
+                "backend_default":["ecc","yosys","ecc-sizer","kepler-formal","pdk:ics55-9t-standard"],
+                "studio_agent":["ecc","yosys","ecc-sizer","kepler-formal","pdk:ics55-9t-standard","ecc-fe","slang","verilator","ecos-agent"],
+                "frontend_cpu_sim":["ecc-fe-cpu-rtl","ecc-fe-soc-ysyx-am","ecc-fe-difftest-ref","ecc-fe-examples","riscv-toolchain"]
+            },
             "pdk_profiles":{"ics55-9t-lite":layers[..3],"ics55-9t-standard":layers[..4],"ics55-9t-full":layers[..5],"ics55-9t-ccs":layers[5..]}});
         self.publish(version, &snap);
         snap

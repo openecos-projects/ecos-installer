@@ -260,9 +260,9 @@ let
   registryChecks = {
     schemaVersion = registry.schema_version == 2;
     counts =
-      builtins.length registry.tools == 13
+      builtins.length registry.tools == 14
       && builtins.length registry.pdks == 1
-      && builtins.length registry.mpcs == 1;
+      && builtins.length registry.mpcs == 2;
     singleVersion = builtins.all (entity: builtins.length entity.versions == 1) (
       (builtins.filter (t: t.name != "ecc") registry.tools) ++ registry.mpcs
     );
@@ -307,6 +307,7 @@ let
         "ecc-fe-examples"
         "ecc-fe-soc-ysyx-am"
         "ecc-sizer"
+        "ecos-agent"
         "kepler-formal"
         "riscv-toolchain"
         "slang"
@@ -315,7 +316,11 @@ let
         "yosys"
       ]
       && map (p: p.id) registry.pdks == [ "ics55" ]
-      && map (m: m.id) registry.mpcs == [ "mpc-frame" ];
+      &&
+        map (m: m.id) registry.mpcs == [
+          "mpc-frame"
+          "mpc-user-kit"
+        ];
     yosysProjectsFromOss = builtins.any (
       t: t.name == "yosys" && (builtins.head t.versions).version == model.ossCadSuite.version
     ) registry.tools;
@@ -421,12 +426,15 @@ let
     json="${registryJson}"
     test -s "$json"
     jq -e '.schema_version == 2' "$json"
-    jq -e '(.tools | length) == 13 and (.pdks | length) == 1 and (.mpcs | length) == 1' "$json"
+    jq -e '(.tools | length) == 14 and (.pdks | length) == 1 and (.mpcs | length) == 2' "$json"
     jq -e 'all((.tools[] | select(.name != "ecc")), .mpcs[]; (.versions | length) == 1)' "$json"
     jq -e '[.tools[].name] | (index("ecc") and index("yosys") and index("kepler-formal") and index("ecc-sizer"))' "$json"
-    jq -e '[.tools[].name] | sort == ["ecc", "ecc-fe", "ecc-fe-cpu-rtl", "ecc-fe-difftest-ref", "ecc-fe-examples", "ecc-fe-soc-ysyx-am", "ecc-sizer", "kepler-formal", "riscv-toolchain", "slang", "surfer", "verilator", "yosys"]' "$json"
+    jq -e '[.tools[].name] | sort == ["ecc", "ecc-fe", "ecc-fe-cpu-rtl", "ecc-fe-difftest-ref", "ecc-fe-examples", "ecc-fe-soc-ysyx-am", "ecc-sizer", "ecos-agent", "kepler-formal", "riscv-toolchain", "slang", "surfer", "verilator", "yosys"]' "$json"
     jq -e '[.tools[] | select(.name == "kepler-formal") | .category] == ["formal"]' "$json"
-    jq -e '[.pdks[].id] == ["ics55"] and [.mpcs[].id] == ["mpc-frame"]' "$json"
+    jq -e '[.tools[] | select(.name == "ecos-agent")] | length == 1 and (.[0] |
+      .category == "agent" and .versions[0].requires == ["tool:ecc", "tool:ecc-fe", "tool:slang", "tool:verilator"] and
+      .versions[0].platforms["linux-x86_64"].strip_prefix == "ecos-agent")' "$json"
+    jq -e '[.pdks[].id] == ["ics55"] and [.mpcs[].id] == ["mpc-frame", "mpc-user-kit"]' "$json"
     jq -e '(.pdks[0].versions | length == 1) and (.pdks[0].versions[0].version | test("^[a-f0-9]{40}$"))' "$json"
     jq -e '.pdks[0].versions[-1] | (has("requires") | not)' "$json"
     jq -e '.pdks[0].versions[-1].platforms["all-platform"] | (has("post_install") or has("supplemental_assets") | not)' "$json"
@@ -437,8 +445,8 @@ let
     jq -e 'all(.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .versions[0].platforms["linux-x86_64"].cnb_url; startswith("https://cnb.cool/"))' "$json"
     jq -e '[.tools[] | .versions[0].platforms["linux-x86_64"] | select(has("cnb_sha256"))] | length == 0' "$json"
     jq -e 'all(.pdks[0].versions[-1].platforms["all-platform"].packages[]; has("cnb_sha256") | not)' "$json"
-    jq -e '.mpcs[0].versions[0].platforms["all-platform"] | (has("cnb_url") or has("cnb_sha256")) | not' "$json"
-    jq -e '.mpcs[0].versions[0].platforms["all-platform"].update_source == {"type": "github_branch", "branch": "main"}' "$json"
+    jq -e 'all(.mpcs[].versions[0].platforms["all-platform"]; (has("cnb_url") or has("cnb_sha256") or has("cnb_strip_prefix")) | not)' "$json"
+    jq -e 'all(.mpcs[].versions[0].platforms["all-platform"]; .update_source == {"type": "github_branch", "branch": "main"})' "$json"
     jq -e '([.tools[] | select(.name == "yosys") | .versions[0].version] | length) == 1' "$json"
     jq -e '([.tools[].name] + [.pdks[].id]) as $ids
       | [.tools[].versions[].requires[]] as $deps

@@ -233,6 +233,24 @@
         },
         "version": "latest"
     },
+    "ecos-agent": {
+        "cargoLock": null,
+        "cnb_sha256": null,
+        "date": null,
+        "extract": null,
+        "name": "ecos-agent",
+        "passthru": null,
+        "pinned": false,
+        "sha256_hex": "3e1cf8c2fa72bcb91aec9eccfbbd36b68bfb5b7315d6b03bef1317a99f2b30fd",
+        "size": 11540819,
+        "src": {
+            "name": null,
+            "sha256": "sha256-Phz4wvpyvLka7J7M+702tov7W3MV1rA77xMXqZ8rMP0=",
+            "type": "url",
+            "url": "https://github.com/openecos-projects/ecos-agent/releases/download/v0.1.0/ecos-agent-linux-x86_64.tar.gz"
+        },
+        "version": "v0.1.0"
+    },
     "icsprout55-base": {
         "cargoLock": null,
         "cnb_sha256": "ec16fc88f6a4dbef21c158da630e4070ab8468b1e6078bb948f3f7f18050acaa",
@@ -286,6 +304,24 @@
             "url": "https://github.com/openecos-projects/mpc-frame/archive/01ac0615e3b6d73db605afaf7c67851ef0cf5767.tar.gz"
         },
         "version": "0.1.0"
+    },
+    "mpc-user-kit": {
+        "cargoLock": null,
+        "cnb_sha256": null,
+        "date": null,
+        "extract": null,
+        "name": "mpc-user-kit",
+        "passthru": null,
+        "pinned": false,
+        "sha256_hex": "6efced9e5bbb57de9ee2d500ef888845c8b86f8a6c59f82116282c94f2afd74f",
+        "size": 64276,
+        "src": {
+            "name": null,
+            "sha256": "sha256-bvztnlu7V96e4tUA74iIRci4b4psWfghFigslPKv108=",
+            "type": "url",
+            "url": "https://github.com/openecos-projects/mpc-user-kit/archive/a82ac5caf8379090b7017780efe69b51349a601a.tar.gz"
+        },
+        "version": "a82ac5caf8379090b7017780efe69b51349a601a"
     },
     "oss_cad_suite": {
         "cargoLock": null,

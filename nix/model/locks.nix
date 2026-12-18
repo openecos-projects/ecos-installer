@@ -169,6 +169,7 @@ let
     };
 
   toolSections = [
+    "ecos-agent"
     "ecc-fe"
     "ecc-fe-cpu-rtl"
     "ecc-fe-soc-ysyx-am"
@@ -181,6 +182,11 @@ let
     "surfer"
   ];
 
+  mpcSections = [
+    "mpc-frame"
+    "mpc-user-kit"
+  ];
+
   toolSection =
     key:
     let
@@ -190,6 +196,7 @@ let
     in
     metadataOf section
     // {
+      asset_name = lock.assetName;
       inherit (lock)
         version
         url
@@ -274,10 +281,11 @@ let
     };
 
   mpcSection =
+    key:
     let
-      section = checkFields "mpc-frame" mpcRuleFields (requireSection "mpc-frame");
-      src = checkSrc "mpc-frame" section;
-      lock = builtins.deepSeq src (mergeLock "mpc-frame" section);
+      section = checkFields key mpcRuleFields (requireSection key);
+      src = checkSrc key section;
+      lock = builtins.deepSeq src (mergeLock key section);
     in
     {
       id = section.id or "";
@@ -296,16 +304,16 @@ let
       update_source = section.update_source or { };
     };
 
-  # Lock-set closure: the lock file must contain exactly the 13 components
+  # Lock-set closure: the lock file must contain exactly the components
   # plus the [[pdk_pkg]] ids, no orphans and no gaps. [platform] and [pdk]
   # are not lock entries.
   componentIds = [
     "ecc"
     "oss_cad_suite"
     "sizer"
-    "mpc-frame"
   ]
-  ++ toolSections;
+  ++ toolSections
+  ++ mpcSections;
 
   expectedLockIds = componentIds ++ map (pkg: pkg.id) pkgSections;
 
@@ -327,11 +335,11 @@ let
     "oss_cad_suite"
     "sizer"
     "pdk"
-    "mpc-frame"
     # Not a locked component; passed through to the model verbatim.
     "nightly"
   ]
-  ++ toolSections;
+  ++ toolSections
+  ++ mpcSections;
 
   topCheck =
     let
@@ -352,13 +360,8 @@ builtins.deepSeq [ topCheck closureCheck pdkVersion ] (
     sizer = sizerSection;
     pdk = pdkSection;
     pdk_pkg = pkgSections;
-    mpc-frame = mpcSection;
     nightly = rules.nightly;
   }
-  // builtins.listToAttrs (
-    map (key: {
-      name = key;
-      value = toolSection key;
-    }) toolSections
-  )
+  // lib.genAttrs toolSections toolSection
+  // lib.genAttrs mpcSections mpcSection
 )

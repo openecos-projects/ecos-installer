@@ -97,6 +97,12 @@ pub struct Target {
     pub ecc_only: bool,
     #[arg(long)]
     pub with_toolchain: bool,
+    /// Add ECOS Agent, ECC FE, Slang and Verilator
+    #[arg(long, conflicts_with = "ecc_only")]
+    pub with_agent: bool,
+    /// Add CPU simulation assets and the RISC-V toolchain
+    #[arg(long, conflicts_with = "ecc_only")]
+    pub with_cpu_sim: bool,
     #[arg(long, value_name = "ID=PATH")]
     pub seed: Vec<String>,
     #[arg(long)]

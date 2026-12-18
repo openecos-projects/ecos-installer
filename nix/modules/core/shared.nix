@@ -1,6 +1,6 @@
 # Shared computed layer: the single-source-of-truth values every domain
 # module consumes (rules/locks merged model, rendered installer text,
-# registry attrset, and the two published artifacts).
+# registry and runner manifest attrsets, and their published artifacts).
 #
 # Everything is an option so domain modules compose through config.ecos.*
 # instead of sharing a flake-wide let.
@@ -20,6 +20,8 @@ in
       model = lib.mkOption { type = lib.types.raw; };
       generated = lib.mkOption { type = lib.types.str; };
       registry = lib.mkOption { type = lib.types.raw; };
+      runnerManifest = lib.mkOption { type = lib.types.raw; };
+      runnerManifestFile = lib.mkOption { type = lib.types.package; };
       eccInstaller = lib.mkOption { type = lib.types.package; };
       upstreamRegistry = lib.mkOption { type = lib.types.package; };
       frontendAssets = lib.mkOption { type = lib.types.package; };
@@ -55,8 +57,7 @@ in
           model
           ;
         template = builtins.readFile templatePath;
-        # generated/registry/eccInstaller/toolRegistry are computed by the
-        # render module (nix/modules/core/render.nix)
+        # The remaining options are computed by core/render.nix.
       };
     };
 }

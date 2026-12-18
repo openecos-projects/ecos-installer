@@ -16,7 +16,14 @@ ecosup doctor --verify-integrity
 
 首装默认选择 ECC、Yosys、ECC Sizer、Kepler Formal 和 ICS55 9T standard。计划列出目标目录、组件动作、下载与复用字节、数据盘峰值估计、缓存可用空间及 `disk_ok`。完整 full 冷装至少预留 15 GiB，standard 至少 6 GiB。缺少解压大小时按归档体积估算，强制复制另计视图开销。磁盘预检失败会阻止写入组件。
 
-`--ecc-only` 可最小安装。升级延续原有选择，显式传入 `--with-toolchain` 可恢复完整后端。前端工具与 MPC 由产品按需管理。Alpha 12 的 7T 环境请保留独立旧入口。
+`--ecc-only` 可最小安装。升级延续原有选择，显式传入 `--with-toolchain` 可恢复完整后端。Alpha 12 的 7T 环境请保留独立旧入口。
+
+CLI 默认的 `backend_default` 不含 Agent 和前端。以下选项适用于 `resolve`、`fetch` 和 `install`，可以组合使用，均与 `--ecc-only` 互斥。
+
+- `ecosup install --with-agent` 选择 `studio_agent`，增装 ECOS Agent、ECC FE、Slang 和 Verilator，约 44 MiB。激活前会运行 `ecos-agent probe --json`，确认前后端均可用。失败时保留当前配置。
+- `--with-cpu-sim` 另外安装 `frontend_cpu_sim`，含 RISC-V 工具链、CPU RTL、SoC、差分测试参考和示例，约 537 MiB。
+
+`ecc_web` 部署使用 `nix build .#runner-manifest` 生成的独立 v1 清单，两个选项均不影响它。
 
 薄引导器沿用原地址，只下载和校验静态 `ecosup`，向 `install` 转发参数，成功后安装 `ecc` wrapper。站点需提供 `/v1/bootstrap/ecosup-linux-x86_64` 和同名 `.sha256`，也可给运行脚本的 shell 设置独立获取的 `ECOSUP_SHA256`。同站脚本和校验文件可能同时被替换，`curl | sh` 仅作便捷引导。
 
