@@ -171,6 +171,16 @@ def _check_ecos_error_semantics(data: dict[str, Any], label: str) -> list[str]:
     return errs
 
 
+_KNOWN_ACTION_ALLOWED_PARAMS: dict[str, set[str]] = {
+    "open_step_log": {"step_id", "artifact_ref", "line", "tail_lines"},
+    "open_step_report": {"step_id", "artifact_ref", "section"},
+    "export_diagnostic_bundle": {"attempt_id", "projection"},
+    "open_rtl_source": {"artifact_ref", "line", "column"},
+    "open_layout_marker": {"generation_id", "layer", "rule"},
+    "recreate_workspace": {"source_workspace_id", "preserve_rtl"},
+}
+
+
 def _check_diagnostic_semantics(data: dict[str, Any], label: str) -> list[str]:
     errs: list[str] = []
     if data.get("origin") == "runtime_fact" and not data.get("termination_refs"):
@@ -186,6 +196,14 @@ def _check_diagnostic_semantics(data: dict[str, Any], label: str) -> list[str]:
             errs.append(f"{label}: action '{act.get('id')}' has unknown rerun_from_step '{rerun_step}'")
         if act.get("ui_target") == "open_params" and act.get("tier") == "auto":
             errs.append(f"{label}: ui_target='open_params' action '{act.get('id')}' cannot be tier='auto'")
+        # P1-04: Enforce closed parameter sets on registered known actions.
+        act_id = act.get("id")
+        if act_id in _KNOWN_ACTION_ALLOWED_PARAMS and isinstance(act.get("params"), dict):
+            extra_keys = set(act["params"].keys()) - _KNOWN_ACTION_ALLOWED_PARAMS[act_id]
+            if extra_keys:
+                errs.append(
+                    f"{label}: action '{act_id}' contains forbidden unknown params {sorted(extra_keys)}"
+                )
     tags = data.get("privacy_tags") or {}
     if "credential" in tags.get("data_types", []) or tags.get("sensitivity") == "secret":
         if "support_export" in tags.get("allowed_purposes", []):
@@ -537,16 +555,20 @@ def check_lockfile(workspace_root: Path, computed_digests: dict[str, str], *, pu
     errs: list[str] = []
     if not public_only:
         repo_revs = lock_data.get("repo_revisions")
+        expected_repos = list(EXTERNAL_CONTRACT_REPOS)
         if not isinstance(repo_revs, dict) or not repo_revs:
             errs.append("contracts.lock.json missing non-empty 'repo_revisions' map (P1-01)")
         else:
-            # P1-01: Verify every recorded repo_revision strictly matches actual git HEAD!
+            # P1-01: Enforce COMPLETE expected repo revision set (fail closed if actual_revs is empty or incomplete!).
             actual_revs = _collect_repo_revisions(workspace_root, public_only=False)
-            for repo, actual_sha in sorted(actual_revs.items()):
+            for repo in sorted(expected_repos):
+                actual_sha = actual_revs.get(repo)
                 rec_sha = repo_revs.get(repo)
-                if not rec_sha:
+                if not actual_sha or actual_sha == "unknown":
+                    errs.append(f"Unable to resolve live git revision for expected contract repo '{repo}' (P1-01)")
+                elif not rec_sha:
                     errs.append(f"contracts.lock.json missing repo_revisions entry for '{repo}'")
-                elif actual_sha != "unknown" and rec_sha != actual_sha:
+                elif rec_sha != actual_sha:
                     errs.append(
                         f"contracts.lock.json repo_revisions drift for '{repo}': lock={rec_sha} actual={actual_sha}"
                     )
@@ -703,7 +725,8 @@ def check_static_gates(
                         f"Gate-2 violation: UI consumer embeds raw EDA tool log pattern in {rel_posix}"
                     )
 
-    # P0-18 / P1-N11: Producer canonical-code gate for Web HTTP ErrorTranslator (`ecc_web/apps/api/src/errors.ts`).
+    # P0-18 / P1-N11: Producer canonical-code gate for Web HTTP ErrorTranslator (`ecc_web/apps/api/src/errors.ts`)
+    # and Factory receipt mapper (`ecos-factory/apps/web/src/eda/receipt.ts`), plus exit-code metadata consistency!
     web_errors_path = workspace_root / "ecc_web/apps/api/src/errors.ts"
     if not public_only and registered_codes and web_errors_path.is_file():
         web_text = web_errors_path.read_text(encoding="utf-8", errors="replace")
@@ -717,6 +740,39 @@ def check_static_gates(
                 violations.append(
                     f"Producer code violation (P1-N11): ecc_web/apps/api/src/errors.ts:{line_no} "
                     f"emits unregistered canonical code '{emitted}'"
+                )
+        # Verify required CLI exit-code mappings are present in errors.ts
+        for expected_exit_code in (
+            "workspace.busy",
+            "workspace.revision_conflict",
+            "operation.process_not_running",
+            "workspace.contract_incompatible",
+            "tool.native_crash",
+            "resource.oom_killed",
+            "resource.wall_timeout",
+        ):
+            if f"'{expected_exit_code}'" not in web_text:
+                violations.append(
+                    f"Producer code violation (P1-N11): ecc_web/apps/api/src/errors.ts missing exit-code mapping for '{expected_exit_code}'"
+                )
+            elif expected_exit_code not in registered_codes:
+                violations.append(
+                    f"Registry missing required CLI exit-code canonical code '{expected_exit_code}'"
+                )
+
+    factory_receipt_path = workspace_root / "ecos-factory/apps/web/src/eda/receipt.ts"
+    if not public_only and registered_codes and factory_receipt_path.is_file():
+        fac_text = factory_receipt_path.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"code:\s*`factory\.\$\{", fac_text):
+            violations.append(
+                "Producer code violation (P1-22): ecos-factory/apps/web/src/eda/receipt.ts dynamically constructs unregistered factory.* codes"
+            )
+        for match in re.finditer(r'code:\s*"(factory\.[a-z0-9_]+)"', fac_text):
+            code = match.group(1)
+            if code not in registered_codes:
+                line_no = fac_text.count("\n", 0, match.start()) + 1
+                violations.append(
+                    f"Producer code violation (P1-22): ecos-factory/apps/web/src/eda/receipt.ts:{line_no} emits unregistered code '{code}'"
                 )
 
     # Full Open-Core isolation check across .ts, .vue, .json, .js, .mjs in ecos-studio/ecos/gui (P1-03)

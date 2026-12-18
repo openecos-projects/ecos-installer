@@ -138,24 +138,39 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
         );
     }
     // P1-N18: Capture FULL canonical binding identity (snapshot_digest + profile + trees + view + pdk_root + env)
-    // before mutating, and attempt explicit rollback to `old` if the active binding drifted during failure.
+    // before mutating, and under the active-profile lock roll back ONLY if active drifted to OUR attempted binding
+    // or became corrupt/absent (NEVER overwrite a different concurrent installer's newer valid binding!).
     let before_active_id = old
         .as_ref()
         .and_then(|prev| profile::binding_id(prev).ok());
+    let attempted_snapshot_digest = r.snapshot_digest.clone();
+    let attempted_profile = r.profile.clone();
     if let Err(err) = execute(cfg, &routes, &s, r, target.profile, seeds, mode) {
         let mut rolled_back = false;
-        let mut after_active = profile::active(cfg, target.profile)
-            .and_then(|opt| match opt {
-                Some(rec) => Ok(Some(profile::binding_id(&rec)?)),
-                None => Ok(None),
+        let _active_guard = cfg.lock(&format!("active-{}", target.profile.name())).ok();
+        let after_active_rec = profile::active(cfg, target.profile);
+        let mut after_active = after_active_rec
+            .as_ref()
+            .map(|opt| {
+                opt.as_ref()
+                    .map(|rec| profile::binding_id(rec))
+                    .transpose()
             })
-            .map_err(|_| ());
+            .map_err(|_| ())
+            .and_then(|inner| inner.map_err(|_| ()));
         if let (Some(prev_rec), Some(prev_id)) = (old.as_ref(), before_active_id.as_deref()) {
-            let drifted = match &after_active {
-                Ok(Some(cur_id)) => cur_id != prev_id,
-                Ok(None) | Err(()) => true,
+            let owned_or_broken_drift = match (&after_active_rec, &after_active) {
+                (Ok(Some(cur_rec)), Ok(Some(cur_id))) => {
+                    // Only roll back if the active binding drifted to our own attempted install
+                    // (matching snapshot_digest + profile), never clobbering another installer's newer binding!
+                    cur_id != prev_id
+                        && cur_rec.snapshot_digest == attempted_snapshot_digest
+                        && cur_rec.profile == attempted_profile
+                }
+                (Ok(None), _) | (Err(_), _) | (_, Err(())) => true,
+                _ => false,
             };
-            if drifted && profile::activate(cfg, target.profile, prev_rec).is_ok() {
+            if owned_or_broken_drift && profile::activate_unlocked(cfg, target.profile, prev_rec).is_ok() {
                 let rechecked = profile::active(cfg, target.profile)
                     .and_then(|opt| match opt {
                         Some(rec) => Ok(Some(profile::binding_id(&rec)?)),
@@ -168,6 +183,7 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
                 after_active = rechecked;
             }
         }
+        drop(_active_guard);
         let observed = crate::events::resolve_previous_active_state(
             before_active_id.as_deref(),
             match &after_active {

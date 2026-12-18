@@ -148,8 +148,7 @@ pub fn binding_id(r: &Record) -> Result<String> {
     Ok(crypto::hash(serde_json::to_vec(r)?))
 }
 
-pub fn activate(cfg: &Config, product: Product, r: &Record) -> Result<()> {
-    let _guard = cfg.lock(&format!("active-{}", product.name()))?;
+pub fn activate_unlocked(cfg: &Config, product: Product, r: &Record) -> Result<()> {
     let id = binding_id(r)?;
     cfg.stage("ecc", "activate");
     store::write(&cfg.state.join(format!("bindings/{id}.json")), r)?;
@@ -167,4 +166,9 @@ pub fn activate(cfg: &Config, product: Product, r: &Record) -> Result<()> {
             "profile":r.profile,"snapshot_digest":r.snapshot_digest,"binding":id,"updated_at":chrono::Utc::now()
         }),
     )
+}
+
+pub fn activate(cfg: &Config, product: Product, r: &Record) -> Result<()> {
+    let _guard = cfg.lock(&format!("active-{}", product.name()))?;
+    activate_unlocked(cfg, product, r)
 }

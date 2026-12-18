@@ -64,6 +64,15 @@
       "summary_en": "Operation was cancelled before completion.",
       "summary_zh": "操作在完成前已被取消。"
     },
+    "operation.process_not_running": {
+      "category": "concurrency",
+      "default_severity": "error",
+      "retry_mode": "after_reset",
+      "http_status": 409,
+      "cli_exit_code": 22,
+      "summary_en": "Target ECC process is not running or does not match the expected run identity.",
+      "summary_zh": "目标 ECC 进程未在运行或与预期运行身份不匹配。"
+    },
     "operation.compilation_failed": {
       "category": "domain_gate",
       "default_severity": "blocker",
