@@ -137,7 +137,24 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
             "unknown or duplicate seed {id}"
         );
     }
-    execute(cfg, &routes, &s, r, target.profile, seeds, mode)
+    let before_active_digest = old.as_ref().map(|prev| prev.snapshot_digest.clone());
+    if let Err(err) = execute(cfg, &routes, &s, r, target.profile, seeds, mode) {
+        let after_active = profile::active(cfg, target.profile)
+            .map(|opt| opt.map(|rec| rec.snapshot_digest))
+            .map_err(|_| ());
+        let observed = crate::events::resolve_previous_active_state(
+            before_active_digest.as_deref(),
+            match &after_active {
+                Ok(opt) => Ok(opt.as_deref()),
+                Err(()) => Err(()),
+            },
+            false,
+        );
+        return Err(anyhow::Error::new(crate::events::classify_error_with_state(
+            &err, observed,
+        )));
+    }
+    Ok(())
 }
 fn plan(
     cfg: &Config,

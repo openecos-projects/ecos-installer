@@ -145,12 +145,36 @@ impl fmt::Display for InstallerError {
 
 impl std::error::Error for InstallerError {}
 
-pub fn classify_error(err: &anyhow::Error) -> InstallerError {
+/// Determine actual 5-state disposition by comparing pre-operation and post-operation active binding identity (P1-N18).
+pub fn resolve_previous_active_state(
+    before_active_id: Option<&str>,
+    after_active_id: Result<Option<&str>, ()>,
+    rolled_back: bool,
+) -> PreviousActiveState {
+    match (before_active_id, after_active_id) {
+        (None, Ok(None)) => PreviousActiveState::Absent,
+        (None, Ok(Some(_))) => PreviousActiveState::Replaced,
+        (Some(prev), Ok(Some(cur))) if prev == cur => {
+            if rolled_back {
+                PreviousActiveState::Restored
+            } else {
+                PreviousActiveState::Preserved
+            }
+        }
+        (Some(_), Ok(Some(_))) => PreviousActiveState::Replaced,
+        (Some(_), Ok(None)) => PreviousActiveState::Absent,
+        (_, Err(())) => PreviousActiveState::Unknown,
+    }
+}
+
+pub fn classify_error_with_state(
+    err: &anyhow::Error,
+    observed_state: PreviousActiveState,
+) -> InstallerError {
     if let Some(typed) = err.downcast_ref::<InstallerError>() {
         return typed.clone();
     }
     let message = format!("{err:#}");
-    let default_state = PreviousActiveState::Preserved;
     if err.chain().any(|e| {
         e.downcast_ref::<std::io::Error>()
             .and_then(|io| io.raw_os_error())
@@ -159,43 +183,48 @@ pub fn classify_error(err: &anyhow::Error) -> InstallerError {
     {
         return InstallerError::InsufficientDisk {
             detail: message,
-            previous_active_state: default_state,
+            previous_active_state: observed_state,
         };
     }
     if message.contains("SIGNATURE_INVALID") {
         return InstallerError::SignatureInvalid {
             detail: message,
-            previous_active_state: default_state,
+            previous_active_state: observed_state,
         };
     }
     if message.contains("SHA_MISMATCH") {
         return InstallerError::ShaMismatch {
             detail: message,
-            previous_active_state: default_state,
+            previous_active_state: observed_state,
         };
     }
     if message.contains("PROTOCOL_MISMATCH") {
         return InstallerError::ProtocolMismatch {
             detail: message,
-            previous_active_state: default_state,
+            previous_active_state: observed_state,
         };
     }
     if message.contains("SELF_CHECK_FAILED") {
         return InstallerError::SelfCheckFailed {
             detail: message,
-            previous_active_state: default_state,
+            previous_active_state: observed_state,
         };
     }
     if message.contains("NETWORK_UNAVAILABLE") {
         return InstallerError::NetworkUnavailable {
             detail: message,
-            previous_active_state: default_state,
+            previous_active_state: observed_state,
         };
     }
     InstallerError::InstallFailed {
         detail: message,
-        previous_active_state: default_state,
+        previous_active_state: observed_state,
     }
+}
+
+pub fn classify_error(err: &anyhow::Error) -> InstallerError {
+    // P1-N18: Never fabricate PreviousActiveState::Preserved when active binding state was not verified.
+    classify_error_with_state(err, PreviousActiveState::Unknown)
 }
 
 pub fn emit(json: bool, event: &str, mut fields: Value) {
@@ -242,7 +271,29 @@ mod tests {
         assert_eq!(sig.code(), "SIGNATURE_INVALID");
         assert_eq!(sig.taxonomy_code(), "installer.signature_invalid");
         assert!(!sig.recoverable());
-        assert_eq!(sig.previous_active_state(), PreviousActiveState::Preserved);
+        // P1-N18: Unobserved errors MUST report Unknown, never fabricated Preserved!
+        assert_eq!(sig.previous_active_state(), PreviousActiveState::Unknown);
+
+        assert_eq!(
+            resolve_previous_active_state(None, Ok(None), false),
+            PreviousActiveState::Absent
+        );
+        assert_eq!(
+            resolve_previous_active_state(Some("sha_old"), Ok(Some("sha_old")), false),
+            PreviousActiveState::Preserved
+        );
+        assert_eq!(
+            resolve_previous_active_state(Some("sha_old"), Ok(Some("sha_old")), true),
+            PreviousActiveState::Restored
+        );
+        assert_eq!(
+            resolve_previous_active_state(Some("sha_old"), Ok(Some("sha_new")), false),
+            PreviousActiveState::Replaced
+        );
+        assert_eq!(
+            resolve_previous_active_state(Some("sha_old"), Err(()), false),
+            PreviousActiveState::Unknown
+        );
 
         let typed = InstallerError::SelfCheckFailed {
             detail: "ecc crashed".into(),

@@ -114,11 +114,31 @@ fn check(cfg: &Config, r: &Record, cmd: &str, args: &[&str]) -> Result<Vec<u8>> 
     );
     Ok(out.stdout)
 }
-/// ADR-D7 strict 7-field `ecc version --json` contract validator.
+/// ADR-D7 strict 7-field `ecc version --json` contract validator (P1-N18: rejects any extra keys!).
 pub fn validate_ecc_version_contract(version: &Value, snap: &Snapshot) -> Result<()> {
+    const ALLOWED_KEYS: [&str; 7] = [
+        "schema_version",
+        "version",
+        "commit",
+        "cli_protocol_version",
+        "workspace_schema_version",
+        "pdk_schema",
+        "supported_pdk_profiles",
+    ];
     let obj = version
         .as_object()
         .context("PROTOCOL_MISMATCH: ecc version --json must be a JSON object")?;
+    for key in obj.keys() {
+        ensure!(
+            ALLOWED_KEYS.contains(&key.as_str()),
+            "PROTOCOL_MISMATCH: unexpected extra field '{key}' in ecc version --json"
+        );
+    }
+    ensure!(
+        obj.len() == ALLOWED_KEYS.len(),
+        "PROTOCOL_MISMATCH: ecc version --json must contain exactly 7 frozen ADR-D7 fields, got {}",
+        obj.len()
+    );
     ensure!(
         obj.get("schema_version").and_then(Value::as_u64) == Some(2),
         "PROTOCOL_MISMATCH: ecc version --json requires schema_version == 2"

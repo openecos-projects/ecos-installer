@@ -1,5 +1,14 @@
 {
   "schema_version": 1,
+  "repo_revisions": {
+    "ecos-studio/ecc": "f4d1f9fbe878eaaf21e936661dd60aca0d44dab6",
+    "ecos-studio/ecc-fe": "e27ac1205a42a052bc4714107bd264cec6d22661",
+    "mpc-user-kit": "5f19e52b0d601c4506dd9dc51454d441ddee6fd8",
+    "ecos-agent": "9c0a14e4bf73b8d232a3fc4dd21c5c862ae58a97",
+    "ecc_web": "42065f687a5ba87879537ee015f79bc0ae6b1179",
+    "ecos-factory": "a474059e2b66a87feb5c7e9a9426339d210248b6",
+    "ecos-studio": "5940842819b2c138ca2ba0f7440ec8330a7ba1b5"
+  },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
     "ecc_web/contracts/ai-provider-errors.v1.json": "e978a047c9315aaa8d6319612444be3ecd3ccf481da3764b4b0125a13bac23a4",
@@ -7,6 +16,7 @@
     "ecc_web/contracts/quota-errors.v1.json": "7d83dd10e78d697cb3065e839592a4dd788c1c70741f82cc54cbdcad27b1e9b3",
     "ecos-agent/contracts/diagnostic-playbook-routing.v1.json": "54b996fe62465d3d73b77de709f794ff8ea8878679cf7821937ab0a835b2c946",
     "ecos-agent/contracts/mcp-errors.v1.json": "e65fd910f5363ef68faa5a0b1b1d23a2d89a4cab409df2ced12ad8116be18f12",
+    "ecos-agent/contracts/mcp_contract.v1.json": "ce0c8fe00973a6de6a5efe72cbbecea0405c9a9b154c21f5d4acfc2bf564a382",
     "ecos-factory/packages/eda-contract/errors.v1.json": "35301ebb0284e71a3b386b6d3dae87bc750b28fb060c186cf816b7a831efe253",
     "ecos-installer/contracts/core/domain-slice.v1.schema.json": "6c61dea64f214a33e68d67069e12848f2f0465658c80bed67f14a77626c80a24",
     "ecos-installer/contracts/core/error-envelope.v1.schema.json": "6a7ea74d9db9ffc79940b5da9da7840b4a95c450f45c76caa9f9de2691a16642",
@@ -14,6 +24,13 @@
     "ecos-installer/contracts/core/taxonomy.v1.json": "f80f17a427a8600deaa9f2899c8cd699ef803a040163912fb9f12d6a12722ba5",
     "ecos-installer/contracts/installer/errors.v1.json": "f755c87bd37904f007071f53cc47b8713e059100bb2915408c209635585bcbb0",
     "ecos-studio/ecc-fe/contracts/fe-errors.v1.json": "4637af19766b4d49910c7b8ef5e7ca3e8ba1944f99236c2a112de82319446966",
+    "ecos-studio/ecc/chipcompiler/tools/ecc/tool.toml": "e1f44851584b5d550ef1722e2e628892379db0f88a838fbf547071a9dfc92567",
+    "ecos-studio/ecc/chipcompiler/tools/ecc_dreamplace/tool.toml": "1b2b95895b12b8f98f5b148844dfbece8f2b91f26ccae3754636a6adddfeea72",
+    "ecos-studio/ecc/chipcompiler/tools/ecc_sizer/tool.toml": "95a4519a44f0b931746a5c641a564cc649666301236c2378064620f64d20bd1e",
+    "ecos-studio/ecc/chipcompiler/tools/kepler_formal/tool.toml": "9bf56ecb5fae9d072b5f2de914912064af34e801f5e68e4a61f943fd1c6db7ba",
+    "ecos-studio/ecc/chipcompiler/tools/klayout_tool/tool.toml": "87a7b8f334f92d93204ddab74391294ffcbdaaa506770bd0989b17afabcf8a18",
+    "ecos-studio/ecc/chipcompiler/tools/tool-index.v1.json": "00b0fdf24dcc362a6937b7f8d8655201965f51e5cca36da6059bc33e3b28fb90",
+    "ecos-studio/ecc/chipcompiler/tools/yosys/tool.toml": "dae0ae249850208f3aed56434005caff352393113ba253a4e695ca573f869426",
     "ecos-studio/ecc/contracts/artifact-manifest.v1.schema.json": "376db0ea01fe09441cab4ca8b92cfd5b263f5788c34878823b379eb300422ae8",
     "ecos-studio/ecc/contracts/diagnostic.v2.schema.json": "5a1c839f0dcba98e48792692e2be0cc486ad0d684e17c11746518e3aeb076f24",
     "ecos-studio/ecc/contracts/eda-errors.v1.json": "ec74adaa181b34340048f0fe6b469c9fe35be946553f63bb58b95e81f3dc82ec",
