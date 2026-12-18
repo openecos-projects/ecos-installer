@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "core_version": "1.0.0",
+  "categories": [
+    "validation",
+    "domain_gate",
+    "tool_crash",
+    "resource",
+    "concurrency",
+    "contract",
+    "auth_security",
+    "quota",
+    "external_dependency",
+    "engine_internal"
+  ],
+  "namespace_owners": {
+    "operation": { "owner": "ecos-installer/contracts/core", "visibility": "public" },
+    "validation": { "owner": "ecos-installer/contracts/core", "visibility": "public" },
+    "resource": { "owner": "ecos-installer/contracts/core", "visibility": "public" },
+    "workspace": { "owner": "ecos-installer/contracts/core", "visibility": "public" },
+    "diagnostic": { "owner": "ecos-installer/contracts/core", "visibility": "public" },
+    "installer": { "owner": "ecos-installer", "visibility": "public" },
+    "toolchain": { "owner": "ecos-installer", "visibility": "public" },
+    "synthesis": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "floorplan": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "macro": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "placement": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "cts": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "timing": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "routing": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "sta": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "rcx": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "drc": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "lvs": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "formal": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "pdk": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "artifact": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "tool": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "step": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "engine": { "owner": "ecos-studio/ecc", "visibility": "public" },
+    "frontend": { "owner": "ecos-studio/ecc-fe", "visibility": "public" },
+    "simulation": { "owner": "ecos-studio/ecc-fe", "visibility": "public" },
+    "mpc": { "owner": "mpc-user-kit", "visibility": "public" },
+    "mcp": { "owner": "ecos-agent", "visibility": "public" },
+    "agent": { "owner": "ecos-agent", "visibility": "public" },
+    "desktop": { "owner": "ecos-studio/ecos", "visibility": "public" },
+    "viewer": { "owner": "ecos-studio/ecos", "visibility": "public" },
+    "ai.provider": { "owner": "ecc_web", "visibility": "public" },
+    "ai.managed": { "owner": "ecc_web", "visibility": "commercial" },
+    "worker": { "owner": "ecc_web", "visibility": "commercial" },
+    "sandbox": { "owner": "ecc_web", "visibility": "commercial" },
+    "database": { "owner": "ecc_web", "visibility": "commercial" },
+    "storage": { "owner": "ecc_web", "visibility": "commercial" },
+    "platform": { "owner": "ecc_web", "visibility": "commercial" },
+    "quota": { "owner": "ecc_web", "visibility": "commercial" },
+    "auth": { "owner": "ecc_web", "visibility": "commercial" },
+    "factory": { "owner": "ecos-factory", "visibility": "commercial" }
+  },
+  "core_codes": {
+    "operation.cancelled": {
+      "category": "concurrency",
+      "default_severity": "warning",
+      "retry_mode": "after_reset",
+      "summary_en": "Operation was cancelled before completion.",
+      "summary_zh": "操作在完成前已被取消。"
+    },
+    "operation.compilation_failed": {
+      "category": "domain_gate",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "cli_exit_code": 1,
+      "summary_en": "Chip compilation failed with one or more domain diagnostics.",
+      "summary_zh": "芯片编译失败，请查看关联诊断详情。"
+    },
+    "validation.invalid_input": {
+      "category": "validation",
+      "default_severity": "error",
+      "retry_mode": "with_changes",
+      "http_status": 400,
+      "cli_exit_code": 2,
+      "summary_en": "Input arguments or payload failed validation.",
+      "summary_zh": "输入参数或请求体校验未通过。"
+    },
+    "resource.oom_killed": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "with_resources",
+      "cli_exit_code": 25,
+      "summary_en": "Execution was terminated by the kernel OOM killer.",
+      "summary_zh": "执行进程因内存耗尽被内核 OOM 终止。"
+    },
+    "resource.wall_timeout": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "with_resources",
+      "cli_exit_code": 124,
+      "summary_en": "Execution exceeded the job wall-clock deadline.",
+      "summary_zh": "任务执行超过墙钟时间上限。"
+    },
+    "resource.step_timeout": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "with_resources",
+      "cli_exit_code": 124,
+      "summary_en": "Step execution exceeded its allocated deadline.",
+      "summary_zh": "步骤执行超过允许的时间上限。"
+    },
+    "resource.startup_timeout": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "transient",
+      "cli_exit_code": 124,
+      "summary_en": "Execution failed to become ready before the startup deadline.",
+      "summary_zh": "执行器未在启动期限内完成就绪。"
+    },
+    "resource.host_protection": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "transient",
+      "summary_en": "Execution was evicted by host resource protection.",
+      "summary_zh": "宿主机资源保护策略驱逐了当前执行任务。"
+    },
+    "resource.storage_reservation_failed": {
+      "category": "resource",
+      "default_severity": "error",
+      "retry_mode": "with_resources",
+      "http_status": 507,
+      "summary_en": "Insufficient storage quota or space to reserve for this attempt.",
+      "summary_zh": "存储配额或可用空间不足，无法为本次执行预留空间。"
+    },
+    "workspace.busy": {
+      "category": "concurrency",
+      "default_severity": "error",
+      "retry_mode": "transient",
+      "http_status": 409,
+      "cli_exit_code": 20,
+      "summary_en": "Workspace is locked by another active writer.",
+      "summary_zh": "工作区正被其他活跃任务占用。"
+    },
+    "workspace.revision_conflict": {
+      "category": "concurrency",
+      "default_severity": "error",
+      "retry_mode": "after_reset",
+      "http_status": 409,
+      "cli_exit_code": 21,
+      "summary_en": "Expected workspace revision does not match current authoritative head.",
+      "summary_zh": "工作区版本与当前权威头冲突，请刷新后重试。"
+    },
+    "workspace.snapshot_in_use": {
+      "category": "concurrency",
+      "default_severity": "error",
+      "retry_mode": "transient",
+      "http_status": 409,
+      "summary_en": "A retired generation snapshot is still pinned by active readers.",
+      "summary_zh": "旧版快照仍被查看器占用，暂无法回收。"
+    },
+    "workspace.shared_write_unsafe": {
+      "category": "concurrency",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "http_status": 503,
+      "summary_en": "Shared filesystem mount does not support safe cross-host locking without a distributed mutex.",
+      "summary_zh": "共享文件系统挂载模式不支持跨主机安全锁且缺少分布式互斥保护，已拒绝写入。"
+    },
+    "workspace.contract_incompatible": {
+      "category": "contract",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "http_status": 409,
+      "cli_exit_code": 23,
+      "summary_en": "Workspace schema version is incompatible with this ECC build; original files were left untouched.",
+      "summary_zh": "工作区 Schema 版本与当前 ECC 不兼容，已拒绝写入并保留原始文件供重建。"
+    },
+    "diagnostic.contract_invalid": {
+      "category": "contract",
+      "default_severity": "error",
+      "retry_mode": "never",
+      "summary_en": "Persisted diagnostic artifact failed schema validation.",
+      "summary_zh": "落盘的诊断文件结构损坏，未通过契约校验。"
+    }
+  }
+}

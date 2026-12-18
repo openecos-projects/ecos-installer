@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ecos.openecos.org/contracts/core/error-envelope.v1.schema.json",
+  "title": "EcosError",
+  "description": "Canonical cross-boundary operational error envelope for ECOS (Contract A).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "occurrence_id",
+    "code",
+    "category",
+    "retryable",
+    "retry_mode",
+    "message"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "occurrence_id": {
+      "type": "string",
+      "pattern": "^err_[A-Za-z0-9_-]{8,64}$"
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "validation",
+        "domain_gate",
+        "tool_crash",
+        "resource",
+        "concurrency",
+        "contract",
+        "auth_security",
+        "quota",
+        "external_dependency",
+        "engine_internal"
+      ]
+    },
+    "request_id": {
+      "type": ["string", "null"],
+      "maxLength": 128
+    },
+    "trace_id": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "retryable": {
+      "type": "boolean"
+    },
+    "retry_mode": {
+      "type": "string",
+      "enum": [
+        "never",
+        "transient",
+        "after_reset",
+        "with_changes",
+        "with_resources",
+        "reconcile_remote"
+      ]
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "message_key": {
+      "type": ["string", "null"],
+      "maxLength": 160
+    },
+    "field_errors": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "code", "message"],
+        "properties": {
+          "path": { "type": "string", "maxLength": 256 },
+          "code": { "type": "string", "maxLength": 128 },
+          "message": { "type": "string", "maxLength": 512 }
+        }
+      }
+    },
+    "details": {
+      "type": "object",
+      "maxProperties": 32,
+      "additionalProperties": {
+        "type": ["string", "number", "boolean", "null"]
+      }
+    },
+    "diagnostic": {
+      "$ref": "#/$defs/DiagnosticSummary"
+    }
+  },
+  "$defs": {
+    "DiagnosticSummary": {
+      "description": "Single-level domain diagnostic summary attached to synchronous operational failures. Recursive nesting is forbidden.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "occurrence_id",
+        "fingerprint",
+        "code",
+        "category",
+        "severity",
+        "confidence",
+        "origin",
+        "summary",
+        "outcome"
+      ],
+      "properties": {
+        "occurrence_id": {
+          "type": "string",
+          "pattern": "^diag_[A-Za-z0-9_-]{8,64}$"
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^v2:[0-9a-f]{32}$"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "validation",
+            "domain_gate",
+            "tool_crash",
+            "resource",
+            "concurrency",
+            "contract",
+            "auth_security",
+            "quota",
+            "external_dependency",
+            "engine_internal"
+          ]
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["info", "warning", "error", "blocker"]
+        },
+        "confidence": {
+          "type": "string",
+          "enum": ["confirmed", "likely", "unknown"]
+        },
+        "origin": {
+          "type": "string",
+          "enum": ["native", "runtime_fact", "unknown"]
+        },
+        "step_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "tool": {
+          "type": ["string", "null"],
+          "maxLength": 64
+        },
+        "rule_id": {
+          "type": ["string", "null"],
+          "maxLength": 128
+        },
+        "rule_maturity": {
+          "type": ["string", "null"],
+          "enum": ["experimental", "observed", "reviewed", "canonical", null]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "outcome": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["execution", "domain", "gate", "integrity"],
+          "properties": {
+            "execution": {
+              "type": "string",
+              "enum": ["completed", "failed", "crashed", "timed_out", "cancelled", "interrupted"]
+            },
+            "domain": {
+              "type": "string",
+              "enum": [
+                "passed",
+                "invalid_input",
+                "infeasible",
+                "violated",
+                "different",
+                "inconclusive",
+                "unsupported",
+                "unverified",
+                "unknown",
+                "not_applicable"
+              ]
+            },
+            "gate": {
+              "type": "string",
+              "enum": ["pass", "fail", "unknown", "not_evaluated"]
+            },
+            "integrity": {
+              "type": "string",
+              "enum": ["verified", "partial", "stale", "corrupt", "unverified"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

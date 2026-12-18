@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "domain": "installer",
+  "owner": "ecos-installer",
+  "slice_version": "1.0.0",
+  "requires_core": ">=1.0.0",
+  "visibility": "public",
+  "namespaces": ["installer", "toolchain"],
+  "codes": {
+    "installer.signature_invalid": {
+      "category": "auth_security",
+      "default_severity": "blocker",
+      "retry_mode": "never",
+      "summary_en": "Release manifest or artifact signature verification failed.",
+      "summary_zh": "发行清单或制品签名校验失败，已拒绝激活。"
+    },
+    "installer.noexec_mount": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "summary_en": "Target installation directory is mounted with noexec.",
+      "summary_zh": "目标安装目录位于 noexec 挂载点，无法运行工具链。"
+    },
+    "installer.self_check_failed": {
+      "category": "contract",
+      "default_severity": "blocker",
+      "retry_mode": "after_reset",
+      "summary_en": "Staged toolchain failed self-check; previous active binding was preserved.",
+      "summary_zh": "新安装工具链自检未通过，已禁止切换并保留原有活跃版本。"
+    },
+    "installer.disk_full": {
+      "category": "resource",
+      "default_severity": "blocker",
+      "retry_mode": "with_resources",
+      "summary_en": "Insufficient disk space while installing managed toolchain.",
+      "summary_zh": "安装受管工具链时磁盘空间不足。"
+    },
+    "toolchain.contract_incompatible": {
+      "category": "contract",
+      "default_severity": "blocker",
+      "retry_mode": "with_changes",
+      "cli_exit_code": 23,
+      "summary_en": "Toolchain version probe failed strict 7-field contract or PDK schema compatibility.",
+      "summary_zh": "工具链版本探测未满足严格 7 字段契约或 PDK Schema 兼容性要求。"
+    }
+  }
+}
