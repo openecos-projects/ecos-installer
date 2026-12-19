@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo_revisions": {
-    "ecos-studio/ecc": "154b4fdb89c78543d0fc12470d600a7f1b1d97c4",
+    "ecos-studio/ecc": "14c0f53f1802781dc519afbdf78dde94aabd7f29",
     "ecos-studio/ecc-fe": "e27ac1205a42a052bc4714107bd264cec6d22661",
     "mpc-user-kit": "5f19e52b0d601c4506dd9dc51454d441ddee6fd8",
-    "ecos-agent": "fbf5b0d07d39b1e45e9e64e0d5747c5d0651e10a",
-    "ecc_web": "17c84cc891da980ad0f6878a39ea1bcacbe08da1",
-    "ecos-factory": "b91da62ebd33972d2dd1f9ee0e8f8e34d02cd0aa",
-    "ecos-studio": "12a04f347f6c1c51fd93dc4e727fb0195db462cc"
+    "ecos-agent": "13ac11a572eb577994bc6a819a5f122c807f1032",
+    "ecc_web": "90b843ccffe61d81dfe2a65831b00103a299e28f",
+    "ecos-factory": "9a807002d092868668a63e38a84b00da56dcfe42",
+    "ecos-studio": "17b698e240551266439f895ef2e47e124682dcd0"
   },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
@@ -24,12 +24,12 @@
     "ecos-installer/contracts/core/taxonomy.v1.json": "b71f53d3e5c601ce6e30823d4f12b05eeb451ecaa263f55f23c42cb41090502b",
     "ecos-installer/contracts/installer/errors.v1.json": "f755c87bd37904f007071f53cc47b8713e059100bb2915408c209635585bcbb0",
     "ecos-studio/ecc-fe/contracts/fe-errors.v1.json": "4637af19766b4d49910c7b8ef5e7ca3e8ba1944f99236c2a112de82319446966",
-    "ecos-studio/ecc/chipcompiler/tools/ecc/tool.toml": "e1f44851584b5d550ef1722e2e628892379db0f88a838fbf547071a9dfc92567",
+    "ecos-studio/ecc/chipcompiler/tools/ecc/tool.toml": "598ea845c36d008c94c700becc91c7169c2dedf9d7cfce65c2cb30d735a3a50f",
     "ecos-studio/ecc/chipcompiler/tools/ecc_dreamplace/tool.toml": "1b2b95895b12b8f98f5b148844dfbece8f2b91f26ccae3754636a6adddfeea72",
-    "ecos-studio/ecc/chipcompiler/tools/ecc_sizer/tool.toml": "95a4519a44f0b931746a5c641a564cc649666301236c2378064620f64d20bd1e",
+    "ecos-studio/ecc/chipcompiler/tools/ecc_sizer/tool.toml": "72efe5ad10e9a3ba73f0ca6884bcfbc20d6fd3fd7f948271c4b268c2d8e93e9a",
     "ecos-studio/ecc/chipcompiler/tools/kepler_formal/tool.toml": "9bf56ecb5fae9d072b5f2de914912064af34e801f5e68e4a61f943fd1c6db7ba",
-    "ecos-studio/ecc/chipcompiler/tools/klayout_tool/tool.toml": "87a7b8f334f92d93204ddab74391294ffcbdaaa506770bd0989b17afabcf8a18",
-    "ecos-studio/ecc/chipcompiler/tools/tool-index.v1.json": "00b0fdf24dcc362a6937b7f8d8655201965f51e5cca36da6059bc33e3b28fb90",
+    "ecos-studio/ecc/chipcompiler/tools/klayout_tool/tool.toml": "d509c78bd4bf4d49f2a680ac4f951b12c07f9dd7572f53d171c97f128cdc9103",
+    "ecos-studio/ecc/chipcompiler/tools/tool-index.v1.json": "dbeec9e32b7906311e0c7cd4e1048bdc600be2ccb36743b54e3b5f2ce8c32853",
     "ecos-studio/ecc/chipcompiler/tools/yosys/tool.toml": "dae0ae249850208f3aed56434005caff352393113ba253a4e695ca573f869426",
     "ecos-studio/ecc/contracts/artifact-manifest.v1.schema.json": "376db0ea01fe09441cab4ca8b92cfd5b263f5788c34878823b379eb300422ae8",
     "ecos-studio/ecc/contracts/diagnostic.v2.schema.json": "5d86ec50d5167b17c2e4b8672f419ff680eeb1dc7fad963fb883b99db2a28806",
@@ -40,7 +40,7 @@
     "ecos-studio/ecc/contracts/repro-manifest.v1.schema.json": "d676e594f86782185741814b1d3d7c17ee39e743346fe96ca6523c13ee44e6a9",
     "ecos-studio/ecc/contracts/tool-manifest.v1.schema.json": "86bbe3628f76c74e917907e812e3c889f433fada0cdbd1247608570486383af0",
     "ecos-studio/ecc/contracts/tool-result.v1.schema.json": "f38954fb4a1dc0924ac9f1977ea137f6ad02f5ab0c097c62303c9bd5b76e9e6f",
-    "ecos-studio/ecos/gui/contracts/desktop-errors.v1.json": "050a3bc101ea3fafcde1a4b59f46f1132700600ad0ad117d87dcc2c14fe98e8f",
+    "ecos-studio/ecos/gui/contracts/desktop-errors.v1.json": "ab1e3b4af666c68e3c9d825cf685676e9692043bf820b7d03b68383073886bbe",
     "ecos-studio/ecos/gui/contracts/viewer-errors.v1.json": "35b91a0cf42449862d3ef55bfb6fe3445129163e618670d21ba3e46259860b57",
     "mpc-user-kit/contracts/mpc-errors.v1.json": "8dc715ef9a3d07e06ec88a2bf5f0afc0591f0cdb1c52b008c8b09c135363b185"
   }
