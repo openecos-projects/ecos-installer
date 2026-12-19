@@ -1,7 +1,7 @@
 use crate::{
     cli::Pdk,
     config::{persistent, Config},
-    contract::Snapshot,
+    contract::{self, Snapshot},
     exec, install,
     materialize::{self, Layer, View},
     mirror::Routes,
@@ -102,15 +102,9 @@ pub fn layers(s: &Snapshot, r: &mut Record) -> Result<()> {
 }
 
 pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
-    let product = match &op {
-        Pdk::Add { profile, .. } | Pdk::Status { profile } | Pdk::Import { profile, .. } => {
-            *profile
-        }
-    };
-    let current = profile::active(cfg, product)?;
     match op {
-        Pdk::Status { .. } => {
-            let mut result = current
+        Pdk::Status { profile } => {
+            let mut result = profile::active(cfg, profile)?
                 .map(|r| r.result())
                 .unwrap_or(json!({"ok":true,"pdk_root":null}));
             result["registry"] = crate::legacy::registry(cfg)?;
@@ -119,8 +113,9 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
         Pdk::Import {
             dir,
             shared_readonly,
-            ..
+            profile: product,
         } => {
+            let current = profile::active(cfg, product)?;
             let root = dir.canonicalize()?;
             persistent(&root)?;
             materialize::verify_external(&root)?;
@@ -141,15 +136,25 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
                 rec.pdk_profile.get_or_insert(STANDARD.into());
                 rec.bind(cfg)?;
                 exec::self_check(cfg, &rec, &snap).context("SELF_CHECK_FAILED")?;
-                profile::activate(cfg, product, &rec)?;
+                profile::activate(cfg, product, &rec, None)?;
                 cfg.emit("complete", rec.result());
             } else {
                 profile::register(cfg, entry.clone())?;
                 cfg.emit("complete", entry);
             }
         }
-        Pdk::Add { tier, corner, .. } => {
-            let mut r = current.context("install a snapshot first")?;
+        Pdk::Add {
+            tier,
+            corner,
+            expected_binding,
+            profile: product,
+        } => {
+            let expected_binding = expected_binding.as_deref();
+            if let Some(expected) = expected_binding {
+                contract::digest(expected)?;
+            }
+            let mut r = profile::active_checked(cfg, product, expected_binding)?
+                .context("install a snapshot first")?;
             ensure!(corner.is_none() || tier == "ccs", "--corner applies to ccs");
             let routes = Routes::load(cfg)?;
             let snap = routes.snapshot(cfg, &r.snapshot_digest, &r.channel)?;
@@ -185,7 +190,7 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
                 r,
                 product,
                 Default::default(),
-                install::Mode::Install,
+                install::Mode::Install(expected_binding),
             )?;
         }
     }

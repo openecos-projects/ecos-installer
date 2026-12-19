@@ -81,6 +81,9 @@ impl Product {
 
 #[derive(Args)]
 pub struct Target {
+    /// Require this exact signed snapshot before planning or downloading
+    #[arg(long, value_name = "SHA256")]
+    pub expected_snapshot: Option<String>,
     #[arg(long,value_parser=["alpha","stable","nightly"],conflicts_with="nightly")]
     pub channel: Option<String>,
     #[arg(long)]
@@ -122,6 +125,9 @@ impl Target {
 #[derive(Subcommand)]
 pub enum Pdk {
     Add {
+        /// Only extend the profile if this binding is still active
+        #[arg(long, value_name = "SHA256")]
+        expected_binding: Option<String>,
         #[arg(value_parser=["lite","standard","extra","full","ccs"])]
         tier: String,
         #[arg(long,value_parser=["ss","ff","tt","hvt","lvt","svt"])]

@@ -22,7 +22,7 @@ from envelope import (
     write,
 )
 from objects import fetch, freeze, hash_stream, prune, routes, transfer
-from snapshot import alpha_plan, compose, suite_lock
+from snapshot import alpha_plan, compose, prepare_slim, suite_lock
 
 GATES = (
     "synthesis",
@@ -233,20 +233,58 @@ def promote(site, files, config):
         fetch(url, expected)
 
 
-def publish(channel, site, root, key, assets, work, config, report):
+def publish(
+    channel,
+    site,
+    root,
+    key,
+    assets,
+    work,
+    config,
+    report,
+    *,
+    slim_yosys=None,
+    build_slim_yosys=False,
+):
     old, prev = previous(site, channel, root)
     registry = load(assets / "registry.json")
     plan = load(assets / "release.json") if channel == "nightly" else alpha_plan(registry)
+    if channel == "alpha" and any(item["tag"] == plan["tag"] for item in old.get("history", [])):
+        raise ValueError("release tag already bound")
     if channel == "alpha" and old and plan["tag"] == old["latest"]["tag"]:
         if (
             prev["provenance"]["registry_sha256"] != digest(registry)
             or plan["tools"]["ecc"]["commit"] != prev["compatibility"]["ecc_commit"]
         ):
             raise ValueError("release tag already bound to different inputs")
+        if slim_yosys or build_slim_yosys:
+            if "yosys" not in prev["provenance"]:
+                raise ValueError("release tag already bound to full OSS CAD Suite")
+            prior = prev["components"]["yosys"]
+            _, entry = prepare_slim(
+                suite_lock(plan["oss"]),
+                plan["oss"]["date"],
+                work,
+                config,
+                prior["license"],
+                slim_yosys,
+                build_slim_yosys,
+            )
+            if any(prior[k] != entry[k] for k in ("archive_sha256", "archive_name")):
+                raise ValueError("release tag already bound to different Yosys")
         snap = None
     else:
         snap = compose(
-            channel, registry, plan, prev, assets, work, config, load(assets / "licenses.json")
+            channel,
+            registry,
+            plan,
+            prev,
+            assets,
+            work,
+            config,
+            load(assets / "licenses.json"),
+            slim_yosys=slim_yosys,
+            build_slim_yosys=build_slim_yosys,
         )
     if snap is None:
         print("No component changes. Skipping dated release.")
@@ -313,7 +351,24 @@ def main():
     )
     parser.add_argument("--date")
     parser.add_argument("--sha256")
+    yosys = parser.add_mutually_exclusive_group()
+    yosys.add_argument(
+        "--slim-yosys",
+        type=Path,
+        metavar="ARCHIVE",
+        help="verified gzip archive alongside the trusted builder's provenance.json",
+    )
+    yosys.add_argument(
+        "--build-slim-yosys",
+        nargs="?",
+        type=Path,
+        const=True,
+        metavar="SOURCE",
+        help="build and verify from a local OSS CAD archive or fetch the locked archive",
+    )
     args = parser.parse_args()
+    if (args.slim_yosys or args.build_slim_yosys) and args.mode not in ("alpha", "nightly"):
+        parser.error("slim Yosys requires alpha or nightly")
     if args.mode in ("alpha", "nightly", "suite") and not args.apply:
         parser.error("object uploads require --apply")
     site = args.site
@@ -366,7 +421,18 @@ def main():
                 files = point(site, prev, old, root, key, renew=True)
             else:
                 report = Path("compliance")
-                files = publish(args.mode, site, root, key, args.assets, work, config, report)
+                files = publish(
+                    args.mode,
+                    site,
+                    root,
+                    key,
+                    args.assets,
+                    work,
+                    config,
+                    report,
+                    slim_yosys=args.slim_yosys,
+                    build_slim_yosys=args.build_slim_yosys,
+                )
                 if args.mode == "nightly" and files and files[0].parent.name == "snapshots":
                     dated_release(args.assets, report)
         if args.apply:

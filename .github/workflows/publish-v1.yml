@@ -79,6 +79,7 @@ jobs:
           printf '%s\n' "$LICENSES" > assets/licenses.json
           printf '%s\n' "$ROOT_JSON" > root.json
           flags=(--apply)
+          if [[ "$MODE" == alpha || "$MODE" == nightly ]]; then flags+=(--build-slim-yosys); fi
           if [[ "$MODE" == prune && "$PRUNE" != true ]]; then flags=(); fi
           python3 nix/scripts/publish.py "$MODE" --trust-root root.json --private "$key" --key-id "$KEY_ID" --quota-gib "$QUOTA_GIB" "${flags[@]}"
       - name: Archive acceptance and compliance evidence

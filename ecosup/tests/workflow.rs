@@ -8,6 +8,107 @@ use std::{
 use support::*;
 
 #[test]
+fn snapshot_pin_precedes_plan_and_downloads() {
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    let digest = hash(serde_json::to_vec(&snap).unwrap());
+    let events = h.run(&["install", "--expected-snapshot", &digest], true);
+    assert_eq!(events.last().unwrap()["snapshot_digest"], digest);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    h.snapshot(2, false);
+    fs::rename(h.path("data/objects/sha256"), h.path("backup")).unwrap();
+    for op in ["install", "resolve", "fetch"] {
+        let events = h.run(&[op, "--expected-snapshot", &digest], false);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["event"], "error");
+        assert_eq!(events[0]["code"], "SNAPSHOT_MISMATCH");
+        assert_eq!(events[0]["previous_active_preserved"], true);
+    }
+    let invalid = h.run(&["install", "--expected-snapshot", "bad"], false);
+    assert!(invalid[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("invalid sha256"));
+    assert_eq!(before, fs::read(active).unwrap());
+    assert_eq!(
+        fs::read_dir(h.path("data/objects/sha256")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn pdk_pin_requires_the_current_binding() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    h.run(&["install", "--pdk-profile", "lite"], true);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    let ptr: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    let add = |id: &str, ok| h.run(&["pdk", "add", "standard", "--expected-binding", id], ok);
+    let events = add(&"0".repeat(64), false);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "error");
+    assert_eq!(events[0]["code"], "BINDING_MISMATCH");
+    assert_eq!(events[0]["previous_active_preserved"], true);
+    assert!(add("bad", false)[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("invalid sha256"));
+    assert_eq!(before, fs::read(&active).unwrap());
+    let events = add(ptr["binding"].as_str().unwrap(), true);
+    assert_eq!(events.last().unwrap()["pdk_profile"], "ics55-9t-standard");
+    assert_ne!(before, fs::read(active).unwrap());
+}
+
+#[test]
+fn pdk_pin_rechecks_after_concurrent_activation() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+
+    let h = Home::new();
+    h.snapshot(1, false);
+    let active = h.path("state/active/cli.json");
+    h.run(&["install", "--pdk-profile", "full"], true);
+    let replacement = fs::read(&active).unwrap();
+    h.run(&["install", "--pdk-profile", "lite"], true);
+    let ptr: serde_json::Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
+
+    // Hold the activation lock until the child has planned against the lite binding.
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(h.path("state/locks/active-cli.lock"))
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let mut child = h
+        .cmd()
+        .args([
+            "--json",
+            "pdk",
+            "add",
+            "standard",
+            "--expected-binding",
+            ptr["binding"].as_str().unwrap(),
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut events = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap());
+    assert_eq!(events.next().unwrap()["event"], "plan");
+    fs::write(&active, &replacement).unwrap();
+    drop(lock);
+    let error = events.last().unwrap();
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(error["code"], "BINDING_MISMATCH");
+    assert_eq!(error["previous_active_preserved"], true);
+    assert_eq!(fs::read(active).unwrap(), replacement);
+}
+
+#[test]
 fn signed_channel_rollback_expiry_revocation_and_role_isolation() {
     let home = Home::new();
     let mut p = json!({"channel":"alpha","version":2,"published_at":"2026-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","min_ecosup_version":"0.1.0","latest":{}});

@@ -1,15 +1,19 @@
 """Resolve locked registry assets and CI builds to complete v1 snapshots."""
 
 import re
+import shutil
 import subprocess
+import sys
 import tarfile
+import tempfile
 from pathlib import Path
 from urllib.error import HTTPError
 
 import pdk
-from envelope import digest, now, stamp
-from objects import check, fetch, freeze, hash_stream, tree_hash
+from envelope import digest, load, now, stamp
+from objects import check, fetch, freeze, hash_stream, tree_info
 
+SLIM_TOOLS = Path(__file__).resolve().parents[2] / "tools/slim-yosys"
 BACKEND = ["ecc", "yosys", "ecc-sizer", "kepler-formal"]
 AGENT = ["ecos-agent"]
 FRONTEND = [
@@ -88,6 +92,15 @@ def fetch_locked(lock, expected, path, config):
     return fetch(lock["url"], expected, path)
 
 
+def fetch_component(lock, work, config):
+    path = work / lock["url"].split("/")[-1]
+    expected = {"archive_sha256": lock["sha256"]}
+    if "size" in lock:
+        expected["size"] = lock["size"]
+    fetch_locked(lock, expected, path, config)
+    return path
+
+
 def nightly_file(assets, cid, work):
     (path,) = assets.glob(PATTERNS[cid])
     with path.open("rb") as f:
@@ -109,9 +122,14 @@ def nightly_file(assets, cid, work):
     return path, prefix
 
 
-def component(path, prefix, version, commit, readonly, license_id):
+def component(path, prefix, version, commit, readonly, license_id, *, slim_receipt=None):
     with path.open("rb") as src:
+        if slim_receipt is not None and not src.peek(2).startswith(b"\x1f\x8b"):
+            raise ValueError("expected gzip slim Yosys archive")
         identity = hash_stream(src)
+    if slim_receipt is not None and any(slim_receipt.get(k) != v for k, v in identity.items()):
+        raise ValueError("slim Yosys archive identity mismatch")
+    tree, unpacked = tree_info(path, prefix, readonly)
     entry = dict(
         **identity,
         version=version,
@@ -119,15 +137,72 @@ def component(path, prefix, version, commit, readonly, license_id):
         read_only_data=readonly,
         archive_name=path.name,
         strip_prefix=prefix,
-        tree_sha256=tree_hash(path, prefix, readonly),
+        tree_sha256=tree,
         license=license_id,
     )
+    if slim_receipt is not None:
+        if any(
+            slim_receipt.get(k) != entry[k]
+            for k in ("tree_sha256", "strip_prefix", "read_only_data")
+        ):
+            raise ValueError("slim Yosys tree mismatch")
+        entry["unpacked_size"] = unpacked
     if commit:
         entry["commit"] = commit
     return entry
 
 
-def compose(channel, registry, plan, previous, assets, work, config, licenses):
+def prepare_slim(lock, version, work, config, license_id, archive, build):
+    stage = Path(tempfile.mkdtemp(dir=work))
+    if build:
+        if archive:
+            raise ValueError("choose either a prebuilt slim archive or a source archive")
+        source = fetch_component(lock, stage, config) if build is True else Path(build)
+        out = stage / "build"
+        subprocess.run(
+            [
+                sys.executable,
+                SLIM_TOOLS / "build_slim_yosys.py",
+                source,
+                out,
+                "--sha256",
+                lock["sha256"],
+            ],
+            check=True,
+        )
+        path = out / "slim-yosys.tar.gz"
+        receipt = load(out / "provenance.json")
+    else:
+        # Verify and freeze the same private copy, even if the caller replaces the input.
+        archive = Path(archive)
+        if not archive.name.endswith((".tar.gz", ".tgz")):
+            raise ValueError("expected gzip slim Yosys archive")
+        receipt = load(archive.with_name("provenance.json"))
+        path = stage / archive.name
+        shutil.copyfile(archive, path)
+
+    if receipt.get("source_archive_sha256") != lock["sha256"]:
+        raise ValueError("slim Yosys source does not match suite lock")
+    if not isinstance(receipt.get("component"), dict):
+        raise ValueError("missing slim Yosys component")
+    entry = component(path, "", version, None, False, license_id, slim_receipt=receipt["component"])
+    subprocess.run([sys.executable, SLIM_TOOLS / "verify_slim_yosys.py", path], check=True)
+    return path, entry
+
+
+def compose(
+    channel,
+    registry,
+    plan,
+    previous,
+    assets,
+    work,
+    config,
+    licenses,
+    *,
+    slim_yosys=None,
+    build_slim_yosys=False,
+):
     nightly = channel == "nightly"
     tag = plan["tag"]
     pattern = (
@@ -157,6 +232,7 @@ def compose(channel, registry, plan, previous, assets, work, config, licenses):
         sources[cid] = path
 
     sources = {}
+    yosys_source = None
     versions = {t["name"]: t["versions"][0] for t in registry["tools"]}
     for cid in BACKEND + FRONTEND + AGENT + (["ecos-studio"] if nightly else []):
         if nightly and cid in PATTERNS:
@@ -185,8 +261,17 @@ def compose(channel, registry, plan, previous, assets, work, config, licenses):
             selected = suite_lock(plan["oss"])
             if selected["sha256"] != lock["sha256"]:
                 lock = selected
+            if slim_yosys or build_slim_yosys:
+                sources[cid], components[cid] = prepare_slim(
+                    lock, version, work, config, licenses[cid], slim_yosys, build_slim_yosys
+                )
+                yosys_source = {
+                    "source_archive_sha256": lock["sha256"],
+                    "source_url": lock["url"],
+                    "source_version": version,
+                }
+                continue
         prefix = lock.get("strip_prefix", "")
-        name = lock["url"].split("/")[-1]
         prior = old.get(cid, {})
         if (
             prior.get("archive_sha256") == lock["sha256"]
@@ -196,11 +281,7 @@ def compose(channel, registry, plan, previous, assets, work, config, licenses):
         ):
             components[cid] = prior.copy()
             continue
-        path = work / name
-        expected = {"archive_sha256": lock["sha256"]}
-        if "size" in lock:
-            expected["size"] = lock["size"]
-        fetch_locked(lock, expected, path, config)
+        path = fetch_component(lock, work, config)
         emit(cid, path, prefix, version, tools["ecc"]["commit"] if cid == "ecc" else None)
 
     profiles = pdk.PROFILES["pdk_profiles"]
@@ -218,11 +299,12 @@ def compose(channel, registry, plan, previous, assets, work, config, licenses):
         obj["license"] = licenses["pdk" if cid in layers else cid]
     if (
         nightly
+        and previous.get("provenance", {}).get("yosys") == yosys_source
         and components.keys() == old.keys()
         and all(
             all(
                 obj.get(k) == old[cid].get(k)
-                for k in ("archive_sha256", "strip_prefix", "commit", "license")
+                for k in ("archive_name", "archive_sha256", "strip_prefix", "commit", "license")
             )
             for cid, obj in components.items()
         )
@@ -244,6 +326,8 @@ def compose(channel, registry, plan, previous, assets, work, config, licenses):
         else previous.get("provenance", {}).get("ecc_ci_run_id"),
         "registry_sha256": digest(registry),
     }
+    if yosys_source:
+        provenance["yosys"] = yosys_source
     default = pdk.PROFILES["default_pdk_profile"]
     return {
         "schema_version": 1,

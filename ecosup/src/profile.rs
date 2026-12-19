@@ -91,11 +91,29 @@ impl Record {
     }
 }
 pub fn active(cfg: &Config, product: Product) -> Result<Option<Record>> {
+    active_checked(cfg, product, None)
+}
+
+pub fn active_checked(
+    cfg: &Config,
+    product: Product,
+    expected: Option<&str>,
+) -> Result<Option<Record>> {
     let ptr = cfg.state.join(format!("active/{}.json", product.name()));
     if !ptr.try_exists()? {
+        if let Some(expected) = expected {
+            anyhow::bail!("BINDING_MISMATCH expected {expected}, no active profile");
+        }
         return Ok(None);
     }
     let pointer: Value = store::read(&ptr)?;
+    if let Some(expected) = expected {
+        ensure!(
+            pointer["binding"] == expected,
+            "BINDING_MISMATCH expected {expected}, got {}",
+            pointer["binding"]
+        );
+    }
     let id = pointer["binding"].as_str().context("binding")?;
     contract::digest(id)?;
     // Check the exact bytes written by activate, including pre-Agent records without the new flags.
@@ -168,7 +186,11 @@ pub fn activate_unlocked(cfg: &Config, product: Product, r: &Record) -> Result<(
     )
 }
 
-pub fn activate(cfg: &Config, product: Product, r: &Record) -> Result<()> {
+pub fn activate(cfg: &Config, product: Product, r: &Record, expected: Option<&str>) -> Result<()> {
     let _guard = cfg.lock(&format!("active-{}", product.name()))?;
+    // Downloads and self-checks can race another activation.
+    if expected.is_some() {
+        active_checked(cfg, product, expected)?;
+    }
     activate_unlocked(cfg, product, r)
 }

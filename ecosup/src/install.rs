@@ -1,7 +1,7 @@
 use crate::{
     cli::{Product, Target},
     config::{persistent, Config},
-    contract::{Component, Snapshot},
+    contract::{self, Component, Snapshot},
     crypto, downloader, exec, materialize,
     mirror::Routes,
     pdk,
@@ -15,19 +15,28 @@ use std::{
     path::PathBuf,
 };
 #[derive(PartialEq, Clone, Copy)]
-pub enum Mode {
+pub enum Mode<'a> {
     Resolve,
     Fetch,
-    Install,
+    Install(Option<&'a str>),
 }
 
 pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
+    if let Some(expected) = &target.expected_snapshot {
+        contract::digest(expected)?;
+    }
     let routes = Routes::load(cfg)?;
     let (digest, s) = routes.resolve(
         cfg,
         target.channel(),
         target.version.as_deref().or(target.nightly_tag.as_deref()),
     )?;
+    if let Some(expected) = target.expected_snapshot {
+        ensure!(
+            digest == expected,
+            "SNAPSHOT_MISMATCH expected {expected}, got {digest}"
+        );
+    }
     let profile = match target.profile {
         Product::Cli => format!("cli-{}", crypto::role(&s.channel)?),
         Product::Studio => format!("studio-{}", s.release_tag.trim_start_matches('v')),
@@ -310,19 +319,19 @@ pub fn execute(
             ensure_tree(cfg, routes, id, c, seeds.get(id))?;
         }
     }
-    if mode == Mode::Fetch {
+    let Mode::Install(expected_binding) = mode else {
         cfg.emit(
             "complete",
             json!({"ok":true,"snapshot_digest":r.snapshot_digest}),
         );
         return Ok(());
-    }
+    };
     if let Some(spec) = &r.view {
         r.pdk_root = Some(materialize::build(cfg, spec, false)?);
     }
     r.bind(cfg).context("SELF_CHECK_FAILED")?;
     exec::self_check(cfg, &r, s).context("SELF_CHECK_FAILED")?;
-    profile::activate(cfg, product, &r)?;
+    profile::activate(cfg, product, &r, expected_binding)?;
     cfg.emit("complete", r.result());
     Ok(())
 }

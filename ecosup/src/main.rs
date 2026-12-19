@@ -25,7 +25,7 @@ fn run(cfg: &Config, action: Action) -> Result<i32> {
     match action {
         Action::Resolve(t) => install::run(cfg, t, Mode::Resolve)?,
         Action::Fetch(t) => install::run(cfg, t, Mode::Fetch)?,
-        Action::Install(t) => install::run(cfg, t, Mode::Install)?,
+        Action::Install(t) => install::run(cfg, t, Mode::Install(None))?,
         Action::Pdk(op) => pdk::run(cfg, op)?,
         Action::List { all } => legacy::list(cfg, all)?,
         Action::Doctor {
