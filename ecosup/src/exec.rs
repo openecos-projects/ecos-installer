@@ -172,7 +172,9 @@ pub fn validate_ecc_version_contract(version: &Value, snap: &Snapshot) -> Result
     ensure!(
         obj.get("supported_pdk_profiles")
             .and_then(Value::as_array)
-            .is_some_and(|arr| arr.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty()))),
+            .is_some_and(|arr| arr
+                .iter()
+                .all(|v| v.as_str().is_some_and(|s| !s.is_empty()))),
         "PROTOCOL_MISMATCH: supported_pdk_profiles must be an array of non-empty strings"
     );
     for (reported, expected) in [

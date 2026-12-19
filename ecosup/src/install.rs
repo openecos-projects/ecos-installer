@@ -140,9 +140,7 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
     // P1-N18: Capture FULL canonical binding identity (snapshot_digest + profile + trees + view + pdk_root + env)
     // before mutating, and under the active-profile lock roll back ONLY if active drifted to OUR attempted binding
     // or became corrupt/absent (NEVER overwrite a different concurrent installer's newer valid binding!).
-    let before_active_id = old
-        .as_ref()
-        .and_then(|prev| profile::binding_id(prev).ok());
+    let before_active_id = old.as_ref().and_then(|prev| profile::binding_id(prev).ok());
     let attempted_snapshot_digest = r.snapshot_digest.clone();
     let attempted_profile = r.profile.clone();
     if let Err(err) = execute(cfg, &routes, &s, r, target.profile, seeds, mode) {
@@ -155,11 +153,7 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
             let after_active_rec = profile::active(cfg, target.profile);
             after_active = after_active_rec
                 .as_ref()
-                .map(|opt| {
-                    opt.as_ref()
-                        .map(|rec| profile::binding_id(rec))
-                        .transpose()
-                })
+                .map(|opt| opt.as_ref().map(|rec| profile::binding_id(rec)).transpose())
                 .map_err(|_| ())
                 .and_then(|inner| inner.map_err(|_| ()));
             if let (Some(prev_rec), Some(prev_id)) = (old.as_ref(), before_active_id.as_deref()) {
@@ -198,9 +192,9 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
             },
             rolled_back,
         );
-        return Err(anyhow::Error::new(crate::events::classify_error_with_state(
-            &err, observed,
-        )));
+        return Err(anyhow::Error::new(
+            crate::events::classify_error_with_state(&err, observed),
+        ));
     }
     Ok(())
 }

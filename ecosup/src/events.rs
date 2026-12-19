@@ -88,7 +88,10 @@ impl InstallerError {
     }
 
     pub fn recoverable(&self) -> bool {
-        !matches!(self, Self::SignatureInvalid { .. } | Self::ProtocolMismatch { .. })
+        !matches!(
+            self,
+            Self::SignatureInvalid { .. } | Self::ProtocolMismatch { .. }
+        )
     }
 
     pub fn previous_active_state(&self) -> PreviousActiveState {
@@ -302,7 +305,10 @@ mod tests {
         let wrapped = anyhow::Error::new(typed);
         let classified = classify_error(&wrapped);
         assert_eq!(classified.code(), "SELF_CHECK_FAILED");
-        assert_eq!(classified.previous_active_state(), PreviousActiveState::Restored);
+        assert_eq!(
+            classified.previous_active_state(),
+            PreviousActiveState::Restored
+        );
         assert!(classified.previous_active_state().is_preserved());
         assert!(!PreviousActiveState::Replaced.is_preserved());
         assert!(!PreviousActiveState::Absent.is_preserved());
