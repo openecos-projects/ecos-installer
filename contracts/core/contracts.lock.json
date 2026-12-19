@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo_revisions": {
-    "ecos-studio/ecc": "d96e2d56e373144dfbe2c9c50bacb59dc7b03b5f",
+    "ecos-studio/ecc": "6b0ce1a5944a19bd4f8c6a7f001967d1e46929ff",
     "ecos-studio/ecc-fe": "e27ac1205a42a052bc4714107bd264cec6d22661",
     "mpc-user-kit": "5f19e52b0d601c4506dd9dc51454d441ddee6fd8",
-    "ecos-agent": "eb85bc3d29d2538807dfe149f2e822d2d0cbb1f4",
-    "ecc_web": "9c3b66b549dde8ef1f5d34877ccde49406b51c0f",
+    "ecos-agent": "d3c7405d83cf32c118f8305dc2a20781781bd075",
+    "ecc_web": "bcbc2b912ba3c9073b673fb4cae190ef79c445a9",
     "ecos-factory": "e0ad3264195ede68b42730179e5e3c8c224e7e69",
-    "ecos-studio": "091d14e353913db7ef52c60750761250e65834d2"
+    "ecos-studio": "16fe6649338fa439a246a49e63973205b2b80df4"
   },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
@@ -16,7 +16,7 @@
     "ecc_web/contracts/quota-errors.v1.json": "7d83dd10e78d697cb3065e839592a4dd788c1c70741f82cc54cbdcad27b1e9b3",
     "ecos-agent/contracts/diagnostic-playbook-routing.v1.json": "54b996fe62465d3d73b77de709f794ff8ea8878679cf7821937ab0a835b2c946",
     "ecos-agent/contracts/mcp-errors.v1.json": "e65fd910f5363ef68faa5a0b1b1d23a2d89a4cab409df2ced12ad8116be18f12",
-    "ecos-agent/contracts/mcp_contract.v1.json": "ce0c8fe00973a6de6a5efe72cbbecea0405c9a9b154c21f5d4acfc2bf564a382",
+    "ecos-agent/contracts/mcp_contract.v1.json": "7081aee058dfe10503856d019c6df0598101c4630aceb77a51062fd0e8ffe52a",
     "ecos-factory/packages/eda-contract/errors.v1.json": "35301ebb0284e71a3b386b6d3dae87bc750b28fb060c186cf816b7a831efe253",
     "ecos-installer/contracts/core/domain-slice.v1.schema.json": "6c61dea64f214a33e68d67069e12848f2f0465658c80bed67f14a77626c80a24",
     "ecos-installer/contracts/core/error-envelope.v1.schema.json": "6a7ea74d9db9ffc79940b5da9da7840b4a95c450f45c76caa9f9de2691a16642",
