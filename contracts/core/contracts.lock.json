@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo_revisions": {
-    "ecos-studio/ecc": "14c0f53f1802781dc519afbdf78dde94aabd7f29",
+    "ecos-studio/ecc": "b51560f6df12cb30531786cb9c84041781356116",
     "ecos-studio/ecc-fe": "e27ac1205a42a052bc4714107bd264cec6d22661",
     "mpc-user-kit": "5f19e52b0d601c4506dd9dc51454d441ddee6fd8",
     "ecos-agent": "13ac11a572eb577994bc6a819a5f122c807f1032",
     "ecc_web": "90b843ccffe61d81dfe2a65831b00103a299e28f",
     "ecos-factory": "9a807002d092868668a63e38a84b00da56dcfe42",
-    "ecos-studio": "17b698e240551266439f895ef2e47e124682dcd0"
+    "ecos-studio": "5acc27831b6e1be726c33c138c53d6a21f4ed23f"
   },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
