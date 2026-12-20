@@ -25,6 +25,11 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
     if let Some(expected) = &target.expected_snapshot {
         contract::digest(expected)?;
     }
+    let before = if target.expected_snapshot.is_some() {
+        profile::pointer(cfg, target.profile)?
+    } else {
+        None
+    };
     let routes = Routes::load(cfg)?;
     let (digest, s) = routes.resolve(
         cfg,
@@ -32,10 +37,14 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
         target.version.as_deref().or(target.nightly_tag.as_deref()),
     )?;
     if let Some(expected) = target.expected_snapshot {
-        ensure!(
-            digest == expected,
-            "SNAPSHOT_MISMATCH expected {expected}, got {digest}"
-        );
+        if digest != expected {
+            return profile::pin_error(
+                cfg,
+                target.profile,
+                &before,
+                anyhow::anyhow!("SNAPSHOT_MISMATCH expected {expected}, got {digest}"),
+            );
+        }
     }
     let profile = match target.profile {
         Product::Cli => format!("cli-{}", crypto::role(&s.channel)?),
@@ -162,7 +171,7 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
             let after_active_rec = profile::active(cfg, target.profile);
             after_active = after_active_rec
                 .as_ref()
-                .map(|opt| opt.as_ref().map(|rec| profile::binding_id(rec)).transpose())
+                .map(|opt| opt.as_ref().map(profile::binding_id).transpose())
                 .map_err(|_| ())
                 .and_then(|inner| inner.map_err(|_| ()));
             if let (Some(prev_rec), Some(prev_id)) = (old.as_ref(), before_active_id.as_deref()) {

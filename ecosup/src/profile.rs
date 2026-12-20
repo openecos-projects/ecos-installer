@@ -1,8 +1,12 @@
-use crate::{cli::Product, config::Config, contract, crypto, materialize::View, store};
+use crate::{cli::Product, config::Config, contract, crypto, events, materialize::View, store};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Record {
@@ -25,6 +29,25 @@ pub struct Record {
 }
 pub const ECC_PATHS: &[&str] = &["ecc/ecc", "ecc", "bin/ecc"];
 
+fn riscv_prefix(bin: &Path) -> Result<String> {
+    let mut prefixes = Vec::new();
+    if bin.try_exists()? {
+        for entry in fs::read_dir(bin)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(name) = name.to_str() {
+                if name.starts_with("riscv") && name.ends_with("-gcc") && entry.path().is_file() {
+                    prefixes.push(name.trim_end_matches("gcc").to_owned());
+                }
+            }
+        }
+    }
+    Ok(prefixes
+        .into_iter()
+        .min()
+        .unwrap_or_else(|| "riscv64-unknown-elf-".into()))
+}
+
 impl Record {
     pub fn executable(&self, cfg: &Config, id: &str, paths: &[&str]) -> Result<PathBuf> {
         let digest = self
@@ -43,7 +66,11 @@ impl Record {
         self.env
             .insert("ECOS_SNAPSHOT_DIGEST".into(), self.snapshot_digest.clone());
         self.env.insert("ECOS_PROFILE".into(), self.profile.clone());
+        let trees = cfg.data.join("trees");
         for (id, var) in [
+            ("riscv-toolchain", "RISCV"),
+            ("riscv-toolchain", "RISCV_TOOLCHAIN"),
+            ("ecc-fe-soc-ysyx-am", "ECOS_FE_SOC_ROOT"),
             ("ecc-fe", "ECOS_FE_COMPILER_ROOT"),
             ("ecc-fe", "CHIPCOMPILER_ECC_FE_ROOT"),
             ("ecc-sizer", "CHIPCOMPILER_ECC_SIZER_ROOT"),
@@ -51,11 +78,42 @@ impl Record {
             ("kepler-formal", "CHIPCOMPILER_KEPLER_FORMAL_ROOT"),
         ] {
             if let Some(digest) = self.trees.get(id) {
-                self.env.insert(
-                    var.into(),
-                    store::text(&cfg.data.join("trees").join(digest))?.into(),
-                );
+                self.env
+                    .insert(var.into(), store::text(&trees.join(digest))?.into());
             }
+        }
+        if let Some(id) = self.trees.get("verilator") {
+            let root = trees.join(id).join("share/verilator");
+            if root.is_dir() {
+                self.env
+                    .insert("VERILATOR_ROOT".into(), store::text(&root)?.into());
+            }
+        }
+        if let Some(id) = self.trees.get("riscv-toolchain") {
+            self.env.insert(
+                "RISCV_PREFIX".into(),
+                riscv_prefix(&trees.join(id).join("bin"))?,
+            );
+        }
+        let resources = [
+            "ecc-fe-cpu-rtl",
+            "ecc-fe-soc-ysyx-am",
+            "ecc-fe-difftest-ref",
+            "ecc-fe-examples",
+        ]
+        .into_iter()
+        .filter_map(|id| self.trees.get(id))
+        .map(|digest| trees.join(digest))
+        .collect::<Vec<_>>();
+        if !resources.is_empty() {
+            let roots = std::env::join_paths(resources)?;
+            self.env.insert(
+                "ECOS_FE_RESOURCE_ROOTS".into(),
+                roots
+                    .into_string()
+                    .ok()
+                    .context("non UTF-8 resource path")?,
+            );
         }
         for (id, var, paths) in [
             ("ecc", "ECOS_ECC_BIN", ECC_PATHS),
@@ -94,28 +152,57 @@ pub fn active(cfg: &Config, product: Product) -> Result<Option<Record>> {
     active_checked(cfg, product, None)
 }
 
+pub fn pointer(cfg: &Config, product: Product) -> Result<Option<Value>> {
+    let path = cfg.state.join(format!("active/{}.json", product.name()));
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let ptr: Value = store::read(&path)?;
+    contract::digest(ptr["binding"].as_str().context("binding")?)?;
+    Ok(Some(ptr))
+}
+
+// Compare the actual pointer on both sides of the failed pin check. At commit
+// time this is the binding under the activation lock, even after a concurrent upgrade.
+pub fn pin_error<T>(
+    cfg: &Config,
+    product: Product,
+    before: &Option<Value>,
+    err: anyhow::Error,
+) -> Result<T> {
+    let after = pointer(cfg, product)?;
+    let state = events::resolve_previous_active_state(
+        before.as_ref().and_then(|p| p["binding"].as_str()),
+        Ok(after.as_ref().and_then(|p| p["binding"].as_str())),
+        false,
+    );
+    Err(events::classify_error_with_state(&err, state).into())
+}
+
 pub fn active_checked(
     cfg: &Config,
     product: Product,
     expected: Option<&str>,
 ) -> Result<Option<Record>> {
-    let ptr = cfg.state.join(format!("active/{}.json", product.name()));
-    if !ptr.try_exists()? {
-        if let Some(expected) = expected {
-            anyhow::bail!("BINDING_MISMATCH expected {expected}, no active profile");
-        }
-        return Ok(None);
-    }
-    let pointer: Value = store::read(&ptr)?;
+    let ptr = pointer(cfg, product)?;
     if let Some(expected) = expected {
-        ensure!(
-            pointer["binding"] == expected,
-            "BINDING_MISMATCH expected {expected}, got {}",
-            pointer["binding"]
-        );
+        let current = ptr.as_ref().and_then(|p| p["binding"].as_str());
+        if current != Some(expected) {
+            return pin_error(
+                cfg,
+                product,
+                &ptr,
+                anyhow::anyhow!(
+                    "BINDING_MISMATCH expected {expected}, got {}",
+                    current.unwrap_or("no active profile")
+                ),
+            );
+        }
     }
+    let Some(pointer) = ptr else {
+        return Ok(None);
+    };
     let id = pointer["binding"].as_str().context("binding")?;
-    contract::digest(id)?;
     // Check the exact bytes written by activate, including pre-Agent records without the new flags.
     let bytes = fs::read(cfg.state.join(format!("bindings/{id}.json")))?;
     ensure!(crypto::hash(&bytes) == id, "corrupt active binding");

@@ -189,7 +189,14 @@ impl Routes {
         out.retain(|(id, _)| seen.insert(id.clone()));
         let history = health(cfg)?;
         let now = chrono::Utc::now().timestamp_millis();
-        out.retain(|(id, _)| history[id]["retry_at"].as_i64().unwrap_or(0) <= now);
+        let candidates = out.clone();
+        let retry_at = |id: &str| history[id]["retry_at"].as_i64().unwrap_or(0);
+        out.retain(|(id, _)| retry_at(id) <= now);
+        if out.is_empty() && !candidates.is_empty() {
+            out = candidates;
+            out.sort_by_key(|(id, _)| retry_at(id));
+            return Ok(out);
+        }
         out.sort_by_key(|(id, _)| {
             std::cmp::Reverse(history[id]["last_success"].as_i64().unwrap_or(0))
         });
@@ -322,4 +329,34 @@ impl Routes {
 }
 pub fn backoff(attempt: u32) {
     std::thread::sleep(Duration::from_millis(150 << attempt.min(4)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Cli;
+    use clap::Parser;
+
+    #[test]
+    fn retry_earliest_expiry_only_if_every_mirror_is_cooling_down() {
+        let home = tempfile::tempdir().unwrap();
+        let args = Cli::parse_from([
+            "ecosup",
+            "--ecos-home",
+            home.path().to_str().unwrap(),
+            "--mirror",
+            "cn",
+            "install",
+        ]);
+        let cfg = Config::new(args.global).unwrap();
+        let routes = Routes::local();
+        record(&cfg, "cn-cnb", false, 600).unwrap();
+        let available = routes.plane(&cfg, false).unwrap();
+        assert_eq!(available, [("cn-oss".into(), OSS.into())]);
+        record(&cfg, "cn-oss", false, 60).unwrap();
+        assert_eq!(
+            routes.plane(&cfg, false).unwrap(),
+            [("cn-oss".into(), OSS.into()), ("cn-cnb".into(), CNB.into())]
+        );
+    }
 }

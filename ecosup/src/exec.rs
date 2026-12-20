@@ -71,6 +71,12 @@ fn command(cfg: &Config, r: &Record, cmd: &OsStr) -> Result<Command> {
         "ECOS_SLANG",
         "ECOS_VERILATOR",
         "ECOS_AGENT_BIN",
+        "VERILATOR_ROOT",
+        "RISCV",
+        "RISCV_TOOLCHAIN",
+        "RISCV_PREFIX",
+        "ECOS_FE_RESOURCE_ROOTS",
+        "ECOS_FE_SOC_ROOT",
     ] {
         c.env_remove(key);
     }

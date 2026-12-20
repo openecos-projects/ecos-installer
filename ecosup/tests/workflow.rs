@@ -24,6 +24,7 @@ fn snapshot_pin_precedes_plan_and_downloads() {
         assert_eq!(events[0]["event"], "error");
         assert_eq!(events[0]["code"], "SNAPSHOT_MISMATCH");
         assert_eq!(events[0]["previous_active_preserved"], true);
+        assert_eq!(events[0]["previous_active_state"], "preserved");
     }
     let invalid = h.run(&["install", "--expected-snapshot", "bad"], false);
     assert!(invalid[0]["message"]
@@ -51,6 +52,7 @@ fn pdk_pin_requires_the_current_binding() {
     assert_eq!(events[0]["event"], "error");
     assert_eq!(events[0]["code"], "BINDING_MISMATCH");
     assert_eq!(events[0]["previous_active_preserved"], true);
+    assert_eq!(events[0]["previous_active_state"], "preserved");
     assert!(add("bad", false)[0]["message"]
         .as_str()
         .unwrap()
@@ -105,6 +107,7 @@ fn pdk_pin_rechecks_after_concurrent_activation() {
     assert!(!child.wait().unwrap().success());
     assert_eq!(error["code"], "BINDING_MISMATCH");
     assert_eq!(error["previous_active_preserved"], true);
+    assert_eq!(error["previous_active_state"], "preserved");
     assert_eq!(fs::read(active).unwrap(), replacement);
 }
 
@@ -659,4 +662,109 @@ fn legacy_binding_and_snapshot_remain_usable_without_agent_suites() {
         assert!(err["message"].as_str().unwrap().contains(suite));
     }
     h.run(&["install"], true);
+}
+
+#[test]
+fn failed_pins_without_an_active_profile_report_absent() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let bad = "0".repeat(64);
+    for (args, code) in [
+        (
+            vec!["install", "--expected-snapshot", &bad],
+            "SNAPSHOT_MISMATCH",
+        ),
+        (
+            vec!["pdk", "add", "standard", "--expected-binding", &bad],
+            "BINDING_MISMATCH",
+        ),
+    ] {
+        let events = h.run(&args, false);
+        assert_eq!(events[0]["code"], code);
+        assert_eq!(events[0]["previous_active_state"], "absent");
+        assert_eq!(events[0]["previous_active_preserved"], false);
+    }
+}
+
+#[test]
+fn exec_exports_only_selected_simulation_resources() {
+    let h = Home::new();
+    let mut snap = h.snapshot(1, false);
+    let script = "#!/bin/sh\nexit 0\n";
+    snap["components"]["verilator"] = h.component(
+        false,
+        &[
+            ("bin/verilator", script),
+            ("share/verilator/include/file.h", ""),
+        ],
+    );
+    snap["components"]["riscv-toolchain"] = h.component(
+        false,
+        &[
+            ("bin/riscv64-elf-gcc", script),
+            ("bin/riscv32-unknown-elf-gcc/subdir", ""),
+            ("bin/riscv-gcc-ar", script),
+        ],
+    );
+    h.publish(2, &snap);
+    let keys = [
+        "VERILATOR_ROOT",
+        "RISCV",
+        "RISCV_TOOLCHAIN",
+        "RISCV_PREFIX",
+        "ECOS_FE_RESOURCE_ROOTS",
+        "ECOS_FE_SOC_ROOT",
+    ];
+    let environment = || {
+        let out = h
+            .cmd()
+            .envs(keys.map(|k| (k, "host")))
+            .args(["exec", "--", "env"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(key, _)| keys.contains(key))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let record = h
+        .run(&["install", "--with-agent", "--with-cpu-sim"], true)
+        .pop()
+        .unwrap();
+    let root = |name: &str| {
+        h.path("data/trees")
+            .join(record["trees"][name].as_str().unwrap())
+            .display()
+            .to_string()
+    };
+    let env = environment();
+    assert_eq!(
+        env["VERILATOR_ROOT"],
+        format!("{}/share/verilator", root("verilator"))
+    );
+    assert_eq!(env["RISCV"], root("riscv-toolchain"));
+    assert_eq!(env["RISCV_TOOLCHAIN"], env["RISCV"]);
+    assert_eq!(env["RISCV_PREFIX"], "riscv64-elf-");
+    assert_eq!(env["ECOS_FE_SOC_ROOT"], root("ecc-fe-soc-ysyx-am"));
+    assert_eq!(
+        env["ECOS_FE_RESOURCE_ROOTS"],
+        [
+            "ecc-fe-cpu-rtl",
+            "ecc-fe-soc-ysyx-am",
+            "ecc-fe-difftest-ref",
+            "ecc-fe-examples"
+        ]
+        .map(root)
+        .join(":")
+    );
+    h.run(&["install", "--ecc-only"], true);
+    assert!(environment().is_empty());
+    snap["components"]["riscv-toolchain"] = h.component(false, &[("bin/riscv64-elf-g++", script)]);
+    h.publish(3, &snap);
+    h.run(&["install", "--with-cpu-sim"], true);
+    assert_eq!(environment()["RISCV_PREFIX"], "riscv64-unknown-elf-");
 }
