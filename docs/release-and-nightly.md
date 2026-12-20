@@ -25,7 +25,8 @@ CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选
 2. 核对 `nix/scripts/mirrors.json` 中的公开地址和路由。大陆控面为 `cn-oss`，数据依次为 `cn-cnb`、`cn-oss`。海外控面为 `global-gh-pages`、`cn-oss`，数据依次为 `global-github`、`cn-oss`。主机须与实际仓库、OSS 桶及 CNB 仓库一致。普通客户端只访问静态 URL。CI 使用 gh 查询上游绿灯、下载构建和创建 Release。
 3. 在仓库变量中设置 `ECOS_TRUST_ROOT`，包含公钥集合与撤销列表。创建 `v1-alpha`、`v1-nightly`、`v1-mirrors`、`v1-prune` 和 `github-pages` 环境，限制生产分支，Alpha 及清理环境配置审批。前三者各自设置变量 `SIGNING_KEY_ID` 和环境秘密 `SIGNING_KEY_PEM`，仅授予对应前缀的写权限。构建作业拿不到签名密钥。Nightly 构建还需只读 `NIGHTLY_READ_TOKEN` 读取上游 Actions。
 4. 发布环境配置 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_ENDPOINT`，后者只填域名。原 Registry 工作流另需 `OSS_PUBLIC_BASE`。启用 CNB 时**无需自建中转网关**：在对应发布环境配置 `CNB_TOKEN`（CNB 访问令牌，需包含 `repo-release:rw` 权限）及仓库变量 `CNB_REPO`（默认 `ecoslab/ecos-installer`），`nix/scripts/cnb_api.py` 会直连官方 OpenAPI（`https://api.cnb.cool`）执行“查询/创建 `sha256-<digest>` Release → 申请 `overwrite=false, ttl=0` 预签名上传 URL → 流式无鉴权 PUT 上传 → 带 Bearer 令牌 `POST verify_url?ttl=0` 落库确认”；仅 `v1-prune` 清理环境执行附件与空 Release 删除。（如部署方有自建写网关，仍可通过设置可选 `CNB_WRITE_BASE` 覆盖。）CNB 权限未就绪时，先将 `nix/scripts/mirrors.json` 中 `cn-cnb.enabled` 设为 `false`，由阿里云 OSS 单独承担大陆数据。
-5. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再执行 Alpha 和首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，OSS 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 OSS 指针与分支内容一致。两端无跨服务事务，若 OSS 已更新而 Pages 失败，应暂停发布，验签 OSS 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
+5. 手工运行 `publish-ecosup.yml`。工作流使用 `v1-alpha` 环境，构建时嵌入 `ECOS_TRUST_ROOT`，校验静态链接与版本，生成 `ecosup-linux-x86_64` 和同名 `.sha256`。两个文件保存在 Actions 产物中，并发布到 OSS 和 Pages 的 `v1/bootstrap/`。确认两端校验通过后再分发引导脚本。
+6. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再执行 Alpha 和首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，OSS 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 OSS 指针与分支内容一致。两端无跨服务事务，若 OSS 已更新而 Pages 失败，应暂停发布，验签 OSS 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
 
 ## 信任、验签与轮换
 
@@ -42,6 +43,7 @@ openssl pkey -in nightly.pem -pubout -outform DER | tail -c 32 | openssl base64 
 ```json
 {
   "keys": {
+    "root-01": {"role":"root","public_key":"<root-public>"},
     "alpha-01": {"role":"stable","public_key":"<alpha-public>"},
     "nightly-01": {"role":"nightly","public_key":"<nightly-public>"},
     "mirrors-01": {"role":"mirrors","public_key":"<mirrors-public>"}

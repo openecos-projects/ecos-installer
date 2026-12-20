@@ -24,6 +24,7 @@ import objects
 import pdk
 import publish
 import snapshot
+from publish_bootstrap import publish_bootstrap
 
 
 def archive(files, mode="w:gz"):
@@ -42,6 +43,58 @@ def sha(data):
 
 def checksums(files):
     return "".join(f"{sha(data)}  {name}\n" for name, data in files.items()).encode()
+
+
+class BootstrapPublication(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.site = Path(tmp.name)
+        self.binary = self.site / "v1/bootstrap/ecosup-linux-x86_64"
+        self.binary.parent.mkdir(parents=True)
+        self.binary.write_bytes(b"bootstrap")
+        self.checksum = self.binary.with_suffix(".sha256")
+        self.checksum.write_bytes(f"{sha(b'bootstrap')}  {self.binary.name}\n".encode())
+
+    @patch("publish.transfer")
+    @patch("objects.urlopen")
+    def test_anonymous_readback_of_both_pages_files(self, request, transfer):
+        for corrupt in (None, self.binary, self.checksum):
+            writes = []
+
+            def upload(provider, key, path):
+                self.assertEqual(provider, "cn-oss")
+                self.assertEqual(self.site / key, path)
+                writes.append(path)
+
+            def download(url, timeout):
+                path = writes[-1]
+                self.assertEqual(
+                    url, "https://release.openecos.com/" + path.relative_to(self.site).as_posix()
+                )
+                data = io.BytesIO(b"corrupt" if path == corrupt else path.read_bytes())
+                data.status = 200
+                data.geturl = lambda: url
+                return data
+
+            transfer.side_effect = upload
+            request.side_effect = download
+            if corrupt:
+                with self.assertRaisesRegex(ValueError, "mismatch"):
+                    publish_bootstrap(self.site)
+            else:
+                publish_bootstrap(self.site)
+            self.assertEqual(
+                writes, [self.binary] if corrupt == self.binary else [self.binary, self.checksum]
+            )
+
+    @patch("publish.transfer")
+    def test_invalid_pair_fails_before_upload(self, transfer):
+        for data in (b"", b"changed"):
+            self.binary.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "invalid bootstrap"):
+                publish_bootstrap(self.site)
+        transfer.assert_not_called()
 
 
 class Publication(unittest.TestCase):
