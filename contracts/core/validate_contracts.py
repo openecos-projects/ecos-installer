@@ -109,17 +109,8 @@ KNOWN_FLOW_STEPS = {
     "gds_lvs",
 }
 
-# Gate 1 pinned legacy direct-subprocess call sites (no NEW bypasses ever permitted; shrink to 0).
-GATE1_LEGACY_CALLSITE_BASELINE = {
-    ("ecos-studio/ecc/chipcompiler/tools/yosys/runner.py", "run"),
-    ("ecos-studio/ecc/chipcompiler/tools/yosys/area/runner.py", "Popen"),
-    ("ecos-studio/ecc/chipcompiler/tools/yosys/builder.py", "popen"),
-    ("ecos-studio/ecc/chipcompiler/tools/yosys/utility.py", "run"),
-    ("ecos-studio/ecc/chipcompiler/tools/ecc_sizer/runner.py", "run"),
-    ("ecos-studio/ecc/chipcompiler/tools/kepler_formal/runner.py", "run"),
-    ("ecos-studio/ecc/chipcompiler/tools/klayout_tool/cli.py", "run"),
-    ("ecos-studio/ecc/chipcompiler/tools/klayout_tool/viewer.py", "run"),
-}
+# Gate 1 pinned legacy direct-subprocess call sites (shrunk from 12 -> 8 -> 0; zero bypasses permitted).
+GATE1_LEGACY_CALLSITE_BASELINE: set[tuple[str, str]] = set()
 
 CANONICAL_CODE_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?$")
 
