@@ -76,8 +76,9 @@ impl Protected {
         // planned trees directly, before a managed view has been built.
         if let Some(binding) = lease.get("binding") {
             let record: Record = if let Some(id) = binding.as_str() {
-                contract::digest(id)?;
-                store::read(&cfg.state.join(format!("bindings/{id}.json")))?
+                let r = profile::binding(cfg, id)?;
+                self.bindings.insert(id.to_owned());
+                r
             } else {
                 serde_json::from_value(binding.clone())?
             };
@@ -204,7 +205,11 @@ impl Sweep {
             }
         }
         if !self.dry_run {
-            fs::remove_dir_all(path)?;
+            if path.symlink_metadata()?.is_dir() {
+                fs::remove_dir_all(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
         }
         Ok(())
     }
@@ -223,6 +228,49 @@ impl Sweep {
             }
         }
         Ok(count)
+    }
+
+    fn state(&mut self, cfg: &Config, keep: &Protected) -> Result<usize> {
+        let mut bindings = 0;
+        for (dir, protected) in [
+            ("bindings", &keep.bindings),
+            ("installations", &keep.snapshots),
+        ] {
+            for path in json_files(&cfg.state.join(dir))? {
+                let Some(id) = path.file_stem().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                // Never sweep registry.json or other non-digest state files.
+                if contract::digest(id).is_ok()
+                    && !protected.contains(id)
+                    && path.symlink_metadata()?.is_file()
+                {
+                    self.remove(&path)?;
+                    if dir == "bindings" {
+                        bindings += 1;
+                    }
+                }
+            }
+        }
+        for path in json_files(&cfg.state.join("profiles"))? {
+            if path.symlink_metadata()?.is_file() {
+                let r: Record = store::read(&path)?;
+                if !keep.bindings.contains(&profile::binding_id(&r)?) {
+                    self.remove(&path)?;
+                }
+            }
+        }
+        Ok(bindings)
+    }
+
+    fn stale_entries(&mut self, dir: &Path, now: SystemTime) -> Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if stale(&entry.metadata()?, now) {
+                self.remove(&entry.path())?;
+            }
+        }
+        Ok(())
     }
 
     fn partials(&mut self, downloads: &Path, now: SystemTime) -> Result<usize> {
@@ -256,7 +304,26 @@ pub fn run(cfg: &Config, dry_run: bool, keep_recent: usize) -> Result<()> {
     let objects = cfg.data.join("objects/sha256");
     let downloads = cfg.cache.join("downloads");
     let leases = cfg.state.join("leases");
-    for root in [&trees, &views, &objects, &downloads, &leases] {
+    let staging = cfg.data.join(".staging");
+    let quarantine = cfg.data.join("quarantine");
+    let bindings = cfg.state.join("bindings");
+    let profiles = cfg.state.join("profiles");
+    let installations = cfg.state.join("installations");
+    for root in [
+        &trees,
+        &views,
+        &objects,
+        &downloads,
+        &leases,
+        &bindings,
+        &profiles,
+        &installations,
+        &staging,
+        &quarantine,
+    ] {
+        if root == &quarantine && !root.try_exists()? {
+            continue;
+        }
         ensure!(
             root.canonicalize()? == *root,
             "redirected GC directory {}",
@@ -266,7 +333,11 @@ pub fn run(cfg: &Config, dry_run: bool, keep_recent: usize) -> Result<()> {
 
     let mut keep = Protected::default();
     for product in [Product::Cli, Product::Studio] {
-        if let Some(r) = profile::active(cfg, product)? {
+        let ptr = profile::pointer(cfg, product)?;
+        if let Some(r) = profile::record_at(cfg, &ptr)? {
+            // Legacy records can serialize differently after applying defaults.
+            keep.bindings
+                .insert(profile::pointer_id(&ptr).context("binding")?.to_owned());
             keep.mark(&r)?;
         }
     }
@@ -298,12 +369,17 @@ pub fn run(cfg: &Config, dry_run: bool, keep_recent: usize) -> Result<()> {
         ..Default::default()
     };
     let mut result = json!({"ok":true, "dry_run":dry_run, "kept_bindings":keep.bindings.len(),
-        "removed_trees":0, "removed_views":0, "removed_objects":0, "removed_partials":0});
+        "removed_bindings":0, "removed_trees":0, "removed_views":0, "removed_objects":0, "removed_partials":0});
     if unreadable {
         // There is no safe way to infer which digests an unreadable lease pins.
         result["skipped"] = json!("unreadable lease");
     } else {
         keep.archives(cfg)?;
+        result["removed_bindings"] = json!(sweep.state(cfg, &keep)?);
+        sweep.stale_entries(&staging, now)?;
+        if quarantine.try_exists()? {
+            sweep.stale_entries(&quarantine, now)?;
+        }
         result["removed_trees"] = json!(sweep.store(&trees, &keep.trees)?);
         result["removed_views"] = json!(sweep.store(&views, &keep.views)?);
         result["removed_objects"] = json!(sweep.store(&objects, &keep.objects)?);

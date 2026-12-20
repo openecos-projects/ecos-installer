@@ -649,7 +649,16 @@ fn legacy_binding_and_snapshot_remain_usable_without_agent_suites() {
     save(&binding(&id), &old);
     ptr["binding"] = json!(id);
     save(&active, &ptr);
+    h.run(&["gc", "--keep-recent", "0"], true);
     let r = h.run(&["pdk", "status"], true).pop().unwrap();
+    assert_eq!(r["binding"], id);
+    assert!(h
+        .cmd()
+        .args(["exec", "--binding", &id, "--", "ecc", "version", "--json"])
+        .output()
+        .unwrap()
+        .status
+        .success());
     assert_eq!(r["with_agent"], false);
     assert_eq!(r["with_cpu_sim"], false);
     assert!(h
@@ -1166,4 +1175,73 @@ fn ecc_only_rejects_pdk_add_until_toolchain_installed() {
     assert_eq!(error["previous_active_state"], "preserved");
     h.run(&["install", "--with-toolchain"], true);
     h.run(&["pdk", "add", "full"], true);
+}
+
+#[test]
+fn gc_prunes_stale_records_and_scratch_without_breaking_doctor() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    h.run(&["install", "--pdk-profile", "lite"], true);
+    let mut old_paths = vec![];
+    for version in 1..=4 {
+        if version > 1 {
+            h.snapshot(version, false);
+        }
+        let result = h
+            .run(&["install", "--profile", "studio"], true)
+            .pop()
+            .unwrap();
+        for (dir, field) in [
+            ("profiles", "profile"),
+            ("bindings", "binding"),
+            ("installations", "snapshot_digest"),
+        ] {
+            let path = h.path(&format!(
+                "state/{dir}/{}.json",
+                result[field].as_str().unwrap()
+            ));
+            age(&path, 100 - version);
+            // Version 1 shares the snapshot with CLI. Its installation index is protected.
+            if version <= 2 && !(version == 1 && dir == "installations") {
+                old_paths.push(path);
+            }
+        }
+    }
+    for dir in ["data/quarantine", "data/.staging"] {
+        let root = h.path(dir);
+        fs::create_dir_all(root.join("old")).unwrap();
+        fs::write(root.join("old/file"), b"broken").unwrap();
+        fs::write(root.join("old-file"), b"incomplete").unwrap();
+        fs::write(root.join("new-file"), b"recent").unwrap();
+        for name in ["old", "old-file"] {
+            let path = root.join(name);
+            age(&path, 7200);
+            old_paths.push(path);
+        }
+    }
+    let registry = h.path("state/installations/registry.json");
+    let before = fs::read(&registry).unwrap();
+    let unknown = h.path("state/leases/unreadable.json");
+    fs::write(&unknown, b"{").unwrap();
+    assert_eq!(h.run(&["gc"], true)[0]["removed_bindings"], 0);
+    fs::remove_file(unknown).unwrap();
+    let preview = h.run(&["gc", "--dry-run"], true).pop().unwrap();
+    assert_eq!(preview["removed_bindings"], 2);
+    assert!(old_paths.iter().all(|p| p.exists()));
+    let result = h.run(&["gc"], true).pop().unwrap();
+    assert_eq!(result["removed_bindings"], 2);
+    assert_eq!(result["reclaimed_bytes"], preview["reclaimed_bytes"]);
+    for path in old_paths {
+        assert!(!path.exists(), "{path:?}");
+    }
+    assert_eq!(before, fs::read(registry).unwrap());
+    for dir in ["data/quarantine", "data/.staging"] {
+        assert!(h.path(dir).join("new-file").exists());
+    }
+    let report = h
+        .run(&["doctor", "--verify-integrity"], true)
+        .pop()
+        .unwrap();
+    assert_eq!(report["profiles_checked"], 3);
+    assert_eq!(h.run(&["gc"], true)[0]["removed_bindings"], 0);
 }
