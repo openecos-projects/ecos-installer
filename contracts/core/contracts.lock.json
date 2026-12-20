@@ -5,9 +5,9 @@
     "ecos-studio/ecc-fe": "e27ac1205a42a052bc4714107bd264cec6d22661",
     "mpc-user-kit": "5f19e52b0d601c4506dd9dc51454d441ddee6fd8",
     "ecos-agent": "0c5ee4d14922c93552ad4e90e3002223eaccec67",
-    "ecc_web": "13104586869dc1e4e67aa6a8fb00868ebe9304f0",
+    "ecc_web": "7b4de3a74cc1c932d35dfefe97d64db2f19440f5",
     "ecos-factory": "fe9faece537297aa9472963ffd4a723da48756fd",
-    "ecos-studio": "bd27e647de4a7ddba8e566a8e5cf5aa698f134d3"
+    "ecos-studio": "fe34857f9e653105c5f4a74b3ac7a12f8382f4d2"
   },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
