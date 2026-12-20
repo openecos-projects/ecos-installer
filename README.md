@@ -13,7 +13,7 @@ ecosup exec --profile cli -- ecc version --json
 ecosup doctor --verify-integrity
 ```
 
-The convenience bootstrap downloads the Linux binary and checks its SHA-256. A checksum fetched alongside a script cannot establish initial trust if the server is compromised. On success the script puts `ecosup` and the `ecc` wrapper in `$XDG_BIN_HOME` (default `~/.local/bin`). Include this directory in `PATH`.
+The convenience bootstrap downloads the Linux binary and checks its SHA-256. A checksum fetched alongside a script cannot establish initial trust if the server is compromised. On success the script puts `ecosup` and the `ecc` wrapper in `$XDG_BIN_HOME` (default `~/.local/bin`). Include this directory in `PATH`. The script also installs `ecos-agent` and `ecc-fe` wrappers with `--with-agent` or when those tools are already in the active CLI profile. Legacy `--download-source auto|github|cnb` maps to `--mirror auto|global|cn` respectively.
 
 ```sh
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
@@ -84,6 +84,10 @@ An upgrade must pass signature, content, protocol, dependency and PDK checks bef
 ## Shared CLI and Studio storage
 
 Both products must use the same `ECOS_HOME` or XDG roots. Installing CLI first lets Studio reuse verified trees. Installing Studio first gives CLI the same benefit, including a verified Sizer seed copied out of the AppImage mount. The two active pointers remain independent. The terminal entry points correspond to `ecosup exec --profile cli -- ecc` and `ecosup exec --profile studio -- ecc`. Workspaces can pin a snapshot digest for an entire job. See the [ecosup guide](ecosup/README.md) for paths, trust configuration, repair and NDJSON.
+
+### Reclaim local storage
+
+Preview with `ecosup gc --dry-run --json`, then run `ecosup gc` to reclaim unused trees, managed PDK views, archives and partial downloads older than an hour. Active installations, live or recent leases and the two most recent distinct bindings per product are protected. Use `--keep-recent N` to adjust that history. GC keeps binding and snapshot metadata. Older versions and archives staged only by `fetch` may need downloading again before offline use. Integrity checks cover historical bindings, so `doctor --repair` can restore data that GC removed.
 
 ## Develop and test
 

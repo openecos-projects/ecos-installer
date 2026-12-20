@@ -355,6 +355,10 @@ fn signed_control_plane_to_verified_archive_and_offline_reuse() {
     let snap_path = format!("v1/snapshots/{digest}.json");
     let channel = json!({"channel":"nightly","version":1,"min_ecosup_version":"0.1.0","expires_at":"2099-01-01T00:00:00Z","latest":{"tag":snapshot["release_tag"],"snapshot_digest":digest,"snapshot_path":snap_path}});
     let routes = json!({"version":1,"expires_at":"2099-01-01T00:00:00Z","regions":{"cn":{"data_plane":["new-source"]}},"mirrors":{"new-source":{"region":"cn","enabled":true,"base_url":base,"object_path":"custom/{sha256}/{name}"}}});
+    let history = s.cfg.state.join("mirrors-health.json");
+    mirror::Routes::load(&s.cfg).unwrap();
+    assert!(store::read::<Value>(&history).unwrap()["custom"]["retry_at"].is_i64());
+    s.seen.lock().unwrap().clear();
     let mut files = site.lock().unwrap();
     files.insert(
         "/v1/mirrors.json".into(),
@@ -384,6 +388,7 @@ fn signed_control_plane_to_verified_archive_and_offline_reuse() {
     assert_eq!(s.requests().len(), 4);
     s.cfg.opt.offline = false;
     let routes = mirror::Routes::load(&s.cfg).unwrap();
+    assert!(store::read::<Value>(&history).unwrap()["custom"]["last_success"].is_i64());
     s.cfg.opt.mirror = "cn".into();
     let sources = routes.sources(&s.cfg, &s.c).unwrap();
     assert_eq!(sources.len(), 1);
@@ -406,4 +411,27 @@ fn different_mirror_identity_never_appends_to_primary_bytes() {
     assert_eq!(v.strip_prefix, "alternate");
     assert!(store::valid_archive(&store::archive(&s.cfg, &v), &v).unwrap());
     assert!(!store::archive(&s.cfg, &s.c).exists());
+}
+
+#[test]
+fn bundled_release_object_paths() {
+    let mut s = server(|_, _| unreachable!());
+    s.c.mirrors.clear();
+    for (region, base) in [
+        (
+            "cn",
+            "https://cnb.cool/ecoslab/ecos-installer/-/releases/download",
+        ),
+        (
+            "global",
+            "https://github.com/openecos-projects/ecos-installer/releases/download",
+        ),
+    ] {
+        s.cfg.opt.mirror = region.into();
+        let sources = mirror::Routes::local().sources(&s.cfg, &s.c).unwrap();
+        assert_eq!(
+            sources[0].url,
+            format!("{base}/sha256-{}/ecc.tar", s.c.archive_sha256)
+        );
+    }
 }

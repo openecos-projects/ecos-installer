@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -24,6 +25,7 @@ import objects
 import pdk
 import publish
 import snapshot
+from publish_bootstrap import publish_bootstrap
 
 
 def archive(files, mode="w:gz"):
@@ -42,6 +44,88 @@ def sha(data):
 
 def checksums(files):
     return "".join(f"{sha(data)}  {name}\n" for name, data in files.items()).encode()
+
+
+class BootstrapPublication(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.site = Path(tmp.name)
+        self.binary = self.site / "v1/bootstrap/ecosup-linux-x86_64"
+        self.binary.parent.mkdir(parents=True)
+        self.binary.write_bytes(b"bootstrap")
+        self.checksum = self.binary.with_suffix(".sha256")
+        self.checksum.write_bytes(f"{sha(b'bootstrap')}  {self.binary.name}\n".encode())
+
+    def test_rolling_release_creates_then_replaces_both_assets(self):
+        workflow = (NIX.parent / ".github/workflows/publish-ecosup.yml").read_text()
+        step = workflow.split("- name: Publish rolling Studio bootstrap", 1)[1].split(
+            "      - name:", 1
+        )[0]
+        script = textwrap.dedent(step.split("run: |", 1)[1])
+        # Exercise both paths without contacting GitHub or using credentials.
+        mock = r"""
+        gh() {
+            if [ "$2" = view ]; then test -f published; return; fi
+            printf '%s\n' "$@"
+            touch published
+        }
+        """
+        for action in ["create", "upload"]:
+            args = subprocess.check_output(
+                ["bash", "-c", mock + script],
+                cwd=self.binary.parent,
+                env={"GITHUB_SHA": "fixture"},
+                text=True,
+            ).splitlines()
+            self.assertEqual(args[:3], ["release", action, "ecosup-bootstrap"])
+            self.assertIn(self.binary.name, args)
+            self.assertIn(self.checksum.name, args)
+            if action == "create":
+                self.assertIn("--prerelease", args)
+                self.assertIn("--latest=false", args)
+            else:
+                self.assertIn("--clobber", args)
+
+    @patch("publish.transfer")
+    @patch("objects.urlopen")
+    def test_anonymous_readback_of_both_pages_files(self, request, transfer):
+        for corrupt in (None, self.binary, self.checksum):
+            writes = []
+
+            def upload(provider, key, path):
+                self.assertEqual(provider, "cn-oss")
+                self.assertEqual(self.site / key, path)
+                writes.append(path)
+
+            def download(url, timeout):
+                path = writes[-1]
+                self.assertEqual(
+                    url, "https://release.openecos.com/" + path.relative_to(self.site).as_posix()
+                )
+                data = io.BytesIO(b"corrupt" if path == corrupt else path.read_bytes())
+                data.status = 200
+                data.geturl = lambda: url
+                return data
+
+            transfer.side_effect = upload
+            request.side_effect = download
+            if corrupt:
+                with self.assertRaisesRegex(ValueError, "mismatch"):
+                    publish_bootstrap(self.site)
+            else:
+                publish_bootstrap(self.site)
+            self.assertEqual(
+                writes, [self.binary] if corrupt == self.binary else [self.binary, self.checksum]
+            )
+
+    @patch("publish.transfer")
+    def test_invalid_pair_fails_before_upload(self, transfer):
+        for data in (b"", b"changed"):
+            self.binary.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "invalid bootstrap"):
+                publish_bootstrap(self.site)
+        transfer.assert_not_called()
 
 
 class Publication(unittest.TestCase):
@@ -363,6 +447,176 @@ class Publication(unittest.TestCase):
         plan = {"tag": "v0.1.0-nightly.20261215", "tools": tools, "oss": oss}
         return registry, plan, licenses
 
+    def slim_inputs(self):
+        registry, plan, licenses = self.inputs()
+        # A tiny suite exercises both helper scripts with a real dependency-free ELF
+        # and deterministic stand-ins for the Yosys smoke-test commands.
+        root = self.work / "oss-cad-suite"
+        for folder in ("bin", "libexec", "lib/tcl8.6", "share/yosys/plugins"):
+            (root / folder).mkdir(parents=True)
+        plugin = root / "share/yosys/plugins/slang.so"
+        subprocess.run(
+            ["gcc", "-shared", "-nostdlib", "-x", "c", "-", "-o", plugin],
+            input=b"int stub;",
+            check=True,
+        )
+        (root / "libexec/tool").write_bytes(plugin.read_bytes())
+        (root / "lib/tcl8.6/init.tcl").write_text("test")
+        (root / "unused").write_text("not part of the slim archive")
+        for tool in ("yosys", "yosys-abc"):
+            (root / "bin" / tool).write_text(
+                "#!/bin/sh\n# /libexec/tool\necho 'ABC RESULTS:'\necho stub > mapped.v\n"
+            )
+        source = self.work / "suite.tgz"
+        with tarfile.open(source, "w:gz") as tar:
+            tar.add(root, arcname=root.name)
+        data = source.read_bytes()
+        url = "https://upstream.example/yosys.tgz"
+        self.remote[url] = data
+        yosys = next(tool for tool in registry["tools"] if tool["name"] == "yosys")
+        yosys["versions"][0]["platforms"]["linux-x86_64"].update(
+            sha256=sha(data), size=len(data), strip_prefix=root.name
+        )
+        plan["oss"]["sha256"] = sha(data)
+        for name, value in (("registry", registry), ("release", plan), ("licenses", licenses)):
+            env.write(self.assets / f"{name}.json", value)
+        publish.sign_routes(self.site, self.root, self.keys["mirrors"], self.config)
+        for module in (objects, snapshot, pdk):
+            self.enterContext(patch.object(module, "fetch", self.fetch))
+        self.enterContext(patch.object(objects, "transfer", self.transfer))
+        return source, plan
+
+    def publish_fixture(self, channel="nightly", **options):
+        def gate(candidate, snap, report):
+            env.write(report / "result.json", {"snapshot_digest": env.digest(snap)})
+
+        with patch.object(publish, "combination", gate):
+            return publish.publish(
+                channel,
+                self.site,
+                self.root,
+                self.keys["stable" if channel == "alpha" else channel],
+                self.assets,
+                self.work,
+                self.config,
+                self.work / "report",
+                **options,
+            )
+
+    def test_slim_build_signed_snapshot_and_mirrors(self):
+        source, plan = self.slim_inputs()
+        self.publish_fixture(build_slim_yosys=True)
+        _, snap = env.read_channel(self.site, "nightly", self.root)
+        component = snap["components"]["yosys"]
+        upstream = "https://upstream.example/yosys.tgz"
+        self.assertEqual(
+            snap["provenance"]["yosys"],
+            {
+                "source_archive_sha256": sha(source.read_bytes()),
+                "source_url": upstream,
+                "source_version": plan["oss"]["date"],
+            },
+        )
+        (archive,) = self.work.glob("*/build/slim-yosys.tar.gz")
+        data = archive.read_bytes()
+        self.assertEqual(component["archive_name"], archive.name)
+        self.assertEqual(component["strip_prefix"], "")
+        self.assertEqual(component["size"], len(data))
+        self.assertEqual(component["archive_sha256"], sha(data))
+        self.assertEqual(component["chunk_size"], objects.CHUNK)
+        self.assertEqual(component["chunk_sha256s"], [sha(data)])
+        self.assertEqual(
+            component["tree_sha256"],
+            env.load(archive.parent / "provenance.json")["component"]["tree_sha256"],
+        )
+        with tarfile.open(archive) as tar:
+            self.assertNotIn("unused", tar.getnames())
+            self.assertEqual(component["unpacked_size"], sum(m.size for m in tar if m.isfile()))
+        self.assertEqual(len(component["mirrors"]), 3)
+        for mirror in component["mirrors"]:
+            self.assertTrue(mirror["url"].endswith(sha(data) + "/" + archive.name))
+            self.assertEqual(self.remote[mirror["url"]], data)
+        self.assertFalse(any(plan["oss"]["sha256"] in key for _, key in self.puts))
+        self.puts.clear()
+        del self.remote[upstream]
+        self.assertEqual(self.publish_fixture(slim_yosys=archive), [])
+        self.assertFalse(self.puts)
+
+    def test_slim_rejects_unverified_or_tampered_input_before_upload(self):
+        source, plan = self.slim_inputs()
+        out = self.work / "prebuilt"
+        subprocess.run(
+            [
+                sys.executable,
+                snapshot.SLIM_TOOLS / "build_slim_yosys.py",
+                source,
+                out,
+                "--sha256",
+                plan["oss"]["sha256"],
+            ],
+            check=True,
+        )
+        archive = out / "slim-yosys.tar.gz"
+        receipt = out / "provenance.json"
+        original = env.load(receipt)
+        receipt.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.publish_fixture(slim_yosys=archive)
+        env.write(receipt, original | {"source_archive_sha256": "0" * 64})
+        with self.assertRaisesRegex(ValueError, "suite lock"):
+            self.publish_fixture(slim_yosys=archive)
+        env.write(
+            receipt, original | {"component": original["component"] | {"tree_sha256": "0" * 64}}
+        )
+        with self.assertRaisesRegex(ValueError, "tree mismatch"):
+            self.publish_fixture(slim_yosys=archive)
+        env.write(receipt, original)
+        with patch.object(
+            subprocess, "run", side_effect=subprocess.CalledProcessError(1, "verify")
+        ) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.publish_fixture(slim_yosys=archive)
+            self.assertEqual(run.call_args.args[0][1].name, "verify_slim_yosys.py")
+        archive.write_bytes(archive.read_bytes() + b"tamper")
+        with self.assertRaisesRegex(ValueError, "archive identity"):
+            self.publish_fixture(slim_yosys=archive)
+        self.assertFalse(self.puts)
+        self.assertFalse((self.site / "v1/channels").exists())
+        self.assertFalse((self.site / "v1/snapshots").exists())
+
+    def alpha_inputs(self):
+        source, plan = self.slim_inputs()
+        alpha = {
+            "tag": "v1.0.0-alpha.1",
+            "tools": {"ecc": {"commit": "a" * 40, "version": "1.0.0-alpha.1"}},
+            "oss": plan["oss"],
+        }
+        self.enterContext(patch.object(publish, "alpha_plan", return_value=alpha))
+        return source
+
+    def test_slim_cannot_replace_published_full_suite(self):
+        self.alpha_inputs()
+        self.publish_fixture("alpha")
+        old = env.read_channel(self.site, "alpha", self.root)
+        self.puts.clear()
+        with self.assertRaisesRegex(ValueError, "release tag already bound"):
+            self.publish_fixture("alpha", build_slim_yosys=True)
+        self.assertEqual(old, env.read_channel(self.site, "alpha", self.root))
+        self.assertFalse(self.puts)
+
+    def test_slim_cannot_rebind_alpha(self):
+        source = self.alpha_inputs()
+        self.publish_fixture("alpha", build_slim_yosys=source)
+        old = env.read_channel(self.site, "alpha", self.root)
+        self.puts.clear()
+        (archive,) = self.work.glob("*/build/slim-yosys.tar.gz")
+        self.assertEqual(self.publish_fixture("alpha", slim_yosys=archive), [])
+        renamed = archive.rename(archive.with_name("different.tar.gz"))
+        with self.assertRaisesRegex(ValueError, "release tag already bound"):
+            self.publish_fixture("alpha", slim_yosys=renamed)
+        self.assertEqual(old, env.read_channel(self.site, "alpha", self.root))
+        self.assertFalse(self.puts)
+
     def test_incremental_history_compat_and_alpha(self):
         registry, plan, licenses = self.inputs()
 
@@ -396,6 +650,7 @@ class Publication(unittest.TestCase):
                     "frontend": snapshot.FRONTEND,
                 },
             )
+            self.assertEqual(snap["compatibility"]["workspace_schema_version"], 3)
             self.assertEqual(snap["compatibility"]["ecos_agent_contract_major"], 1)
             self.assertEqual(snap["compatibility"]["ecos_agent_version"], "0.1.0")
             self.assertEqual(snap["components"]["ecos-agent"]["version"], "0.1.0")

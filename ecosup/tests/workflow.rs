@@ -8,6 +8,115 @@ use std::{
 use support::*;
 
 #[test]
+fn snapshot_pin_precedes_plan_and_downloads() {
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    let digest = hash(serde_json::to_vec(&snap).unwrap());
+    let events = h.run(&["install", "--expected-snapshot", &digest], true);
+    assert_eq!(events.last().unwrap()["snapshot_digest"], digest);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    h.snapshot(2, false);
+    fs::rename(h.path("data/objects/sha256"), h.path("backup")).unwrap();
+    for op in ["install", "resolve", "fetch"] {
+        let events = h.run(&[op, "--expected-snapshot", &digest], false);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["event"], "error");
+        assert_eq!(events[0]["code"], "SNAPSHOT_MISMATCH");
+        assert_eq!(events[0]["previous_active_preserved"], true);
+        assert_eq!(events[0]["previous_active_state"], "preserved");
+    }
+    let invalid = h.run(&["install", "--expected-snapshot", "bad"], false);
+    assert!(invalid[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("invalid sha256"));
+    assert_eq!(before, fs::read(active).unwrap());
+    assert_eq!(
+        fs::read_dir(h.path("data/objects/sha256")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn pdk_pin_requires_the_current_binding() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    h.run(&["install", "--pdk-profile", "lite"], true);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    let ptr: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    let add = |id: &str, ok| h.run(&["pdk", "add", "standard", "--expected-binding", id], ok);
+    let events = add(&"0".repeat(64), false);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "error");
+    assert_eq!(events[0]["code"], "BINDING_MISMATCH");
+    assert_eq!(events[0]["previous_active_preserved"], true);
+    assert_eq!(events[0]["previous_active_state"], "preserved");
+    assert!(add("bad", false)[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("invalid sha256"));
+    assert_eq!(before, fs::read(&active).unwrap());
+    let events = add(ptr["binding"].as_str().unwrap(), true);
+    assert_eq!(events.last().unwrap()["pdk_profile"], "ics55-9t-standard");
+    assert_ne!(before, fs::read(active).unwrap());
+}
+
+#[test]
+fn pdk_pin_rechecks_after_concurrent_activation() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+
+    let h = Home::new();
+    h.snapshot(1, false);
+    let active = h.path("state/active/cli.json");
+    h.run(&["install", "--pdk-profile", "full"], true);
+    let replacement = fs::read(&active).unwrap();
+    h.run(&["install", "--pdk-profile", "lite"], true);
+    let ptr: serde_json::Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
+
+    // Hold the activation lock until the child has planned against the lite binding.
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(h.path("state/locks/active-cli.lock"))
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let mut child = h
+        .cmd()
+        .args([
+            "--json",
+            "pdk",
+            "add",
+            "standard",
+            "--expected-binding",
+            ptr["binding"].as_str().unwrap(),
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut events = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap());
+    assert_eq!(events.next().unwrap()["event"], "plan");
+    let gc = fs::File::open(h.path("state/locks/gc.lock")).unwrap();
+    assert_eq!(
+        fs2::FileExt::try_lock_exclusive(&gc).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    fs::write(&active, &replacement).unwrap();
+    drop(lock);
+    let error = events.last().unwrap();
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(error["code"], "BINDING_MISMATCH");
+    assert_eq!(error["previous_active_preserved"], true);
+    assert_eq!(error["previous_active_state"], "preserved");
+    assert_eq!(fs::read(active).unwrap(), replacement);
+}
+
+#[test]
 fn signed_channel_rollback_expiry_revocation_and_role_isolation() {
     let home = Home::new();
     let mut p = json!({"channel":"alpha","version":2,"published_at":"2026-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","min_ecosup_version":"0.1.0","latest":{}});
@@ -540,7 +649,16 @@ fn legacy_binding_and_snapshot_remain_usable_without_agent_suites() {
     save(&binding(&id), &old);
     ptr["binding"] = json!(id);
     save(&active, &ptr);
+    h.run(&["gc", "--keep-recent", "0"], true);
     let r = h.run(&["pdk", "status"], true).pop().unwrap();
+    assert_eq!(r["binding"], id);
+    assert!(h
+        .cmd()
+        .args(["exec", "--binding", &id, "--", "ecc", "version", "--json"])
+        .output()
+        .unwrap()
+        .status
+        .success());
     assert_eq!(r["with_agent"], false);
     assert_eq!(r["with_cpu_sim"], false);
     assert!(h
@@ -558,4 +676,572 @@ fn legacy_binding_and_snapshot_remain_usable_without_agent_suites() {
         assert!(err["message"].as_str().unwrap().contains(suite));
     }
     h.run(&["install"], true);
+}
+
+#[test]
+fn failed_pins_without_an_active_profile_report_absent() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let bad = "0".repeat(64);
+    for (args, code) in [
+        (
+            vec!["install", "--expected-snapshot", &bad],
+            "SNAPSHOT_MISMATCH",
+        ),
+        (
+            vec!["pdk", "add", "standard", "--expected-binding", &bad],
+            "BINDING_MISMATCH",
+        ),
+    ] {
+        let events = h.run(&args, false);
+        assert_eq!(events[0]["code"], code);
+        assert_eq!(events[0]["previous_active_state"], "absent");
+        assert_eq!(events[0]["previous_active_preserved"], false);
+    }
+}
+
+#[test]
+fn exec_exports_only_selected_simulation_resources() {
+    let h = Home::new();
+    let mut snap = h.snapshot(1, false);
+    let script = "#!/bin/sh\nexit 0\n";
+    snap["components"]["verilator"] = h.component(
+        false,
+        &[
+            ("bin/verilator", script),
+            ("share/verilator/include/file.h", ""),
+        ],
+    );
+    snap["components"]["riscv-toolchain"] = h.component(
+        false,
+        &[
+            ("bin/riscv64-elf-gcc", script),
+            ("bin/riscv32-unknown-elf-gcc/subdir", ""),
+            ("bin/riscv-gcc-ar", script),
+        ],
+    );
+    h.publish(2, &snap);
+    let keys = [
+        "VERILATOR_ROOT",
+        "RISCV",
+        "RISCV_TOOLCHAIN",
+        "RISCV_PREFIX",
+        "ECOS_FE_RESOURCE_ROOTS",
+        "ECOS_FE_SOC_ROOT",
+    ];
+    let environment = || {
+        let out = h
+            .cmd()
+            .envs(keys.map(|k| (k, "host")))
+            .args(["exec", "--", "env"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(key, _)| keys.contains(key))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let record = h
+        .run(&["install", "--with-agent", "--with-cpu-sim"], true)
+        .pop()
+        .unwrap();
+    let root = |name: &str| {
+        h.path("data/trees")
+            .join(record["trees"][name].as_str().unwrap())
+            .display()
+            .to_string()
+    };
+    let env = environment();
+    assert_eq!(
+        env["VERILATOR_ROOT"],
+        format!("{}/share/verilator", root("verilator"))
+    );
+    assert_eq!(env["RISCV"], root("riscv-toolchain"));
+    assert_eq!(env["RISCV_TOOLCHAIN"], env["RISCV"]);
+    assert_eq!(env["RISCV_PREFIX"], "riscv64-elf-");
+    assert_eq!(env["ECOS_FE_SOC_ROOT"], root("ecc-fe-soc-ysyx-am"));
+    assert_eq!(
+        env["ECOS_FE_RESOURCE_ROOTS"],
+        [
+            "ecc-fe-cpu-rtl",
+            "ecc-fe-soc-ysyx-am",
+            "ecc-fe-difftest-ref",
+            "ecc-fe-examples"
+        ]
+        .map(root)
+        .join(":")
+    );
+    h.run(&["install", "--ecc-only"], true);
+    assert!(environment().is_empty());
+    snap["components"]["riscv-toolchain"] = h.component(false, &[("bin/riscv64-elf-g++", script)]);
+    h.publish(3, &snap);
+    h.run(&["install", "--with-cpu-sim"], true);
+    assert_eq!(environment()["RISCV_PREFIX"], "riscv64-unknown-elf-");
+}
+
+fn age(path: &std::path::Path, seconds: u64) {
+    fs::File::open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(seconds))
+        .unwrap();
+}
+
+#[test]
+fn gc_protects_active_leased_and_recent_bindings_for_both_products() {
+    let h = Home::new();
+    let mut versions = vec![];
+    let mut active = vec![];
+    let mut profile_only = PathBuf::new();
+    let leases = h.path("state/leases");
+    for version in 1..=9 {
+        let product = if [5, 7, 9].contains(&version) {
+            "studio"
+        } else {
+            "cli"
+        };
+        let snap = h.snapshot(version, false);
+        let r = h
+            .run(&["install", "--profile", product], true)
+            .pop()
+            .unwrap();
+        let pointer = h.path(&format!("state/active/{product}.json"));
+        let ptr: serde_json::Value = serde_json::from_slice(&fs::read(&pointer).unwrap()).unwrap();
+        let binding = h
+            .path("state/bindings")
+            .join(format!("{}.json", ptr["binding"].as_str().unwrap()));
+        let profile = h
+            .path("state/profiles")
+            .join(format!("{}.json", r["profile"].as_str().unwrap()));
+        age(&binding, 100 - version);
+        age(&profile, 100 - version);
+        match version {
+            1..=3 => {
+                let lease = leases.join(format!("{version}.json"));
+                let pid = if version == 2 {
+                    std::process::id()
+                } else {
+                    i32::MAX as u32
+                };
+                save(
+                    &lease,
+                    &json!({"pid":pid, "binding":r, "snapshot_digest": r["snapshot_digest"]}),
+                );
+                if version != 3 {
+                    age(&lease, 7200);
+                }
+            }
+            4 | 5 => active.push((pointer, ptr)),
+            7 => profile_only = binding, // only the profile copy remains
+            _ => {}
+        }
+        let base = &snap["components"]["pdk_pkg:icsprout55-base"];
+        versions.push([
+            h.path("data/trees")
+                .join(base["tree_sha256"].as_str().unwrap()),
+            PathBuf::from(r["pdk_root"].as_str().unwrap()),
+            h.path("data/objects/sha256")
+                .join(base["archive_sha256"].as_str().unwrap()),
+        ]);
+    }
+    // Current pointers can select older versions than the newest bindings.
+    for (path, ptr) in active {
+        save(&path, &ptr);
+    }
+    fs::remove_file(profile_only).unwrap();
+    let downloads = h.path("cache/downloads");
+    for name in ["old.part", "old.part.json", "fresh.part", "other.bad"] {
+        let path = downloads.join(name);
+        fs::write(&path, b"partial").unwrap();
+        if name != "fresh.part" {
+            age(&path, 7200);
+        }
+    }
+    let preview = h.run(&["gc", "--dry-run"], true).pop().unwrap();
+    assert_eq!(preview["event"], "complete");
+    assert_eq!(preview["ok"], true);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["kept_bindings"], 8);
+    assert_eq!(preview["removed_trees"], 1);
+    assert_eq!(preview["removed_views"], 1);
+    assert_eq!(preview["removed_partials"], 2);
+    assert!(preview["removed_objects"].as_u64().unwrap() > 0);
+    assert!(preview["reclaimed_bytes"].as_u64().unwrap() > 0);
+    assert!(versions.iter().flatten().all(|p| p.is_dir()));
+    assert_eq!(versions[0][0].metadata().unwrap().mode() & 0o777, 0o555);
+    assert!(leases.join("1.json").exists());
+    assert!(downloads.join("old.part").exists());
+
+    let actual = h.run(&["gc"], true).pop().unwrap();
+    assert_eq!(actual["dry_run"], false);
+    for field in [
+        "removed_trees",
+        "removed_views",
+        "removed_objects",
+        "removed_partials",
+        "reclaimed_bytes",
+        "kept_bindings",
+    ] {
+        assert_eq!(preview[field], actual[field], "{field}");
+    }
+    for (index, paths) in versions.iter().enumerate() {
+        for path in paths {
+            assert_eq!(path.is_dir(), index != 0, "{path:?}");
+        }
+    }
+    assert!(!leases.join("1.json").exists());
+    assert!(leases.join("2.json").exists());
+    assert!(leases.join("3.json").exists());
+    assert!(!downloads.join("old.part").exists());
+    assert!(!downloads.join("old.part.json").exists());
+    assert!(downloads.join("fresh.part").exists());
+    assert!(downloads.join("other.bad").exists());
+    assert_eq!(h.run(&["gc"], true)[0]["reclaimed_bytes"], 0);
+
+    let no_history = h.run(&["gc", "--keep-recent", "0"], true).pop().unwrap();
+    assert_eq!(no_history["kept_bindings"], 4);
+    for (index, paths) in versions.iter().enumerate() {
+        for path in paths {
+            assert_eq!(path.exists(), (1..=4).contains(&index), "{path:?}");
+        }
+    }
+    assert_eq!(fs::read_dir(h.path("data/snapshots")).unwrap().count(), 9);
+}
+
+#[test]
+fn gc_does_not_follow_external_links_or_chmod_shared_files() {
+    use std::os::unix::fs::symlink;
+    let h = Home::new();
+    h.snapshot(1, false);
+    let external = h.path("shared-pdk");
+    fs::create_dir_all(external.join("IP")).unwrap();
+    fs::write(external.join("VERSION"), "ics55-v2").unwrap();
+    let lib = external.join("IP/a.lib");
+    fs::write(&lib, "a").unwrap();
+    fs::write(
+        external.join("release-files.sha256"),
+        format!("{}  IP/a.lib\n", hash("a")),
+    )
+    .unwrap();
+    h.run(
+        &["install", "--shared-pdk", external.to_str().unwrap()],
+        true,
+    );
+    let orphan = h.path("data/trees").join(hash("unused"));
+    fs::create_dir_all(orphan.join("child")).unwrap();
+    fs::hard_link(&lib, orphan.join("child/hardlink")).unwrap();
+    symlink(&external, orphan.join("child/link")).unwrap();
+    symlink(&external, h.path("data/views/pdk").join(hash("external"))).unwrap();
+    fs::set_permissions(orphan.join("child"), fs::Permissions::from_mode(0o555)).unwrap();
+    fs::set_permissions(&lib, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(&external, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let unreadable = h.path("state/leases/unknown.json");
+    fs::write(&unreadable, b"{").unwrap();
+    age(&unreadable, 7200);
+    assert_eq!(h.run(&["gc"], true)[0]["skipped"], "unreadable lease");
+    assert!(orphan.is_dir() && unreadable.is_file());
+    fs::remove_file(unreadable).unwrap();
+    assert_eq!(h.run(&["gc"], true)[0]["removed_trees"], 1);
+    assert!(!orphan.exists());
+    assert_eq!(fs::read(&lib).unwrap(), b"a");
+    assert_eq!(lib.metadata().unwrap().mode() & 0o777, 0o444);
+    assert_eq!(external.metadata().unwrap().mode() & 0o777, 0o555);
+
+    fs::rename(h.path("data/trees"), h.path("saved")).unwrap();
+    symlink(&external, h.path("data/trees")).unwrap();
+    let error = h.run(&["gc"], false);
+    assert!(error[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("redirected GC directory"));
+    assert!(lib.exists());
+}
+
+#[test]
+fn gc_honors_download_leases_and_fails_closed_on_damaged_snapshot() {
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    let r = h.run(&["install"], true).pop().unwrap();
+    let id = r["snapshot_digest"].as_str().unwrap();
+    let lease = h.path("state/leases/install.json");
+    let view = PathBuf::from(r["pdk_root"].as_str().unwrap());
+    save(
+        &lease,
+        &json!({"pid":std::process::id(),"snapshot_digest":id,"trees":r["trees"],"view_sha256":view.file_name().unwrap().to_str().unwrap()}),
+    );
+    fs::remove_file(h.path("state/active/cli.json")).unwrap();
+    let args = ["gc", "--keep-recent", "0"];
+    let result = h.run(&args, true);
+    assert_eq!(result[0]["removed_trees"], 0);
+    assert_eq!(result[0]["removed_views"], 0);
+    for key in r["trees"].as_object().unwrap().keys() {
+        assert!(h
+            .path("data/objects/sha256")
+            .join(snap["components"][key]["archive_sha256"].as_str().unwrap())
+            .is_dir());
+    }
+    let orphan = h.path("data/trees").join(hash("orphan"));
+    fs::create_dir(&orphan).unwrap();
+    save(
+        &h.path(&format!("data/snapshots/{id}.json")),
+        &json!({"payload":{}}),
+    );
+    h.run(&args, false);
+    assert!(orphan.exists());
+}
+
+#[test]
+fn gc_can_run_while_exec_pins_a_superseded_profile() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+    let h = Home::new();
+    h.snapshot(1, false);
+    let old = h.run(&["install"], true).pop().unwrap();
+    let view = PathBuf::from(old["pdk_root"].as_str().unwrap());
+    let mut job = h
+        .cmd()
+        .args([
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            r#"echo ready; read -r line; test -f "$ECC_PDK_ROOT/IP/a.lib""#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(job.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "ready\n");
+    h.snapshot(2, false);
+    h.run(&["install"], true);
+    let args = ["gc", "--keep-recent", "0"];
+    assert_eq!(h.run(&args, true)[0]["removed_views"], 0);
+    assert!(view.exists());
+    drop(job.stdin.take());
+    assert!(job.wait().unwrap().success());
+    assert_eq!(h.run(&args, true)[0]["removed_views"], 1);
+    assert!(!view.exists());
+}
+
+#[test]
+fn gc_counts_only_the_last_link_when_removing_multiple_views() {
+    let h = Home::new();
+    let original = h.path("data/trees").join(hash("unused")).join("file");
+    fs::create_dir_all(original.parent().unwrap()).unwrap();
+    fs::write(&original, b"one copy").unwrap();
+    for number in ["a", "b", "c"] {
+        let dir = h.path("data/views/pdk").join(hash(number));
+        fs::create_dir_all(&dir).unwrap();
+        fs::hard_link(&original, dir.join("file")).unwrap();
+    }
+    assert_eq!(h.run(&["gc", "--dry-run"], true)[0]["reclaimed_bytes"], 8);
+    assert_eq!(h.run(&["gc"], true)[0]["reclaimed_bytes"], 8);
+}
+
+#[test]
+fn exec_binding_selects_exact_studio_trees_and_lease_for_shared_snapshot() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let cli = h
+        .run(&["install", "--pdk-profile", "lite"], true)
+        .pop()
+        .unwrap();
+    let studio = h
+        .run(
+            &[
+                "install",
+                "--profile",
+                "studio",
+                "--pdk-profile",
+                "full",
+                "--with-agent",
+            ],
+            true,
+        )
+        .pop()
+        .unwrap();
+    assert_eq!(cli["snapshot_digest"], studio["snapshot_digest"]);
+    assert_ne!(cli["binding"], studio["binding"]);
+    let id = studio["binding"].as_str().unwrap();
+    let path = h.path(&format!("state/bindings/{id}.json"));
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(id, hash(&bytes));
+    let binding: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(binding.get("binding").is_none());
+    let out = h
+        .cmd()
+        .args([
+            "exec",
+            "--binding",
+            id,
+            "--",
+            "sh",
+            "-ec",
+            r#"test -f "$ECC_PDK_ROOT/IP/c.lib"
+           test "$(command -v ecos-agent)" = "$ECOS_AGENT_BIN"
+           echo "$ECOS_PROFILE"
+           echo "$ECC_PDK_ROOT"
+           echo "$ECOS_AGENT_BIN"
+           cat "$ECOS_HOME"/state/leases/*.json"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut lines = stdout.lines();
+    assert_eq!(lines.next(), studio["profile"].as_str());
+    assert_eq!(lines.next(), studio["pdk_root"].as_str());
+    assert_eq!(lines.next(), studio["env"]["ECOS_AGENT_BIN"].as_str());
+    let lease: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(lease["binding"], binding);
+    for (option, value) in [
+        ("--profile", "cli"),
+        ("--snapshot", studio["snapshot_digest"].as_str().unwrap()),
+    ] {
+        h.run(
+            &["exec", "--binding", id, option, value, "--", "true"],
+            false,
+        );
+    }
+    h.run(&["exec", "--binding", "../bad", "--", "true"], false);
+    fs::write(path, [bytes.as_slice(), b" "].concat()).unwrap();
+    let failed = h.run(&["exec", "--binding", id, "--", "true"], false);
+    assert!(failed[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("corrupt binding"));
+}
+
+#[test]
+fn offline_failures_report_observed_pointers_throughout_the_lifecycle() {
+    let h = Home::new();
+    assert_eq!(
+        h.run(&["resolve"], false)[0]["previous_active_state"],
+        "absent"
+    );
+    h.snapshot(1, false);
+    h.run(&["install", "--pdk-profile", "lite"], true);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    fs::remove_file(h.path("cache/metadata/channels-stable.json")).unwrap();
+    fs::remove_dir_all(h.path("data/objects")).unwrap();
+    for args in [
+        &["resolve"][..],
+        &["fetch"],
+        &["install"],
+        &["pdk", "add", "full"],
+        &["pdk", "import", h.path("missing").to_str().unwrap()],
+    ] {
+        let events = h.run(args, false);
+        let error = events.last().unwrap();
+        assert_eq!(error["previous_active_state"], "preserved", "{args:?}");
+        assert_eq!(error["previous_active_preserved"], true);
+        assert_eq!(before, fs::read(&active).unwrap());
+    }
+
+    fs::remove_dir_all(h.path("data/snapshots")).unwrap();
+    let error = h
+        .run(&["doctor", "--verify-integrity"], false)
+        .pop()
+        .unwrap();
+    assert_eq!(error["previous_active_state"], "preserved");
+    assert_eq!(error["previous_active_preserved"], true);
+    fs::write(active, b"{").unwrap();
+    for op in ["resolve", "install", "doctor"] {
+        assert_eq!(h.run(&[op], false)[0]["previous_active_state"], "unknown");
+    }
+}
+
+#[test]
+fn ecc_only_rejects_pdk_add_until_toolchain_installed() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    h.run(&["install", "--ecc-only"], true);
+    let error = h.run(&["pdk", "add", "lite"], false).pop().unwrap();
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("--with-toolchain"));
+    assert_eq!(error["previous_active_state"], "preserved");
+    h.run(&["install", "--with-toolchain"], true);
+    h.run(&["pdk", "add", "full"], true);
+}
+
+#[test]
+fn gc_prunes_stale_records_and_scratch_without_breaking_doctor() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    h.run(&["install", "--pdk-profile", "lite"], true);
+    let mut old_paths = vec![];
+    for version in 1..=4 {
+        if version > 1 {
+            h.snapshot(version, false);
+        }
+        let result = h
+            .run(&["install", "--profile", "studio"], true)
+            .pop()
+            .unwrap();
+        for (dir, field) in [
+            ("profiles", "profile"),
+            ("bindings", "binding"),
+            ("installations", "snapshot_digest"),
+        ] {
+            let path = h.path(&format!(
+                "state/{dir}/{}.json",
+                result[field].as_str().unwrap()
+            ));
+            age(&path, 100 - version);
+            // Version 1 shares the snapshot with CLI. Its installation index is protected.
+            if version <= 2 && !(version == 1 && dir == "installations") {
+                old_paths.push(path);
+            }
+        }
+    }
+    for dir in ["data/quarantine", "data/.staging"] {
+        let root = h.path(dir);
+        fs::create_dir_all(root.join("old")).unwrap();
+        fs::write(root.join("old/file"), b"broken").unwrap();
+        fs::write(root.join("old-file"), b"incomplete").unwrap();
+        fs::write(root.join("new-file"), b"recent").unwrap();
+        for name in ["old", "old-file"] {
+            let path = root.join(name);
+            age(&path, 7200);
+            old_paths.push(path);
+        }
+    }
+    let registry = h.path("state/installations/registry.json");
+    let before = fs::read(&registry).unwrap();
+    let unknown = h.path("state/leases/unreadable.json");
+    fs::write(&unknown, b"{").unwrap();
+    assert_eq!(h.run(&["gc"], true)[0]["removed_bindings"], 0);
+    fs::remove_file(unknown).unwrap();
+    let preview = h.run(&["gc", "--dry-run"], true).pop().unwrap();
+    assert_eq!(preview["removed_bindings"], 2);
+    assert!(old_paths.iter().all(|p| p.exists()));
+    let result = h.run(&["gc"], true).pop().unwrap();
+    assert_eq!(result["removed_bindings"], 2);
+    assert_eq!(result["reclaimed_bytes"], preview["reclaimed_bytes"]);
+    for path in old_paths {
+        assert!(!path.exists(), "{path:?}");
+    }
+    assert_eq!(before, fs::read(registry).unwrap());
+    for dir in ["data/quarantine", "data/.staging"] {
+        assert!(h.path(dir).join("new-file").exists());
+    }
+    let report = h
+        .run(&["doctor", "--verify-integrity"], true)
+        .pop()
+        .unwrap();
+    assert_eq!(report["profiles_checked"], 3);
+    assert_eq!(h.run(&["gc"], true)[0]["removed_bindings"], 0);
 }

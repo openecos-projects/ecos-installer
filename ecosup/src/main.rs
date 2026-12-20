@@ -6,6 +6,7 @@ mod doctor;
 mod downloader;
 mod events;
 mod exec;
+mod gc;
 mod install;
 mod legacy;
 mod materialize;
@@ -22,10 +23,21 @@ use install::Mode;
 use serde_json::{json, Value};
 
 fn run(cfg: &Config, action: Action) -> Result<i32> {
+    // Share the store throughout planning, download, self-check and activation.
+    // Exec hands protection over to its lease before starting the child.
+    let guard = if matches!(action, Action::Gc { .. }) {
+        None
+    } else {
+        Some(cfg.use_store()?)
+    };
     match action {
+        Action::Gc {
+            dry_run,
+            keep_recent,
+        } => gc::run(cfg, dry_run, keep_recent)?,
         Action::Resolve(t) => install::run(cfg, t, Mode::Resolve)?,
         Action::Fetch(t) => install::run(cfg, t, Mode::Fetch)?,
-        Action::Install(t) => install::run(cfg, t, Mode::Install)?,
+        Action::Install(t) => install::run(cfg, t, Mode::Install(None))?,
         Action::Pdk(op) => pdk::run(cfg, op)?,
         Action::List { all } => legacy::list(cfg, all)?,
         Action::Doctor {
@@ -35,14 +47,21 @@ fn run(cfg: &Config, action: Action) -> Result<i32> {
         Action::Exec {
             profile,
             snapshot,
+            binding,
             cmd,
         } => {
-            let r = if let Some(id) = snapshot {
+            let r = if let Some(id) = binding {
+                profile::binding(cfg, &id)?
+            } else if let Some(id) = snapshot {
                 profile::pinned(cfg, &id)?
             } else {
                 profile::active(cfg, profile.unwrap_or(Product::Cli))?
                     .context("no active profile")?
             };
+            let _lease = cfg.lease(
+                json!({"pid":std::process::id(),"snapshot_digest":r.snapshot_digest,"binding":r}),
+            )?;
+            drop(guard);
             return exec::run(cfg, &r, &cmd);
         }
         Action::VerifyManifest { file } => {

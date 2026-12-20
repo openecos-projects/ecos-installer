@@ -1,8 +1,12 @@
-use crate::{cli::Product, config::Config, contract, crypto, materialize::View, store};
+use crate::{cli::Product, config::Config, contract, crypto, events, materialize::View, store};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Record {
@@ -25,6 +29,25 @@ pub struct Record {
 }
 pub const ECC_PATHS: &[&str] = &["ecc/ecc", "ecc", "bin/ecc"];
 
+fn riscv_prefix(bin: &Path) -> Result<String> {
+    let mut prefixes = Vec::new();
+    if bin.try_exists()? {
+        for entry in fs::read_dir(bin)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(name) = name.to_str() {
+                if name.starts_with("riscv") && name.ends_with("-gcc") && entry.path().is_file() {
+                    prefixes.push(name.trim_end_matches("gcc").to_owned());
+                }
+            }
+        }
+    }
+    Ok(prefixes
+        .into_iter()
+        .min()
+        .unwrap_or_else(|| "riscv64-unknown-elf-".into()))
+}
+
 impl Record {
     pub fn executable(&self, cfg: &Config, id: &str, paths: &[&str]) -> Result<PathBuf> {
         let digest = self
@@ -43,7 +66,11 @@ impl Record {
         self.env
             .insert("ECOS_SNAPSHOT_DIGEST".into(), self.snapshot_digest.clone());
         self.env.insert("ECOS_PROFILE".into(), self.profile.clone());
+        let trees = cfg.data.join("trees");
         for (id, var) in [
+            ("riscv-toolchain", "RISCV"),
+            ("riscv-toolchain", "RISCV_TOOLCHAIN"),
+            ("ecc-fe-soc-ysyx-am", "ECOS_FE_SOC_ROOT"),
             ("ecc-fe", "ECOS_FE_COMPILER_ROOT"),
             ("ecc-fe", "CHIPCOMPILER_ECC_FE_ROOT"),
             ("ecc-sizer", "CHIPCOMPILER_ECC_SIZER_ROOT"),
@@ -51,11 +78,42 @@ impl Record {
             ("kepler-formal", "CHIPCOMPILER_KEPLER_FORMAL_ROOT"),
         ] {
             if let Some(digest) = self.trees.get(id) {
-                self.env.insert(
-                    var.into(),
-                    store::text(&cfg.data.join("trees").join(digest))?.into(),
-                );
+                self.env
+                    .insert(var.into(), store::text(&trees.join(digest))?.into());
             }
+        }
+        if let Some(id) = self.trees.get("verilator") {
+            let root = trees.join(id).join("share/verilator");
+            if root.is_dir() {
+                self.env
+                    .insert("VERILATOR_ROOT".into(), store::text(&root)?.into());
+            }
+        }
+        if let Some(id) = self.trees.get("riscv-toolchain") {
+            self.env.insert(
+                "RISCV_PREFIX".into(),
+                riscv_prefix(&trees.join(id).join("bin"))?,
+            );
+        }
+        let resources = [
+            "ecc-fe-cpu-rtl",
+            "ecc-fe-soc-ysyx-am",
+            "ecc-fe-difftest-ref",
+            "ecc-fe-examples",
+        ]
+        .into_iter()
+        .filter_map(|id| self.trees.get(id))
+        .map(|digest| trees.join(digest))
+        .collect::<Vec<_>>();
+        if !resources.is_empty() {
+            let roots = std::env::join_paths(resources)?;
+            self.env.insert(
+                "ECOS_FE_RESOURCE_ROOTS".into(),
+                roots
+                    .into_string()
+                    .ok()
+                    .context("non UTF-8 resource path")?,
+            );
         }
         for (id, var, paths) in [
             ("ecc", "ECOS_ECC_BIN", ECC_PATHS),
@@ -84,24 +142,74 @@ impl Record {
         }
         Ok(())
     }
-    pub fn result(&self) -> Value {
-        let mut v = serde_json::to_value(self).unwrap();
+    pub fn result(&self) -> Result<Value> {
+        let mut v = serde_json::to_value(self)?;
+        v["binding"] = json!(binding_id(self)?);
         v["ok"] = json!(true);
-        v
+        Ok(v)
     }
 }
 pub fn active(cfg: &Config, product: Product) -> Result<Option<Record>> {
-    let ptr = cfg.state.join(format!("active/{}.json", product.name()));
-    if !ptr.try_exists()? {
+    record_at(cfg, &pointer(cfg, product)?)
+}
+
+pub fn pointer(cfg: &Config, product: Product) -> Result<Option<Value>> {
+    let path = cfg.state.join(format!("active/{}.json", product.name()));
+    if !path.try_exists()? {
         return Ok(None);
     }
-    let pointer: Value = store::read(&ptr)?;
+    let ptr: Value = store::read(&path)?;
+    contract::digest(ptr["binding"].as_str().context("binding")?)?;
+    Ok(Some(ptr))
+}
+
+// Compare the actual pointer on both sides of the failed pin check. At commit
+// time this is the binding under the activation lock, even after a concurrent upgrade.
+fn pin_error<T>(
+    cfg: &Config,
+    product: Product,
+    before: &Option<Value>,
+    err: anyhow::Error,
+) -> Result<T> {
+    let after = pointer(cfg, product)?;
+    let state =
+        events::resolve_previous_active_state(pointer_id(before), Ok(pointer_id(&after)), false);
+    Err(events::classify_error_with_state(&err, state).into())
+}
+
+pub fn pointer_id(ptr: &Option<Value>) -> Option<&str> {
+    ptr.as_ref().and_then(|p| p["binding"].as_str())
+}
+
+fn check_pin(
+    cfg: &Config,
+    product: Product,
+    ptr: &Option<Value>,
+    expected: Option<&str>,
+) -> Result<()> {
+    if let Some(expected) = expected {
+        let current = pointer_id(ptr);
+        if current != Some(expected) {
+            return pin_error(
+                cfg,
+                product,
+                ptr,
+                anyhow::anyhow!(
+                    "BINDING_MISMATCH expected {expected}, got {}",
+                    current.unwrap_or("no active profile")
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn record_at(cfg: &Config, ptr: &Option<Value>) -> Result<Option<Record>> {
+    let Some(pointer) = ptr else {
+        return Ok(None);
+    };
     let id = pointer["binding"].as_str().context("binding")?;
-    contract::digest(id)?;
-    // Check the exact bytes written by activate, including pre-Agent records without the new flags.
-    let bytes = fs::read(cfg.state.join(format!("bindings/{id}.json")))?;
-    ensure!(crypto::hash(&bytes) == id, "corrupt active binding");
-    let record: Record = serde_json::from_slice(&bytes)?;
+    let record = binding(cfg, id)?;
     ensure!(
         pointer["snapshot_digest"] == record.snapshot_digest
             && pointer["profile"] == record.profile,
@@ -109,12 +217,28 @@ pub fn active(cfg: &Config, product: Product) -> Result<Option<Record>> {
     );
     Ok(Some(record))
 }
+pub fn binding(cfg: &Config, id: &str) -> Result<Record> {
+    contract::digest(id)?;
+    // Pre-Agent records omit fields that are defaulted on deserialization.
+    let bytes = fs::read(cfg.state.join(format!("bindings/{id}.json")))?;
+    ensure!(crypto::hash(&bytes) == id, "corrupt binding {id}");
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 pub fn records(cfg: &Config, all: bool) -> Result<Vec<Record>> {
     let mut records = vec![];
     for entry in fs::read_dir(cfg.state.join(if all { "bindings" } else { "profiles" }))? {
         let path = entry?.path();
         if path.extension().is_some_and(|s| s == "json") {
-            records.push(store::read(&path)?);
+            records.push(if all {
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .context("binding filename")?;
+                binding(cfg, id)?
+            } else {
+                store::read(&path)?
+            });
         }
     }
     Ok(records)
@@ -148,7 +272,7 @@ pub fn binding_id(r: &Record) -> Result<String> {
     Ok(crypto::hash(serde_json::to_vec(r)?))
 }
 
-pub fn activate_unlocked(cfg: &Config, product: Product, r: &Record) -> Result<()> {
+fn activate_unlocked(cfg: &Config, product: Product, r: &Record) -> Result<()> {
     let id = binding_id(r)?;
     cfg.stage("ecc", "activate");
     store::write(&cfg.state.join(format!("bindings/{id}.json")), r)?;
@@ -158,7 +282,7 @@ pub fn activate_unlocked(cfg: &Config, product: Product, r: &Record) -> Result<(
             .join(format!("installations/{}.json", r.snapshot_digest)),
         r,
     )?;
-    register(cfg, r.result())?;
+    register(cfg, r.result()?)?;
     // A single rename commits the active environment, including its exact PDK selection.
     store::write(
         &cfg.state.join(format!("active/{}.json", product.name())),
@@ -168,7 +292,181 @@ pub fn activate_unlocked(cfg: &Config, product: Product, r: &Record) -> Result<(
     )
 }
 
-pub fn activate(cfg: &Config, product: Product, r: &Record) -> Result<()> {
-    let _guard = cfg.lock(&format!("active-{}", product.name()))?;
-    activate_unlocked(cfg, product, r)
+// Remember the exact pointer, including legacy binding hashes. The activation
+// lock is held only during commit or recovery, never while fetching or probing.
+pub struct ActiveGuard {
+    product: Product,
+    before: Option<Value>,
+    committed: Option<String>,
+}
+
+impl ActiveGuard {
+    pub fn capture(cfg: &Config, product: Product) -> Result<Self> {
+        Ok(Self {
+            product,
+            before: pointer(cfg, product)?,
+            committed: None,
+        })
+    }
+
+    pub fn was_active(&self) -> bool {
+        self.before.is_some()
+    }
+
+    pub fn previous(&self, cfg: &Config, expected: Option<&str>) -> Result<Option<Record>> {
+        check_pin(cfg, self.product, &self.before, expected)?;
+        record_at(cfg, &self.before)
+    }
+
+    pub fn activate(&mut self, cfg: &Config, r: &Record, expected: Option<&str>) -> Result<()> {
+        let _lock = cfg.lock(&format!("active-{}", self.product.name()))?;
+        if expected.is_some() {
+            let current = pointer(cfg, self.product)?;
+            check_pin(cfg, self.product, &current, expected)?;
+            record_at(cfg, &current)?;
+        }
+        let id = binding_id(r)?;
+        activate_unlocked(cfg, self.product, r)?;
+        self.committed = Some(id);
+        Ok(())
+    }
+
+    fn restore(&self, cfg: &Config, id: &str) -> Result<()> {
+        let old = record_at(cfg, &self.before)?.context("missing previous binding")?;
+        if binding_id(&old)? == id {
+            activate_unlocked(cfg, self.product, &old)
+        } else {
+            // Preserve the original hash of a pre-Agent binding.
+            store::write(
+                &cfg.state
+                    .join(format!("active/{}.json", self.product.name())),
+                &self.before,
+            )
+        }
+    }
+
+    pub fn observe(&self, cfg: &Config, mutating: bool) -> Result<events::PreviousActiveState> {
+        let _lock = mutating
+            .then(|| cfg.lock(&format!("active-{}", self.product.name())))
+            .transpose()?;
+        let before = pointer_id(&self.before);
+        let mut after = pointer(cfg, self.product);
+        let mut restored = false;
+        if let Some(id) = before.filter(|_| mutating) {
+            // Another install can use the same snapshot and profile with a
+            // different PDK. Only restore our exact commit or a broken pointer.
+            let drift = match &after {
+                Ok(ptr) if ptr.is_some() && record_at(cfg, ptr).is_ok() => {
+                    pointer_id(ptr) != before && pointer_id(ptr) == self.committed.as_deref()
+                }
+                _ => true,
+            };
+            if drift {
+                self.restore(cfg, id)?;
+                after = pointer(cfg, self.product);
+                restored = true;
+            }
+        }
+        Ok(events::resolve_previous_active_state(
+            before,
+            Ok(pointer_id(&after?)),
+            restored,
+        ))
+    }
+}
+
+pub fn guarded(
+    cfg: &Config,
+    product: Product,
+    mutating: bool,
+    operation: impl FnOnce(&mut ActiveGuard) -> Result<()>,
+) -> Result<()> {
+    let mut guard = ActiveGuard::capture(cfg, product)?;
+    operation(&mut guard).map_err(|err| {
+        // Pin failures already compared pointers under the relevant lock.
+        if err.is::<events::InstallerError>() {
+            return err;
+        }
+        let state = guard
+            .observe(cfg, mutating)
+            .unwrap_or(events::PreviousActiveState::Unknown);
+        events::classify_error_with_state(&err, state).into()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cli::Cli, events::PreviousActiveState};
+    use clap::Parser;
+
+    #[test]
+    fn rollback_requires_lock_and_never_overwrites_a_concurrent_binding() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let args = Cli::parse_from([
+            "ecosup",
+            "--ecos-home",
+            home.path().to_str().unwrap(),
+            "install",
+        ]);
+        let cfg = Config::new(args.global)?;
+        let old: Record = serde_json::from_value(json!({
+            "profile":"cli-stable", "channel":"alpha", "release_tag":"v1",
+            "snapshot_digest":crypto::hash("snapshot"), "ecc_only":false,
+            "ownership":"managed","ccs":[],"trees":{},"env":{},"pdk_profile":"lite"
+        }))?;
+        let mut ours = old.clone();
+        ours.pdk_profile = Some("standard".into());
+        let mut other = old.clone();
+        other.pdk_profile = Some("full".into());
+        let product = Product::Cli;
+        activate_unlocked(&cfg, product, &old)?;
+        let active = cfg.state.join("active/cli.json");
+        for expected in [PreviousActiveState::Restored, PreviousActiveState::Replaced] {
+            let err = guarded(&cfg, product, true, |guard| {
+                guard.activate(&cfg, &ours, None)?;
+                if expected == PreviousActiveState::Replaced {
+                    activate_unlocked(&cfg, product, &other)?;
+                }
+                anyhow::bail!("after commit")
+            })
+            .unwrap_err();
+            assert_eq!(
+                events::classify_error(&err).previous_active_state(),
+                expected
+            );
+            let current = if expected == PreviousActiveState::Restored {
+                &old
+            } else {
+                &other
+            };
+            assert_eq!(
+                pointer_id(&pointer(&cfg, product)?),
+                Some(binding_id(current)?.as_str())
+            );
+        }
+        let err = guarded(&cfg, product, true, |_| {
+            fs::write(&active, "{")?;
+            anyhow::bail!("broken pointer")
+        })
+        .unwrap_err();
+        assert_eq!(
+            events::classify_error(&err).previous_active_state(),
+            PreviousActiveState::Restored
+        );
+        let lock = cfg.state.join("locks/active-cli.lock");
+        fs::remove_file(&lock)?;
+        fs::create_dir(lock)?;
+        let err = guarded(&cfg, product, true, |_| {
+            fs::remove_file(&active)?;
+            anyhow::bail!("cannot lock")
+        })
+        .unwrap_err();
+        assert_eq!(
+            events::classify_error(&err).previous_active_state(),
+            PreviousActiveState::Unknown
+        );
+        assert!(!active.exists());
+        Ok(())
+    }
 }

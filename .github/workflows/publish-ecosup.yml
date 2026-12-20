@@ -1,0 +1,98 @@
+name: Publish ecosup bootstrap
+on:
+  push:
+    branches: [main]
+    paths: ["ecosup/**", ".github/workflows/publish-ecosup.yml", "nix/scripts/publish_bootstrap.py"]
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: signed-v1-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: v1-alpha
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: site
+      - name: Build and verify static Linux x86_64 bootstrap
+        working-directory: ecosup
+        env:
+          ECOSUP_TRUST_ROOT_JSON: ${{ vars.ECOS_TRUST_ROOT }}
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          set -euo pipefail
+          : "${ECOSUP_TRUST_ROOT_JSON:?ECOS_TRUST_ROOT is required for publication}"
+          jq -e '
+            (.revoked_key_ids // []) as $revoked |
+            (.keys | to_entries) as $keys |
+            ($keys | length) == ($keys | unique_by(.value.public_key) | length) and
+            all($keys[]; .value.public_key | test("^[A-Za-z0-9+/]{43}=$")) and
+            ([$keys[] | select(.key as $id | $revoked | index($id) == null) | .value.role] | unique)
+              == ["mirrors", "nightly", "root", "stable"]
+          ' <<< "$ECOSUP_TRUST_ROOT_JSON"
+          cargo build --locked --release --target x86_64-unknown-linux-gnu
+          cd target/x86_64-unknown-linux-gnu/release
+          ./ecosup --version
+          readelf -l ecosup > program-headers
+          if grep -q INTERP program-headers; then exit 1; fi
+          out="$GITHUB_WORKSPACE/site/v1/bootstrap"
+          install -Dm755 ecosup "$out/ecosup-linux-x86_64"
+          cd "$out"
+          sha256sum ecosup-linux-x86_64 > ecosup-linux-x86_64.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ecosup-linux-x86_64
+          path: |
+            site/v1/bootstrap/ecosup-linux-x86_64
+            site/v1/bootstrap/ecosup-linux-x86_64.sha256
+          if-no-files-found: error
+      - name: Publish rolling Studio bootstrap
+        working-directory: site/v1/bootstrap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          assets=(ecosup-linux-x86_64 ecosup-linux-x86_64.sha256)
+          if gh release view ecosup-bootstrap >/dev/null 2>&1; then
+            gh release upload ecosup-bootstrap "${assets[@]}" --clobber
+          else
+            gh release create ecosup-bootstrap "${assets[@]}" --target "$GITHUB_SHA" \
+              --title "ecosup bootstrap" --notes "Rolling Linux x86_64 bootstrap for ECOS Studio." \
+              --prerelease --latest=false
+          fi
+      - name: Publish to OSS and verify anonymous HTTPS downloads
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+        run: python3 nix/scripts/publish_bootstrap.py
+      - name: Save both bootstrap files in the Pages history
+        working-directory: site
+        run: |
+          git add v1/bootstrap/ecosup-linux-x86_64{,.sha256}
+          if ! git diff --cached --quiet; then
+            git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "Publish ecosup bootstrap"
+            git push origin HEAD:gh-pages
+          fi
+      # Redeploy on rerun even if a previous attempt already saved the branch.
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  pages:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/deploy-pages@v4

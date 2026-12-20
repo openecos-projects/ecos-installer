@@ -25,7 +25,8 @@ CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选
 2. 核对 `nix/scripts/mirrors.json` 中的公开地址和路由。大陆控面为 `cn-oss`，数据依次为 `cn-cnb`、`cn-oss`。海外控面为 `global-gh-pages`、`cn-oss`，数据依次为 `global-github`、`cn-oss`。主机须与实际仓库、OSS 桶及 CNB 仓库一致。普通客户端只访问静态 URL。CI 使用 gh 查询上游绿灯、下载构建和创建 Release。
 3. 在仓库变量中设置 `ECOS_TRUST_ROOT`，包含公钥集合与撤销列表。创建 `v1-alpha`、`v1-nightly`、`v1-mirrors`、`v1-prune` 和 `github-pages` 环境，限制生产分支，Alpha 及清理环境配置审批。前三者各自设置变量 `SIGNING_KEY_ID` 和环境秘密 `SIGNING_KEY_PEM`，仅授予对应前缀的写权限。构建作业拿不到签名密钥。Nightly 构建还需只读 `NIGHTLY_READ_TOKEN` 读取上游 Actions。
 4. 发布环境配置 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_ENDPOINT`，后者只填域名。原 Registry 工作流另需 `OSS_PUBLIC_BASE`。启用 CNB 时**无需自建中转网关**：在对应发布环境配置 `CNB_TOKEN`（CNB 访问令牌，需包含 `repo-release:rw` 权限）及仓库变量 `CNB_REPO`（默认 `ecoslab/ecos-installer`），`nix/scripts/cnb_api.py` 会直连官方 OpenAPI（`https://api.cnb.cool`）执行“查询/创建 `sha256-<digest>` Release → 申请 `overwrite=false, ttl=0` 预签名上传 URL → 流式无鉴权 PUT 上传 → 带 Bearer 令牌 `POST verify_url?ttl=0` 落库确认”；仅 `v1-prune` 清理环境执行附件与空 Release 删除。（如部署方有自建写网关，仍可通过设置可选 `CNB_WRITE_BASE` 覆盖。）CNB 权限未就绪时，先将 `nix/scripts/mirrors.json` 中 `cn-cnb.enabled` 设为 `false`，由阿里云 OSS 单独承担大陆数据。
-5. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再执行 Alpha 和首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，OSS 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 OSS 指针与分支内容一致。两端无跨服务事务，若 OSS 已更新而 Pages 失败，应暂停发布，验签 OSS 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
+5. 手工运行 `publish-ecosup.yml`。工作流使用 `v1-alpha` 环境，构建时嵌入 `ECOS_TRUST_ROOT`，校验静态链接与版本，生成 `ecosup-linux-x86_64` 和同名 `.sha256`。两个文件保存在 Actions 产物中，并发布到 OSS 和 Pages 的 `v1/bootstrap/`。确认两端校验通过后再分发引导脚本。
+6. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再执行 Alpha 和首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，OSS 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 OSS 指针与分支内容一致。两端无跨服务事务，若 OSS 已更新而 Pages 失败，应暂停发布，验签 OSS 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
 
 ## 信任、验签与轮换
 
@@ -42,6 +43,7 @@ openssl pkey -in nightly.pem -pubout -outform DER | tail -c 32 | openssl base64 
 ```json
 {
   "keys": {
+    "root-01": {"role":"root","public_key":"<root-public>"},
     "alpha-01": {"role":"stable","public_key":"<alpha-public>"},
     "nightly-01": {"role":"nightly","public_key":"<nightly-public>"},
     "mirrors-01": {"role":"mirrors","public_key":"<mirrors-public>"}
@@ -65,6 +67,8 @@ python3 nix/scripts/envelope.py verify snapshot nightly "site/v1/snapshots/$dige
 
 - **Alpha** 由 `publish-installer.yml` 对指定 ECC 标签构建。先核对 ECC 对应的 OSS CAD 日期和 SHA，再从同一 checkout 构建 `upstream-registry`。共用 `publish-v1.yml` 完成验收签名，之后才发布引导脚本。一个标签只能绑定一个快照，输入改变应使用新标签。
 - **Nightly** 保留 `41 18 * * *`（UTC，每日北京时间次日 02:41）。标签为 `v<base>-nightly.<yyyymmdd>[.N]`，同日冲突自动递增。先验签上一指针和快照，再依据绿灯 commit、配方和锁记录准备组件。只改变 ECC 时沿用原 PDK 和其他未变对象。所有组件一致则不创建日期 Release。手动 `force` 可重建，`bundle=true` 配合 all 可附带过渡期 CLI 与 Studio 整包，`latest` 仅同步最近一次整包。历史 GitHub 标签和 OSS 快照持续保留。
+- **Slim Yosys** 发布工作流对 Alpha 和 Nightly 启用 `--build-slim-yosys`，按锁下载并校验 OSS CAD Suite，构建精简包并运行综合、ABC 和等价性自检。仅精简包进入本次快照的镜像对象池，`provenance.yosys` 保留源 URL、版本和 SHA-256。切换已有 Alpha 的归档须使用新标签。
+- 手工运行 `nix/scripts/publish.py` 时可传 `--build-slim-yosys "$OSS_ARCHIVE"` 使用本地锁定归档，或传 `--slim-yosys "$out/yosys/slim-yosys.tar.gz"` 使用[打包工具](packaging-optimization.md#slim-yosys)的产物。预构建包必须附带同目录的可信 `provenance.json`，发布时重新校验归档和树并运行自检。自检会执行包内程序，只能使用可信构建环境的产物。省略两个选项时沿用完整套件。
 - **9T** 唯一基线为 `ics55-v2`。Nix 的旧版 Registry 保留 base 加七个上游补包，对应 full。v1 从锁定的 base 读取 `sha256/` 下的 `release-assets.sha256`、`release-ccs-lib-archives.sha256`、`release-files.sha256` 和 `release-ccs-lib-files.sha256`，校验 16 个归档和 101 个文件后分层。旧版使用根目录的 `release-assets.sha256` 和 `release-files.sha256`。两种布局不可混用。Nightly 兼容包仅用对应布局的 `release-assets.sha256` 校验七个 NLDM/GDS 补包。lite 包含 base、四组共五个 GDS 和九个核心 NLDM，默认 standard 增加六个 WCL/ML，full 再增加 33 个角文件。CCS 为 HVT/LVT/SVT 与 ff/ss/tt 组合的九个可叠加层。Sizer、Kepler 与 Yosys 均为显式后端依赖。前端按需选择。
 - **对象** 在 `v1/objects/sha256/<archive_sha256>/<name>` 冻结精确字节，GitHub/CNB 使用 `sha256-<digest>` 标签。所有声明启用的数据源须匿名整包读回，检查长度、8 MiB 分块和整包 SHA，国内外各有本区来源。任一错包阻断晋级。旧 CNB git archive 的独立 `cnb_sha256` 和空 `cnb_strip_prefix` 仅用于过渡上游视图，v1 直接复制 GitHub base。历史 Yosys 可用下列命令逐个补镜像，日期和哈希从对应 ECC 锁取得。
 

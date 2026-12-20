@@ -7,6 +7,8 @@ provider="$1" key="$2" file="${3:-}"
 case "$provider" in
 cn-oss)
   case "$key" in
+  v1/bootstrap/*.sha256) put_object "$key" "$file" text/plain no-cache 0 ;;
+  v1/bootstrap/*) put_object "$key" "$file" application/octet-stream no-cache 0 ;;
   v1/objects/*) put_object "$key" "$file" application/octet-stream 'public, max-age=31536000, immutable' 1 ;;
   v1/snapshots/*) put_object "$key" "$file" application/json 'public, max-age=31536000, immutable' 1 ;;
   *) put_object "$key" "$file" application/json no-cache 0 ;;

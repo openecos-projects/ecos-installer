@@ -54,29 +54,54 @@ pub fn publish_dir(cfg: &Config, tmp: TempDir, dest: &Path, readonly: bool) -> R
     fs::rename(tmp.path(), &sibling)?;
     chmod(&sibling, if readonly { 0o555 } else { 0o755 })?;
     if dest.try_exists()? {
-        use std::{ffi::CString, os::unix::ffi::OsStrExt};
-        let a = CString::new(sibling.as_os_str().as_bytes())?;
-        let b = CString::new(dest.as_os_str().as_bytes())?;
-        // SAFETY: these NUL-terminated paths live for the entire syscall.
-        // Exchange keeps a running reader from seeing an absent view.
-        let rc = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                a.as_ptr(),
-                libc::AT_FDCWD,
-                b.as_ptr(),
-                libc::RENAME_EXCHANGE,
-            )
-        };
-        if rc != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        // Only the detached directory itself changes mode. Linked files stay untouched.
-        if !sibling.is_symlink() {
-            chmod(&sibling, 0o700)?;
-        }
-        quarantine(cfg, &sibling)?;
+        replace_dir(cfg, &sibling, dest, exchange(&sibling, dest))?;
     } else {
+        fs::rename(sibling, dest)?;
+    }
+    Ok(())
+}
+
+fn exchange(sibling: &Path, dest: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let a = CString::new(sibling.as_os_str().as_bytes())?;
+    let b = CString::new(dest.as_os_str().as_bytes())?;
+    // SAFETY: these NUL-terminated paths live for the entire syscall.
+    // Exchange keeps a running reader from seeing an absent view.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn replace_dir(cfg: &Config, sibling: &Path, dest: &Path, exchanged: io::Result<()>) -> Result<()> {
+    let old = match exchanged {
+        Ok(()) => sibling,
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+            ) =>
+        {
+            dest
+        }
+        Err(e) => return Err(e.into()),
+    };
+    // Only change the old directory, never a symlink target.
+    if !old.is_symlink() {
+        chmod(old, 0o700)?;
+    }
+    quarantine(cfg, old)?;
+    if old == dest {
         fs::rename(sibling, dest)?;
     }
     Ok(())
@@ -106,12 +131,54 @@ pub fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
     paths.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     Ok(paths)
 }
+// Resolve existing links component by component, keeping missing suffixes
+// lexical. A link followed by ".." can escape even if the raw path looks safe.
+fn resolve_link(root: &Path, dir: &mut PathBuf, target: &Path, hops: &mut usize) -> Result<()> {
+    use std::path::Component as Part;
+    for part in target.components() {
+        match part {
+            Part::CurDir => (),
+            Part::ParentDir => ensure!(dir.pop(), "link outside tree"),
+            Part::Normal(name) => {
+                dir.push(name);
+                let path = root.join(&*dir);
+                match path.symlink_metadata() {
+                    Ok(m) if m.is_symlink() => {
+                        ensure!(*hops < 40, "too many symbolic links");
+                        *hops += 1;
+                        dir.pop();
+                        resolve_link(root, dir, &fs::read_link(path)?, hops)?;
+                    }
+                    Ok(_) => (),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            _ => bail!("link outside tree"),
+        }
+    }
+    Ok(())
+}
+
 fn check_link(root: &Path, path: &Path) -> Result<PathBuf> {
     let target = fs::read_link(path)?;
-    ensure!(
-        target.is_relative() && path.canonicalize()?.starts_with(root.canonicalize()?),
-        "link outside tree"
-    );
+    let mut dir = path
+        .strip_prefix(root)?
+        .parent()
+        .context("link parent")?
+        .to_owned();
+    // Match the publisher's lexical containment check independently of expansion.
+    let mut depth = dir.components().count();
+    for part in target.components() {
+        match part {
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::ParentDir => {
+                depth = depth.checked_sub(1).context("link outside tree")?
+            }
+            _ => (),
+        }
+    }
+    resolve_link(root, &mut dir, &target, &mut 1)?;
     Ok(target)
 }
 pub fn tree_hash(root: &Path, readonly: bool) -> Result<String> {
@@ -211,6 +278,8 @@ pub fn archive(cfg: &Config, c: &Component) -> PathBuf {
         "tar.bz2"
     } else if c.archive_name.ends_with(".gz") || c.archive_name.ends_with(".tgz") {
         "tar.gz"
+    } else if c.archive_name.ends_with(".xz") || c.archive_name.ends_with(".txz") {
+        "tar.xz"
     } else {
         "tar"
     };
@@ -229,6 +298,7 @@ fn unpack(archive: &Path, root: &Path, prefix: &str) -> Result<()> {
     let file = File::open(archive)?;
     let stream: Box<dyn Read> = match archive.extension().and_then(|e| e.to_str()) {
         Some("gz" | "tgz") => Box::new(flate2::read::GzDecoder::new(file)),
+        Some("xz" | "txz") => Box::new(lzma_rust2::XzReader::new(io::BufReader::new(file), true)),
         Some("bz2") => Box::new(bzip2::read::BzDecoder::new(file)),
         _ => Box::new(file),
     };
@@ -349,4 +419,110 @@ pub fn publish_tree(
 
 pub fn view_digest(spec: &Value) -> Result<String> {
     Ok(crypto::hash(crypto::canonical(spec)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Cli;
+    use clap::Parser;
+    use std::io::Write;
+
+    fn config(home: &Path) -> Config {
+        Config::new(
+            Cli::parse_from(["ecosup", "--ecos-home", home.to_str().unwrap(), "install"]).global,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn riscv_multistream_xz_archive() -> Result<()> {
+        use lzma_rust2::{XzOptions, XzWriter};
+        let home = tempfile::tempdir()?;
+        let cfg = config(home.path());
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        let body = b"compiler";
+        header.set_size(body.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "riscv/bin/riscv-gcc", &body[..])?;
+        let tar = tar.into_inner()?;
+        let mut bytes = vec![];
+        // Force the decoder to cross a stream boundary to read the payload.
+        for part in [&tar[..512], &tar[512..]] {
+            let mut writer = XzWriter::new(&mut bytes, XzOptions::with_preset(0))?;
+            writer.write_all(part)?;
+            writer.finish()?;
+        }
+        let expected = crypto::hash(format!(
+            "D\0bin\x000755\x000\0\nF\0bin/riscv-gcc\x000755\x008\0{}\n",
+            crypto::hash(body)
+        ));
+        for name in ["riscv.tar.xz", "riscv.txz"] {
+            let c: Component = serde_json::from_value(json!({
+                "archive_name": name, "archive_sha256": crypto::hash(&bytes),
+                "tree_sha256": expected, "size": bytes.len(), "read_only_data": false, "strip_prefix":"riscv"
+            }))?;
+            c.validate()?;
+            let path = archive(&cfg, &c);
+            assert!(path.ends_with("archive.tar.xz"));
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(&path, vec![0; bytes.len()])?;
+            assert!(!valid_archive(&path, &c)?);
+            fs::write(&path, &bytes)?;
+            assert!(valid_archive(&path, &c)?);
+            let seed = home.path().join(name);
+            fs::copy(path, &seed)?;
+            let out = tempfile::tempdir()?;
+            unpack(&seed, out.path(), &c.strip_prefix)?;
+            assert_eq!(fs::read(out.path().join("bin/riscv-gcc"))?, body);
+            assert_eq!(tree_hash(out.path(), false)?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dangling_links_must_stay_inside_tree_even_after_expansion() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir(root.join("bin"))?;
+        symlink("../missing/file", root.join("bin/gcc"))?;
+        tree_hash(root, false)?;
+        symlink(".", root.join("alias"))?;
+        for target in ["/missing", "../missing", "alias/../missing", "loop"] {
+            let path = root.join("loop");
+            symlink(target, &path)?;
+            assert!(tree_hash(root, false).is_err(), "{target}");
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_exchange_quarantines_only_the_old_directory() -> Result<()> {
+        for code in [libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP, libc::EACCES] {
+            let home = tempfile::tempdir()?;
+            let cfg = config(home.path());
+            let old = cfg.data.join("trees/old");
+            let new = cfg.data.join("trees/new");
+            fs::create_dir(&old)?;
+            fs::create_dir(&new)?;
+            fs::write(old.join("old"), b"old")?;
+            fs::write(new.join("new"), b"new")?;
+            chmod(&old, 0o555)?;
+            let result = replace_dir(&cfg, &new, &old, Err(io::Error::from_raw_os_error(code)));
+            if code == libc::EACCES {
+                assert!(result.is_err());
+                assert!(old.join("old").exists() && new.is_dir());
+                chmod(&old, 0o700)?;
+            } else {
+                result?;
+                assert!(old.join("new").exists() && !new.exists());
+                let holder = cfg.data.join("quarantine").read_dir()?.next().unwrap()?;
+                assert!(holder.path().join("old/old").exists());
+            }
+        }
+        Ok(())
+    }
 }

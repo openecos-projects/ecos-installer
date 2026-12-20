@@ -75,6 +75,10 @@ def relative(name, prefix):
 
 
 def tree_hash(archive, prefix="", readonly=False):
+    return tree_info(archive, prefix, readonly)[0]
+
+
+def tree_info(archive, prefix="", readonly=False):
     # Stream the tar once, including implicit parents. Never unpack into the runner.
     entries = {}
     links = {}
@@ -121,9 +125,13 @@ def tree_hash(archive, prefix="", readonly=False):
     if not entries:
         raise ValueError("empty tree")
     tree = hashlib.sha256()
+    unpacked_size = 0
     for path, (kind, mode, size, sha) in sorted(entries.items()):
+        # ecosup expands hard links as independent files.
+        if kind == "F":
+            unpacked_size += int(size)
         tree.update((f"{kind}\x00{path}\x00{mode}\x00{size}\x00{sha}" + "\n").encode())
-    return tree.hexdigest()
+    return tree.hexdigest(), unpacked_size
 
 
 def object_key(route, component):

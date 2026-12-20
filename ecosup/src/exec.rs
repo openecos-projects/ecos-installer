@@ -71,6 +71,12 @@ fn command(cfg: &Config, r: &Record, cmd: &OsStr) -> Result<Command> {
         "ECOS_SLANG",
         "ECOS_VERILATOR",
         "ECOS_AGENT_BIN",
+        "VERILATOR_ROOT",
+        "RISCV",
+        "RISCV_TOOLCHAIN",
+        "RISCV_PREFIX",
+        "ECOS_FE_RESOURCE_ROOTS",
+        "ECOS_FE_SOC_ROOT",
     ] {
         c.env_remove(key);
     }
@@ -87,8 +93,6 @@ fn command(cfg: &Config, r: &Record, cmd: &OsStr) -> Result<Command> {
     Ok(c)
 }
 pub fn run(cfg: &Config, r: &Record, cmd: &[OsString]) -> Result<i32> {
-    let _lease = cfg
-        .lease(json!({"pid":std::process::id(),"snapshot_digest":r.snapshot_digest,"binding":r}))?;
     let mut c = command(cfg, r, &cmd[0])?;
     c.args(&cmd[1..]);
     if cfg.opt.json {

@@ -29,6 +29,7 @@ esac
     write(
         "engine",
         r#"#!/bin/sh
+if [ "$1" = pdk ]; then echo '{"trees":{"ecc":"digest"}}'; exit 0; fi
 printf '%s\n' "$@" > "$HOME/args"
 test -z "$FAIL"
 "#,

@@ -52,6 +52,14 @@ pub enum InstallerError {
         detail: String,
         previous_active_state: PreviousActiveState,
     },
+    SnapshotMismatch {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
+    BindingMismatch {
+        detail: String,
+        previous_active_state: PreviousActiveState,
+    },
     NetworkUnavailable {
         detail: String,
         previous_active_state: PreviousActiveState,
@@ -70,6 +78,8 @@ impl InstallerError {
             Self::ShaMismatch { .. } => "SHA_MISMATCH",
             Self::SelfCheckFailed { .. } => "SELF_CHECK_FAILED",
             Self::ProtocolMismatch { .. } => "PROTOCOL_MISMATCH",
+            Self::SnapshotMismatch { .. } => "SNAPSHOT_MISMATCH",
+            Self::BindingMismatch { .. } => "BINDING_MISMATCH",
             Self::NetworkUnavailable { .. } => "NETWORK_UNAVAILABLE",
             Self::InstallFailed { .. } => "INSTALL_FAILED",
         }
@@ -82,6 +92,8 @@ impl InstallerError {
             Self::ShaMismatch { .. } => "installer.sha_mismatch",
             Self::SelfCheckFailed { .. } => "installer.self_check_failed",
             Self::ProtocolMismatch { .. } => "installer.protocol_mismatch",
+            Self::SnapshotMismatch { .. } => "installer.snapshot_mismatch",
+            Self::BindingMismatch { .. } => "installer.binding_mismatch",
             Self::NetworkUnavailable { .. } => "installer.network_unavailable",
             Self::InstallFailed { .. } => "installer.install_failed",
         }
@@ -116,6 +128,14 @@ impl InstallerError {
                 previous_active_state,
                 ..
             }
+            | Self::SnapshotMismatch {
+                previous_active_state,
+                ..
+            }
+            | Self::BindingMismatch {
+                previous_active_state,
+                ..
+            }
             | Self::NetworkUnavailable {
                 previous_active_state,
                 ..
@@ -134,6 +154,8 @@ impl InstallerError {
             | Self::ShaMismatch { detail, .. }
             | Self::SelfCheckFailed { detail, .. }
             | Self::ProtocolMismatch { detail, .. }
+            | Self::SnapshotMismatch { detail, .. }
+            | Self::BindingMismatch { detail, .. }
             | Self::NetworkUnavailable { detail, .. }
             | Self::InstallFailed { detail, .. } => detail,
         }
@@ -170,6 +192,13 @@ pub fn resolve_previous_active_state(
     }
 }
 
+pub fn is_enospc(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| {
+        e.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.raw_os_error() == Some(libc::ENOSPC))
+    })
+}
+
 pub fn classify_error_with_state(
     err: &anyhow::Error,
     observed_state: PreviousActiveState,
@@ -178,12 +207,7 @@ pub fn classify_error_with_state(
         return typed.clone();
     }
     let message = format!("{err:#}");
-    if err.chain().any(|e| {
-        e.downcast_ref::<std::io::Error>()
-            .and_then(|io| io.raw_os_error())
-            == Some(libc::ENOSPC)
-    }) || message.contains("INSUFFICIENT_DISK")
-    {
+    if is_enospc(err) || message.contains("INSUFFICIENT_DISK") {
         return InstallerError::InsufficientDisk {
             detail: message,
             previous_active_state: observed_state,
@@ -203,6 +227,18 @@ pub fn classify_error_with_state(
     }
     if message.contains("PROTOCOL_MISMATCH") {
         return InstallerError::ProtocolMismatch {
+            detail: message,
+            previous_active_state: observed_state,
+        };
+    }
+    if message.contains("SNAPSHOT_MISMATCH") {
+        return InstallerError::SnapshotMismatch {
+            detail: message,
+            previous_active_state: observed_state,
+        };
+    }
+    if message.contains("BINDING_MISMATCH") {
+        return InstallerError::BindingMismatch {
             detail: message,
             previous_active_state: observed_state,
         };
@@ -267,6 +303,25 @@ pub fn error(json: bool, err: &anyhow::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_full_in_error_chain_stops_retries() {
+        #[derive(Debug)]
+        struct Wrapped(std::io::Error);
+        impl fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "download failed")
+            }
+        }
+        impl std::error::Error for Wrapped {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let error = anyhow::Error::new(Wrapped(std::io::Error::from_raw_os_error(libc::ENOSPC)));
+        assert!(is_enospc(&error));
+        assert_eq!(classify_error(&error).code(), "INSUFFICIENT_DISK");
+    }
 
     #[test]
     fn classifies_typed_and_string_errors_with_5_state_disposition() {

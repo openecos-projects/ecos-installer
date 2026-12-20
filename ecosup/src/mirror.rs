@@ -9,10 +9,6 @@ use std::{path::Path, time::Duration};
 use ureq::{http::Response, Body};
 use url::Url;
 
-const OSS: &str = "https://release.openecos.com";
-const PAGES: &str = "https://openecos-projects.github.io/ecos-installer";
-const CNB: &str = "https://cnb.cool/ecoslab";
-
 fn domain(host: &str, suffix: &str) -> bool {
     host == suffix || host.ends_with(&format!(".{suffix}"))
 }
@@ -102,13 +98,16 @@ pub fn record(cfg: &Config, id: &str, success: bool, delay: u64) -> Result<()> {
 pub struct Routes(Value);
 impl Routes {
     pub fn local() -> Self {
-        Self(Value::Null)
+        Self(
+            serde_json::from_str(include_str!("../../nix/scripts/mirrors.json"))
+                .expect("invalid bundled mirror routes"),
+        )
     }
     pub fn load(cfg: &Config) -> Result<Self> {
         if cfg.opt.offline {
-            return Ok(Self(Value::Null));
+            return Ok(Self::local());
         }
-        let bootstrap = Self(Value::Null);
+        let bootstrap = Self::local();
         let cache = cfg.cache.join("metadata/mirrors.json");
         let env = bootstrap.metadata(cfg, "v1/mirrors.json", &cache, "mirrors", None);
         match env {
@@ -147,40 +146,25 @@ impl Routes {
         };
         for area in [region, if region == "cn" { "global" } else { "cn" }] {
             let r = &self.0["regions"][area];
-            if self.0.is_null() {
-                let default = match (area, control) {
-                    ("cn", true) => vec![("cn-oss", OSS), ("cn-cnb", CNB)],
-                    ("cn", false) => vec![("cn-cnb", CNB), ("cn-oss", OSS)],
-                    (_, true) => vec![("global-gh-pages", PAGES), ("cn-oss", OSS)],
-                    (_, false) => vec![
-                        ("global-github", "https://github.com/openecos-projects"),
-                        ("cn-oss", OSS),
-                    ],
-                };
-                for (id, url) in default {
-                    out.push((id.to_owned(), url.to_owned()));
+            let mut candidates = vec![];
+            for item in r[plane].as_array().context("invalid route list")? {
+                let id = item.as_str().context("mirror id")?;
+                let m = &self.0["mirrors"][id];
+                if m["enabled"] != true
+                    || (mode == "cn" && m["region"] != "cn")
+                    || (mode == "global" && m["region"] != "global" && id != "cn-oss")
+                {
+                    continue;
                 }
-            } else {
-                let mut candidates = vec![];
-                for item in r[plane].as_array().context("invalid route list")? {
-                    let id = item.as_str().context("mirror id")?;
-                    let m = &self.0["mirrors"][id];
-                    if m["enabled"] != true
-                        || (mode == "cn" && m["region"] != "cn")
-                        || (mode == "global" && m["region"] != "global" && id != "cn-oss")
-                    {
-                        continue;
-                    }
-                    let base = m["base_url"].as_str().context("missing mirror URL")?;
-                    candidates.push((
-                        std::cmp::Reverse(m["weight"].as_u64().unwrap_or(0)),
-                        id.to_owned(),
-                        base.trim_end_matches('/').to_owned(),
-                    ));
-                }
-                candidates.sort_by_key(|v| v.0);
-                out.extend(candidates.into_iter().map(|(_, id, url)| (id, url)));
+                let base = m["base_url"].as_str().context("missing mirror URL")?;
+                candidates.push((
+                    std::cmp::Reverse(m["weight"].as_u64().unwrap_or(0)),
+                    id.to_owned(),
+                    base.trim_end_matches('/').to_owned(),
+                ));
             }
+            candidates.sort_by_key(|v| v.0);
+            out.extend(candidates.into_iter().map(|(_, id, url)| (id, url)));
             if mode != "auto" || r["allow_cross_region_fallback"] == false {
                 break;
             }
@@ -189,7 +173,14 @@ impl Routes {
         out.retain(|(id, _)| seen.insert(id.clone()));
         let history = health(cfg)?;
         let now = chrono::Utc::now().timestamp_millis();
-        out.retain(|(id, _)| history[id]["retry_at"].as_i64().unwrap_or(0) <= now);
+        let candidates = out.clone();
+        let retry_at = |id: &str| history[id]["retry_at"].as_i64().unwrap_or(0);
+        out.retain(|(id, _)| retry_at(id) <= now);
+        if out.is_empty() && !candidates.is_empty() {
+            out = candidates;
+            out.sort_by_key(|(id, _)| retry_at(id));
+            return Ok(out);
+        }
         out.sort_by_key(|(id, _)| {
             std::cmp::Reverse(history[id]["last_success"].as_i64().unwrap_or(0))
         });
@@ -263,10 +254,12 @@ impl Routes {
             })();
             match result {
                 Ok(v) => {
+                    let _ = record(cfg, &id, true, 0);
                     store::write(cache, &v)?;
                     return Ok(v);
                 }
                 Err(e) => {
+                    let _ = record(cfg, &id, false, 10);
                     if !format!("{last:#}").contains("SIGNATURE_INVALID") {
                         last = e;
                     }
@@ -322,4 +315,40 @@ impl Routes {
 }
 pub fn backoff(attempt: u32) {
     std::thread::sleep(Duration::from_millis(150 << attempt.min(4)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Cli;
+    use clap::Parser;
+    const OSS: &str = "https://release.openecos.com";
+    const CNB: &str = "https://cnb.cool/ecoslab/ecos-installer/-/releases/download";
+
+    #[test]
+    fn retry_earliest_expiry_only_if_every_mirror_is_cooling_down() {
+        let home = tempfile::tempdir().unwrap();
+        let args = Cli::parse_from([
+            "ecosup",
+            "--ecos-home",
+            home.path().to_str().unwrap(),
+            "--mirror",
+            "cn",
+            "install",
+        ]);
+        let cfg = Config::new(args.global).unwrap();
+        let routes = Routes::local();
+        assert_eq!(
+            routes.plane(&cfg, true).unwrap(),
+            [("cn-oss".into(), OSS.into())]
+        );
+        record(&cfg, "cn-cnb", false, 600).unwrap();
+        let available = routes.plane(&cfg, false).unwrap();
+        assert_eq!(available, [("cn-oss".into(), OSS.into())]);
+        record(&cfg, "cn-oss", false, 60).unwrap();
+        assert_eq!(
+            routes.plane(&cfg, false).unwrap(),
+            [("cn-oss".into(), OSS.into()), ("cn-cnb".into(), CNB.into())]
+        );
+    }
 }

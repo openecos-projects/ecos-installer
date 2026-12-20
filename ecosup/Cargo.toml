@@ -29,9 +29,18 @@ semver = "1.0"
 ureq = { version = "3.0", default-features = false, features = ["rustls"] }
 url = "2.5"
 walkdir = "2.5"
+lzma-rust2 = { version = "0.26.1", default-features = false, features = [
+  "std",
+  "xz",
+] }
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[dev-dependencies]
+lzma-rust2 = { version = "0.26.1", default-features = false, features = [
+  "encoder",
+] }

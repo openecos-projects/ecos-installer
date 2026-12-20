@@ -25,7 +25,7 @@ CLI 默认的 `backend_default` 不含 Agent 和前端。以下选项适用于 `
 
 `ecc_web` 部署使用 `nix build .#runner-manifest` 生成的独立 v1 清单，两个选项均不影响它。
 
-薄引导器沿用原地址，只下载和校验静态 `ecosup`，向 `install` 转发参数，成功后安装 `ecc` wrapper。站点需提供 `/v1/bootstrap/ecosup-linux-x86_64` 和同名 `.sha256`，也可给运行脚本的 shell 设置独立获取的 `ECOSUP_SHA256`。同站脚本和校验文件可能同时被替换，`curl | sh` 仅作便捷引导。
+薄引导器沿用原地址，只下载和校验静态 `ecosup`，向 `install` 转发参数，成功后安装 `ecc` wrapper，启用 Agent 时同时安装 `ecos-agent` 和 `ecc-fe`。站点需提供 `/v1/bootstrap/ecosup-linux-x86_64` 和同名 `.sha256`，也可给运行脚本的 shell 设置独立获取的 `ECOSUP_SHA256`。同站脚本和校验文件可能同时被替换，`curl | sh` 仅作便捷引导。
 
 ```sh
 curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --mirror cn --pdk-profile lite
@@ -101,7 +101,7 @@ CLI 和 Studio 共享不可变对象、文件树与视图。任一端先安装�
 
 归档摘要计算压缩原始字节，树摘要按 UTF-8 相对路径排序并编码类型、规范权限、大小或链接目标、内容 SHA-256。视图摘要只含 schema、kind、档位和有序层的 id、tree_sha256、dest。发布前写入 `.ecos-complete.json` 或 `.ecos-view.json`，通过原子 rename 提交。只读数据文件权限为 0444，目录为 0555。优先 FICLONE，受管只读补充包可降级为文件硬链，跨盘或不支持时复制。需要隔离可用 `--materialize=copy`。
 
-`doctor --verify-integrity` 检查所有历史绑定的树与视图，报告 noexec、空格与非 ASCII 路径。`doctor --repair` 用已验证归档或重新下载的对象重建，隔离损坏目录并重建关联视图。禁止对视图递归 chmod 或原地解压。版本历史、运行租约和旧项目保守保留，v1 不自动清理历史对象。旧 `~/.config/ecc/ecc-receipt.json`、`~/.local/share/ecc`、`~/.local/share/ecos-studio` 只读发现，不自动迁移。
+`doctor --verify-integrity` 检查所有历史绑定的树与视图，报告 noexec、空格与非 ASCII 路径。`doctor --repair` 用已验证归档或重新下载的对象重建，隔离损坏目录并重建关联视图。禁止对视图递归 chmod 或原地解压。默认不自动清理历史对象。先用 `ecosup gc --dry-run --json` 预览，执行 `ecosup gc` 可清理无引用的树、视图、归档和超过一小时的下载残片。活动绑定、运行中及最近一小时的租约、每个产品最近的两个绑定均受保护，可用 `--keep-recent N` 调整历史保留数量。清理后，旧版本及仅预取的归档可能需要重新下载。旧 `~/.config/ecc/ecc-receipt.json`、`~/.local/share/ecc`、`~/.local/share/ecos-studio` 只读发现，不自动迁移。
 
 ## 验签、构建与 Electron 协议
 

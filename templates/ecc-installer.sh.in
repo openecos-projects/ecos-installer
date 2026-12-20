@@ -40,24 +40,85 @@ bootstrap() {
     chmod 755 "$tmp/ecosup"
 }
 
+# Read keys only in the top-level trees object, ignoring registry history.
+# Remove escaped characters before splitting JSON strings from punctuation.
+active_tools() {
+    awk -F '"' '
+    {
+        gsub(/\\./, "")
+        for (i = 1; i <= NF; i += 2) {
+            depth += gsub(/{/, "", $i) - gsub(/}/, "", $i)
+            if ($(i+2) !~ /^[[:space:]]*:/) continue
+            key = $(i+1)
+            if (depth == 1) trees = (key == "trees")
+            if (depth == 2 && trees && (key == "ecos-agent" || key == "ecc-fe")) print key
+        }
+    }'
+}
+
+write_wrapper() {
+    cat > "$tmp/$1" <<WRAPPER
+#!/bin/sh
+exec "\${0%/*}/ecosup" exec --profile cli -- $1 "\$@"
+WRAPPER
+    chmod 755 "$tmp/$1"
+}
+
 main() {
     echo 'curl | sh 仅作便捷引导。安全环境请独立核验签名的 ecosup 二进制或 .deb。' >&2
     echo "ECC $ECC_VERSION installer r$INSTALLER_REVISION" >&2
     [ "$(uname -sm)" = 'Linux x86_64' ] || fail 'Linux x86_64 required'
     bin=${XDG_BIN_HOME:-"$HOME/.local/bin"}
     case $bin in /*) ;; *) fail 'XDG_BIN_HOME must be absolute' ;; esac
-    mirror=auto
+    mirror=
+    source_mirror=
     offline=no
-    next=
-    for arg do
-        if [ "$next" = mirror ]; then mirror=$arg; next=; continue; fi
+    with_agent=no
+    # Rotate the original arguments once, preserving whitespace and empty values.
+    remaining=$#
+    while [ "$remaining" -gt 0 ]; do
+        arg=$1
+        shift
+        remaining=$((remaining - 1))
         case $arg in
-            --mirror) next=mirror ;;
-            --mirror=*) mirror=${arg#*=} ;;
-            --offline) offline=yes ;;
+            --mirror|--download-source|--ecos-home)
+                [ "$remaining" -gt 0 ] || fail "missing $arg value"
+                value=$1
+                shift
+                remaining=$((remaining - 1))
+                ;;
+            *) value=${arg#*=} ;;
         esac
+        case $arg in
+            --download-source|--download-source=*)
+                [ -z "$source_mirror" ] || fail 'duplicate --download-source'
+                case $value in
+                    auto) source_mirror=auto ;;
+                    github) source_mirror=global ;;
+                    cnb) source_mirror=cn ;;
+                    *) fail 'use --download-source auto|github|cnb' ;;
+                esac
+                continue ;;
+            --mirror|--mirror=*)
+                [ -z "$mirror" ] || fail 'duplicate --mirror'
+                [ -n "$value" ] || fail 'missing --mirror value'
+                mirror=$value ;;
+            --ecos-home|--ecos-home=*) export ECOS_HOME="$value" ;;
+            --offline) offline=yes ;;
+            --with-agent) with_agent=yes ;;
+        esac
+        set -- "$@" "$arg"
+        case $arg in --mirror|--ecos-home) set -- "$@" "$value" ;; esac
     done
-    [ -z "$next" ] || fail 'missing --mirror value'
+    if [ -n "$source_mirror" ]; then
+        if [ -z "$mirror" ]; then
+            mirror=$source_mirror
+            set -- --mirror "$mirror" "$@"
+        elif [ "$mirror" != "$source_mirror" ]; then
+            fail '--download-source conflicts with --mirror'
+        fi
+    fi
+    mirror=${mirror:-auto}
     cn=https://release.openecos.com
     global=https://openecos-projects.github.io/ecos-installer
     backup=
@@ -75,7 +136,7 @@ main() {
 
     mkdir -p "$bin"
     tmp=$(mktemp -d "$bin/.ecosup.XXXXXXXX")
-    trap 'rm -f "$tmp/sha256" "$tmp/ecosup" "$tmp/ecc"; rmdir "$tmp"' EXIT
+    trap 'rm -f "$tmp/sha256" "$tmp/ecosup" "$tmp/ecc" "$tmp/ecos-agent" "$tmp/ecc-fe"; rmdir "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
     if [ "$offline" = yes ]; then
         [ -x "$bin/ecosup" ] || fail '--offline requires an installed ecosup'
@@ -89,14 +150,23 @@ main() {
         engine=$tmp/ecosup
     fi
 
-    cat > "$tmp/ecc" <<'WRAPPER'
-#!/bin/sh
-exec "${0%/*}/ecosup" exec --profile cli -- ecc "$@"
-WRAPPER
-    chmod 755 "$tmp/ecc"
     "$engine" install "$@"
+    if [ "$with_agent" = yes ]; then
+        tools="ecos-agent ecc-fe"
+    else
+        status=$("$engine" pdk status --profile cli --json)
+        tools=$(printf '%s\n' "$status" | active_tools)
+    fi
+    for tool in ecc ecos-agent ecc-fe; do write_wrapper "$tool"; done
     if [ "$offline" = no ]; then mv -f "$engine" "$bin/ecosup"; fi
-    mv -f "$tmp/ecc" "$bin/ecc"
+    for tool in ecc $tools; do mv -f "$tmp/$tool" "$bin/$tool"; done
+    # Only unused templates remain in tmp. Compare the entire wrapper before removal.
+    for tool in ecos-agent ecc-fe; do
+        if [ -f "$tmp/$tool" ] && [ ! -L "$bin/$tool" ] && [ -f "$bin/$tool" ] &&
+            cmp -s "$tmp/$tool" "$bin/$tool"; then
+            rm -f "$bin/$tool"
+        fi
+    done
     echo "Installed in $bin. Include this directory in PATH." >&2
 }
 
