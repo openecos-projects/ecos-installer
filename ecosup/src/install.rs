@@ -22,14 +22,23 @@ pub enum Mode<'a> {
 }
 
 pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
+    profile::guarded(
+        cfg,
+        target.profile,
+        matches!(mode, Mode::Install(_)),
+        |guard| prepare(cfg, target, mode, guard),
+    )
+}
+
+fn prepare(
+    cfg: &Config,
+    target: Target,
+    mode: Mode,
+    guard: &mut profile::ActiveGuard,
+) -> Result<()> {
     if let Some(expected) = &target.expected_snapshot {
         contract::digest(expected)?;
     }
-    let before = if target.expected_snapshot.is_some() {
-        profile::pointer(cfg, target.profile)?
-    } else {
-        None
-    };
     let routes = Routes::load(cfg)?;
     let (digest, s) = routes.resolve(
         cfg,
@@ -37,20 +46,16 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
         target.version.as_deref().or(target.nightly_tag.as_deref()),
     )?;
     if let Some(expected) = target.expected_snapshot {
-        if digest != expected {
-            return profile::pin_error(
-                cfg,
-                target.profile,
-                &before,
-                anyhow::anyhow!("SNAPSHOT_MISMATCH expected {expected}, got {digest}"),
-            );
-        }
+        ensure!(
+            digest == expected,
+            "SNAPSHOT_MISMATCH expected {expected}, got {digest}"
+        );
     }
     let profile = match target.profile {
         Product::Cli => format!("cli-{}", crypto::role(&s.channel)?),
         Product::Studio => format!("studio-{}", s.release_tag.trim_start_matches('v')),
     };
-    let old = profile::active(cfg, target.profile)?;
+    let old = guard.previous(cfg, None)?;
     let with_agent =
         target.with_agent || (!target.ecc_only && old.as_ref().is_some_and(|r| r.with_agent));
     let with_cpu_sim =
@@ -155,66 +160,7 @@ pub fn run(cfg: &Config, target: Target, mode: Mode) -> Result<()> {
             "unknown or duplicate seed {id}"
         );
     }
-    // P1-N18: Capture FULL canonical binding identity (snapshot_digest + profile + trees + view + pdk_root + env)
-    // before mutating, and under the active-profile lock roll back ONLY if active drifted to OUR attempted binding
-    // or became corrupt/absent (NEVER overwrite a different concurrent installer's newer valid binding!).
-    let before_active_id = old.as_ref().and_then(|prev| profile::binding_id(prev).ok());
-    let attempted_snapshot_digest = r.snapshot_digest.clone();
-    let attempted_profile = r.profile.clone();
-    if let Err(err) = execute(cfg, &routes, &s, r, target.profile, seeds, mode) {
-        let mut rolled_back = false;
-        let mut after_active: Result<Option<String>, ()> = Err(());
-        // P1-N18: Acquire the profile active-binding lock fail-closed before calling
-        // `activate_unlocked()`. If lock acquisition fails, NEVER mutate the active binding
-        // unlocked and report Unknown previous-active state.
-        if let Ok(_active_guard) = cfg.lock(&format!("active-{}", target.profile.name())) {
-            let after_active_rec = profile::active(cfg, target.profile);
-            after_active = after_active_rec
-                .as_ref()
-                .map(|opt| opt.as_ref().map(profile::binding_id).transpose())
-                .map_err(|_| ())
-                .and_then(|inner| inner.map_err(|_| ()));
-            if let (Some(prev_rec), Some(prev_id)) = (old.as_ref(), before_active_id.as_deref()) {
-                let owned_or_broken_drift = match (&after_active_rec, &after_active) {
-                    (Ok(Some(cur_rec)), Ok(Some(cur_id))) => {
-                        // Only roll back if the active binding drifted to our own attempted install
-                        // (matching snapshot_digest + profile), never clobbering another installer's newer binding!
-                        cur_id != prev_id
-                            && cur_rec.snapshot_digest == attempted_snapshot_digest
-                            && cur_rec.profile == attempted_profile
-                    }
-                    (Ok(None), _) | (Err(_), _) | (_, Err(())) => true,
-                    _ => false,
-                };
-                if owned_or_broken_drift
-                    && profile::activate_unlocked(cfg, target.profile, prev_rec).is_ok()
-                {
-                    let rechecked = profile::active(cfg, target.profile)
-                        .and_then(|opt| match opt {
-                            Some(rec) => Ok(Some(profile::binding_id(&rec)?)),
-                            None => Ok(None),
-                        })
-                        .map_err(|_| ());
-                    if matches!(&rechecked, Ok(Some(cur_id)) if cur_id == prev_id) {
-                        rolled_back = true;
-                    }
-                    after_active = rechecked;
-                }
-            }
-        }
-        let observed = crate::events::resolve_previous_active_state(
-            before_active_id.as_deref(),
-            match &after_active {
-                Ok(opt) => Ok(opt.as_deref()),
-                Err(()) => Err(()),
-            },
-            rolled_back,
-        );
-        return Err(anyhow::Error::new(
-            crate::events::classify_error_with_state(&err, observed),
-        ));
-    }
-    Ok(())
+    execute(cfg, &routes, &s, r, guard, seeds, mode)
 }
 fn plan(
     cfg: &Config,
@@ -306,7 +252,7 @@ pub fn execute(
     routes: &Routes,
     s: &Snapshot,
     mut r: Record,
-    product: Product,
+    guard: &mut profile::ActiveGuard,
     seeds: BTreeMap<String, PathBuf>,
     mode: Mode,
 ) -> Result<()> {
@@ -340,7 +286,7 @@ pub fn execute(
     }
     r.bind(cfg).context("SELF_CHECK_FAILED")?;
     exec::self_check(cfg, &r, s).context("SELF_CHECK_FAILED")?;
-    profile::activate(cfg, product, &r, expected_binding)?;
+    guard.activate(cfg, &r, expected_binding)?;
     cfg.emit("complete", r.result()?);
     Ok(())
 }

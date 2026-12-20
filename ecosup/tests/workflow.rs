@@ -1112,3 +1112,58 @@ fn exec_binding_selects_exact_studio_trees_and_lease_for_shared_snapshot() {
         .unwrap()
         .contains("corrupt binding"));
 }
+
+#[test]
+fn offline_failures_report_observed_pointers_throughout_the_lifecycle() {
+    let h = Home::new();
+    assert_eq!(
+        h.run(&["resolve"], false)[0]["previous_active_state"],
+        "absent"
+    );
+    h.snapshot(1, false);
+    h.run(&["install", "--pdk-profile", "lite"], true);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    fs::remove_file(h.path("cache/metadata/channels-stable.json")).unwrap();
+    fs::remove_dir_all(h.path("data/objects")).unwrap();
+    for args in [
+        &["resolve"][..],
+        &["fetch"],
+        &["install"],
+        &["pdk", "add", "full"],
+        &["pdk", "import", h.path("missing").to_str().unwrap()],
+    ] {
+        let events = h.run(args, false);
+        let error = events.last().unwrap();
+        assert_eq!(error["previous_active_state"], "preserved", "{args:?}");
+        assert_eq!(error["previous_active_preserved"], true);
+        assert_eq!(before, fs::read(&active).unwrap());
+    }
+
+    fs::remove_dir_all(h.path("data/snapshots")).unwrap();
+    let error = h
+        .run(&["doctor", "--verify-integrity"], false)
+        .pop()
+        .unwrap();
+    assert_eq!(error["previous_active_state"], "preserved");
+    assert_eq!(error["previous_active_preserved"], true);
+    fs::write(active, b"{").unwrap();
+    for op in ["resolve", "install", "doctor"] {
+        assert_eq!(h.run(&[op], false)[0]["previous_active_state"], "unknown");
+    }
+}
+
+#[test]
+fn ecc_only_rejects_pdk_add_until_toolchain_installed() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    h.run(&["install", "--ecc-only"], true);
+    let error = h.run(&["pdk", "add", "lite"], false).pop().unwrap();
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("--with-toolchain"));
+    assert_eq!(error["previous_active_state"], "preserved");
+    h.run(&["install", "--with-toolchain"], true);
+    h.run(&["pdk", "add", "full"], true);
+}

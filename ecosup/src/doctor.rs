@@ -1,4 +1,7 @@
-use crate::{config::Config, exec, install, materialize, mirror::Routes, profile, store};
+use crate::{
+    cli::Product, config::Config, events, exec, install, materialize, mirror::Routes, profile,
+    store,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
 use std::{
@@ -20,6 +23,30 @@ fn noexec(path: &Path) -> Result<bool> {
     }
 }
 pub fn run(cfg: &Config, verify: bool, repair: bool) -> Result<()> {
+    use events::PreviousActiveState::*;
+    let cli = profile::ActiveGuard::capture(cfg, Product::Cli)?;
+    let studio = profile::ActiveGuard::capture(cfg, Product::Studio)?;
+    let check = || {
+        // Validate both pointers even if their binding files are missing from
+        // the directory listing. Check the contents of each binding once below.
+        cli.previous(cfg, None)?;
+        studio.previous(cfg, None)?;
+        check_bindings(cfg, verify, repair)
+    };
+    check().map_err(|err| {
+        let state = match (cli.observe(cfg, false), studio.observe(cfg, false)) {
+            (Err(_), _) | (_, Err(_)) => Unknown,
+            (Ok(Replaced), _) | (_, Ok(Replaced)) => Replaced,
+            (Ok(Absent), Ok(Absent)) => Absent,
+            (Ok(Absent), _) if cli.was_active() => Replaced,
+            (_, Ok(Absent)) if studio.was_active() => Replaced,
+            _ => Preserved,
+        };
+        events::classify_error_with_state(&err, state).into()
+    })
+}
+
+fn check_bindings(cfg: &Config, verify: bool, repair: bool) -> Result<()> {
     let mut diagnostics = vec![];
     let records = profile::records(cfg, true)?;
     let mut roots = BTreeSet::from([cfg.data.clone()]);

@@ -104,10 +104,15 @@ pub fn layers(s: &Snapshot, r: &mut Record) -> Result<()> {
 pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
     match op {
         Pdk::Status { profile } => {
-            let mut result = profile::active(cfg, profile)?
-                .map(|r| r.result())
-                .transpose()?
-                .unwrap_or(json!({"ok":true,"pdk_root":null}));
+            let pointer = profile::pointer(cfg, profile)?;
+            let mut result = if let Some(rec) = profile::record_at(cfg, &pointer)? {
+                let mut result = rec.result()?;
+                // Legacy records may serialize differently after applying defaults.
+                result["binding"] = json!(profile::pointer_id(&pointer));
+                result
+            } else {
+                json!({"ok":true,"pdk_root":null})
+            };
             result["registry"] = crate::legacy::registry(cfg)?;
             cfg.emit("complete", result);
         }
@@ -115,8 +120,8 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
             dir,
             shared_readonly,
             profile: product,
-        } => {
-            let current = profile::active(cfg, product)?;
+        } => profile::guarded(cfg, product, true, |guard| {
+            let current = guard.previous(cfg, None)?;
             let root = dir.canonicalize()?;
             persistent(&root)?;
             materialize::verify_external(&root)?;
@@ -137,25 +142,32 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
                 rec.pdk_profile.get_or_insert(STANDARD.into());
                 rec.bind(cfg)?;
                 exec::self_check(cfg, &rec, &snap).context("SELF_CHECK_FAILED")?;
-                profile::activate(cfg, product, &rec, None)?;
+                guard.activate(cfg, &rec, None)?;
                 cfg.emit("complete", rec.result()?);
             } else {
                 profile::register(cfg, entry.clone())?;
                 cfg.emit("complete", entry);
             }
-        }
+            Ok(())
+        })?,
         Pdk::Add {
             tier,
             corner,
             expected_binding,
             profile: product,
-        } => {
+        } => profile::guarded(cfg, product, true, |guard| {
             let expected_binding = expected_binding.as_deref();
             if let Some(expected) = expected_binding {
                 contract::digest(expected)?;
             }
-            let mut r = profile::active_checked(cfg, product, expected_binding)?
+            let mut r = guard
+                .previous(cfg, expected_binding)?
                 .context("install a snapshot first")?;
+            ensure!(
+                !r.ecc_only,
+                "cannot add PDK layers to an --ecc-only profile. Run ecosup install --profile {} --with-toolchain first",
+                product.name()
+            );
             ensure!(corner.is_none() || tier == "ccs", "--corner applies to ccs");
             let routes = Routes::load(cfg)?;
             let snap = routes.snapshot(cfg, &r.snapshot_digest, &r.channel)?;
@@ -189,11 +201,11 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
                 &routes,
                 &snap,
                 r,
-                product,
+                guard,
                 Default::default(),
                 install::Mode::Install(expected_binding),
-            )?;
-        }
+            )
+        })?,
     }
     Ok(())
 }
