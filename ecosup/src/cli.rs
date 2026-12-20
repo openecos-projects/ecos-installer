@@ -64,6 +64,8 @@ pub enum Action {
         profile: Option<Product>,
         #[arg(long)]
         snapshot: Option<String>,
+        #[arg(long, value_name = "SHA256", conflicts_with_all = ["profile", "snapshot"])]
+        binding: Option<String>,
         #[arg(last = true, required = true)]
         cmd: Vec<std::ffi::OsString>,
     },

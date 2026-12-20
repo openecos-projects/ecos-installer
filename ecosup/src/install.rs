@@ -341,6 +341,6 @@ pub fn execute(
     r.bind(cfg).context("SELF_CHECK_FAILED")?;
     exec::self_check(cfg, &r, s).context("SELF_CHECK_FAILED")?;
     profile::activate(cfg, product, &r, expected_binding)?;
-    cfg.emit("complete", r.result());
+    cfg.emit("complete", r.result()?);
     Ok(())
 }

@@ -106,6 +106,7 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
         Pdk::Status { profile } => {
             let mut result = profile::active(cfg, profile)?
                 .map(|r| r.result())
+                .transpose()?
                 .unwrap_or(json!({"ok":true,"pdk_root":null}));
             result["registry"] = crate::legacy::registry(cfg)?;
             cfg.emit("complete", result);
@@ -137,7 +138,7 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
                 rec.bind(cfg)?;
                 exec::self_check(cfg, &rec, &snap).context("SELF_CHECK_FAILED")?;
                 profile::activate(cfg, product, &rec, None)?;
-                cfg.emit("complete", rec.result());
+                cfg.emit("complete", rec.result()?);
             } else {
                 profile::register(cfg, entry.clone())?;
                 cfg.emit("complete", entry);

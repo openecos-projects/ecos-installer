@@ -47,9 +47,12 @@ fn run(cfg: &Config, action: Action) -> Result<i32> {
         Action::Exec {
             profile,
             snapshot,
+            binding,
             cmd,
         } => {
-            let r = if let Some(id) = snapshot {
+            let r = if let Some(id) = binding {
+                profile::binding(cfg, &id)?
+            } else if let Some(id) = snapshot {
                 profile::pinned(cfg, &id)?
             } else {
                 profile::active(cfg, profile.unwrap_or(Product::Cli))?

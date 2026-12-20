@@ -142,10 +142,11 @@ impl Record {
         }
         Ok(())
     }
-    pub fn result(&self) -> Value {
-        let mut v = serde_json::to_value(self).unwrap();
+    pub fn result(&self) -> Result<Value> {
+        let mut v = serde_json::to_value(self)?;
+        v["binding"] = json!(binding_id(self)?);
         v["ok"] = json!(true);
-        v
+        Ok(v)
     }
 }
 pub fn active(cfg: &Config, product: Product) -> Result<Option<Record>> {
@@ -203,10 +204,7 @@ pub fn active_checked(
         return Ok(None);
     };
     let id = pointer["binding"].as_str().context("binding")?;
-    // Check the exact bytes written by activate, including pre-Agent records without the new flags.
-    let bytes = fs::read(cfg.state.join(format!("bindings/{id}.json")))?;
-    ensure!(crypto::hash(&bytes) == id, "corrupt active binding");
-    let record: Record = serde_json::from_slice(&bytes)?;
+    let record = binding(cfg, id)?;
     ensure!(
         pointer["snapshot_digest"] == record.snapshot_digest
             && pointer["profile"] == record.profile,
@@ -214,6 +212,14 @@ pub fn active_checked(
     );
     Ok(Some(record))
 }
+pub fn binding(cfg: &Config, id: &str) -> Result<Record> {
+    contract::digest(id)?;
+    // Pre-Agent records omit fields that are defaulted on deserialization.
+    let bytes = fs::read(cfg.state.join(format!("bindings/{id}.json")))?;
+    ensure!(crypto::hash(&bytes) == id, "corrupt binding {id}");
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 pub fn records(cfg: &Config, all: bool) -> Result<Vec<Record>> {
     let mut records = vec![];
     for entry in fs::read_dir(cfg.state.join(if all { "bindings" } else { "profiles" }))? {
@@ -263,7 +269,7 @@ pub fn activate_unlocked(cfg: &Config, product: Product, r: &Record) -> Result<(
             .join(format!("installations/{}.json", r.snapshot_digest)),
         r,
     )?;
-    register(cfg, r.result())?;
+    register(cfg, r.result()?)?;
     // A single rename commits the active environment, including its exact PDK selection.
     store::write(
         &cfg.state.join(format!("active/{}.json", product.name())),

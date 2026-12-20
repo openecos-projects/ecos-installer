@@ -1038,3 +1038,77 @@ fn gc_counts_only_the_last_link_when_removing_multiple_views() {
     assert_eq!(h.run(&["gc", "--dry-run"], true)[0]["reclaimed_bytes"], 8);
     assert_eq!(h.run(&["gc"], true)[0]["reclaimed_bytes"], 8);
 }
+
+#[test]
+fn exec_binding_selects_exact_studio_trees_and_lease_for_shared_snapshot() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let cli = h
+        .run(&["install", "--pdk-profile", "lite"], true)
+        .pop()
+        .unwrap();
+    let studio = h
+        .run(
+            &[
+                "install",
+                "--profile",
+                "studio",
+                "--pdk-profile",
+                "full",
+                "--with-agent",
+            ],
+            true,
+        )
+        .pop()
+        .unwrap();
+    assert_eq!(cli["snapshot_digest"], studio["snapshot_digest"]);
+    assert_ne!(cli["binding"], studio["binding"]);
+    let id = studio["binding"].as_str().unwrap();
+    let path = h.path(&format!("state/bindings/{id}.json"));
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(id, hash(&bytes));
+    let binding: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(binding.get("binding").is_none());
+    let out = h
+        .cmd()
+        .args([
+            "exec",
+            "--binding",
+            id,
+            "--",
+            "sh",
+            "-ec",
+            r#"test -f "$ECC_PDK_ROOT/IP/c.lib"
+           test "$(command -v ecos-agent)" = "$ECOS_AGENT_BIN"
+           echo "$ECOS_PROFILE"
+           echo "$ECC_PDK_ROOT"
+           echo "$ECOS_AGENT_BIN"
+           cat "$ECOS_HOME"/state/leases/*.json"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let mut lines = stdout.lines();
+    assert_eq!(lines.next(), studio["profile"].as_str());
+    assert_eq!(lines.next(), studio["pdk_root"].as_str());
+    assert_eq!(lines.next(), studio["env"]["ECOS_AGENT_BIN"].as_str());
+    let lease: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(lease["binding"], binding);
+    for (option, value) in [
+        ("--profile", "cli"),
+        ("--snapshot", studio["snapshot_digest"].as_str().unwrap()),
+    ] {
+        h.run(
+            &["exec", "--binding", id, option, value, "--", "true"],
+            false,
+        );
+    }
+    h.run(&["exec", "--binding", "../bad", "--", "true"], false);
+    fs::write(path, [bytes.as_slice(), b" "].concat()).unwrap();
+    let failed = h.run(&["exec", "--binding", id, "--", "true"], false);
+    assert!(failed[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("corrupt binding"));
+}
