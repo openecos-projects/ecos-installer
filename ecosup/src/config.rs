@@ -101,13 +101,21 @@ impl Config {
     pub fn stage(&self, id: &str, phase: &str) {
         self.emit("stage", json!({"component_id":id,"phase":phase}))
     }
-    pub fn lock(&self, key: &str) -> Result<File> {
-        let f = File::options()
+    fn lock_file(&self, key: &str) -> Result<File> {
+        Ok(File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.state.join(format!("locks/{key}.lock")))?;
+            .open(self.state.join(format!("locks/{key}.lock")))?)
+    }
+    pub fn use_store(&self) -> Result<File> {
+        let f = self.lock_file("gc")?;
+        fs2::FileExt::lock_shared(&f)?;
+        Ok(f)
+    }
+    pub fn lock(&self, key: &str) -> Result<File> {
+        let f = self.lock_file(key)?;
         fs2::FileExt::lock_exclusive(&f)?;
         Ok(f)
     }

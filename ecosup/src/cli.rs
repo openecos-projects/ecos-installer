@@ -45,6 +45,13 @@ pub enum Action {
         #[arg(long)]
         all: bool,
     },
+    /// Reclaim unreferenced managed data and stale partial downloads
+    Gc {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value_t = 2)]
+        keep_recent: usize,
+    },
     Doctor {
         #[arg(long)]
         verify_integrity: bool,
