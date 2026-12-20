@@ -4,6 +4,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 import stat
 import subprocess
@@ -91,9 +92,14 @@ def main() -> None:
 
         # Fake ecosup binary that records arguments
         args_log = tmp / "ecosup-args.log"
-        fake_ecosup = (f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {str(args_log)!r}\nexit 0\n").encode(
-            "utf-8"
-        )
+        fake_ecosup = f"""#!/bin/sh
+if [ "$1" = pdk ]; then
+    test "$*" = "pdk status --profile cli --json" || exit 2
+    printf '%s\\n' "$STATUS"
+    exit 0
+fi
+printf '%s\\n' "$*" >> {str(args_log)!r}
+""".encode()
         good_sha = hashlib.sha256(fake_ecosup).hexdigest()
 
         # 2. Successful strict CN install forwards flags and writes ecc wrapper
@@ -154,6 +160,70 @@ def main() -> None:
         assert any(
             u.startswith("https://openecos-projects.github.io/ecos-installer/") for u in fb_urls
         ), fb_urls
+
+        # Legacy source flags affect both bootstrap routing and install arguments.
+        for source, mirror, domain in [
+            ("github", "global", "openecos-projects.github.io"),
+            ("cnb", "cn", "release.openecos.com"),
+            ("auto", "auto", "openecos-projects.github.io"),
+        ]:
+            for flags in (["--download-source", source], [f"--download-source={source}"]):
+                curl_log.unlink(missing_ok=True)
+                args_log.unlink(missing_ok=True)
+                subprocess.check_call(
+                    ["dash", script, "--seed", "ecc=/a b", *flags, "--nightly"],
+                    env=dict(env, LANG="C"),
+                )
+                assert (
+                    args_log.read_text().strip()
+                    == f"install --mirror {mirror} --seed ecc=/a b --nightly"
+                )
+                assert curl_log.read_text().splitlines()[0].startswith(f"https://{domain}/")
+        for flags in (
+            ["--download-source"],
+            ["--download-source=other"],
+            ["--download-source", "github", "--mirror=cn"],
+            ["--mirror", "global", "--download-source=cnb"],
+        ):
+            before = curl_log.read_bytes()
+            res = subprocess.run(["dash", script, *flags], env=env, capture_output=True)
+            assert res.returncode != 0 and b"--download-source" in res.stderr
+            assert curl_log.read_bytes() == before
+        args_log.unlink()
+        subprocess.check_call(
+            ["dash", script, "--offline", "--mirror=cn", "--download-source=cnb"], env=env
+        )
+        assert args_log.read_text().strip() == "install --offline --mirror=cn"
+
+        # Only the current profile grants wrappers on a flagless upgrade.
+        status = {
+            "registry": {"entries": {"old": {"trees": {"ecos-agent": "old", "ecc-fe": "old"}}}},
+            "pdk_root": 'a } "quoted" path',
+            "trees": {"ecc": "hash"},
+        }
+        for flags, active in [
+            ([], []),
+            (["--with-agent"], []),
+            ([], ["ecc-fe"]),
+            ([], ["ecos-agent", "ecc-fe"]),
+        ]:
+            for name in ("ecos-agent", "ecc-fe"):
+                (xdg_bin / name).unlink(missing_ok=True)
+            status["trees"] = {name: "hash" for name in ["ecc", *active]}
+            subprocess.check_call(
+                ["bash", script, "--offline", *flags], env=dict(env, STATUS=json.dumps(status))
+            )
+            for name in ("ecos-agent", "ecc-fe"):
+                wrapper_path = xdg_bin / name
+                assert wrapper_path.exists() == (bool(flags) or name in active)
+                if wrapper_path.exists():
+                    assert stat.S_IMODE(wrapper_path.stat().st_mode) == 0o755
+                    args_log.unlink()
+                    subprocess.check_call([wrapper_path, "one argument", "--json"], env=env)
+                    assert (
+                        args_log.read_text().strip()
+                        == f"exec --profile cli -- {name} one argument --json"
+                    )
 
     print("bootstrap-e2e: ALL CHECKS PASSED")
 

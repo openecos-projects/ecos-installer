@@ -2097,6 +2097,11 @@ def main() -> int:
     parser.add_argument("--template", required=True)
     args = parser.parse_args()
     template = Path(args.template).read_text()
+    # v1 delegates the old archive and activation responsibilities to ecosup.
+    # Use the same bootstrap fixtures as the flake for the v1 template.
+    if "/v1/bootstrap/ecosup-linux-x86_64" in template:
+        suite = Path(__file__).with_name("bootstrap-e2e.py")
+        return subprocess.call([sys.executable, str(suite), "--template", args.template])
     work = Path(tempfile.mkdtemp(prefix="ecc-e2e-"))
     harness = Harness(template, work)
     failed = 0
