@@ -193,14 +193,22 @@ def _check_diagnostic_semantics(data: dict[str, Any], label: str) -> list[str]:
     producer = data.get("producer") or {}
     for act in data.get("actions", []):
         if producer.get("rule_maturity") == "experimental" and act.get("tier") == "auto":
-            errs.append(f"{label}: experimental rule_maturity forbids tier='auto' action '{act.get('id')}'")
+            errs.append(
+                f"{label}: experimental rule_maturity forbids tier='auto' action '{act.get('id')}'"
+            )
         if data.get("category") == "tool_crash" and act.get("tier") == "auto":
-            errs.append(f"{label}: tool_crash category forbids tier='auto' action '{act.get('id')}'")
+            errs.append(
+                f"{label}: tool_crash category forbids tier='auto' action '{act.get('id')}'"
+            )
         rerun_step = act.get("rerun_from_step")
         if rerun_step is not None and rerun_step not in KNOWN_FLOW_STEPS:
-            errs.append(f"{label}: action '{act.get('id')}' has unknown rerun_from_step '{rerun_step}'")
+            errs.append(
+                f"{label}: action '{act.get('id')}' has unknown rerun_from_step '{rerun_step}'"
+            )
         if act.get("ui_target") == "open_params" and act.get("tier") == "auto":
-            errs.append(f"{label}: ui_target='open_params' action '{act.get('id')}' cannot be tier='auto'")
+            errs.append(
+                f"{label}: ui_target='open_params' action '{act.get('id')}' cannot be tier='auto'"
+            )
         # P1-04: Enforce closed parameter sets on registered known actions.
         act_id = act.get("id")
         if act_id in _KNOWN_ACTION_ALLOWED_PARAMS and isinstance(act.get("params"), dict):
@@ -221,9 +229,7 @@ def _check_diagnostic_semantics(data: dict[str, Any], label: str) -> list[str]:
 def _collect_repo_revisions(workspace_root: Path, public_only: bool) -> dict[str, str]:
     revs: dict[str, str] = {}
     repos = [
-        r
-        for r in EXTERNAL_CONTRACT_REPOS
-        if not (public_only and r in {"ecc_web", "ecos-factory"})
+        r for r in EXTERNAL_CONTRACT_REPOS if not (public_only and r in {"ecc_web", "ecos-factory"})
     ]
     for rel in repos:
         repo_path = workspace_root / rel
@@ -250,7 +256,9 @@ def _load_module_direct(name: str, file_path: Path) -> Any:
     return mod
 
 
-def _validate_d5_golden_execution(workspace_root: Path, d5_data: dict[str, Any], d5_rel: str) -> list[str]:
+def _validate_d5_golden_execution(
+    workspace_root: Path, d5_data: dict[str, Any], d5_rel: str
+) -> list[str]:
     """Execute ALL golden D5 cases + stop_decisions permutations through ECC's Python arbiter (P1-02)."""
     arb_path = workspace_root / "ecos-studio/ecc/chipcompiler/engine/step/arbitration.py"
     if not arb_path.is_file():
@@ -293,7 +301,9 @@ def _validate_d5_golden_execution(workspace_root: Path, d5_data: dict[str, Any],
                 case["resource_evidence"],
             ).to_dict()
             if res != baseline:
-                errs.append(f"{d5_rel}: case '{cid}' is NOT order-independent across stop_decisions permutations")
+                errs.append(
+                    f"{d5_rel}: case '{cid}' is NOT order-independent across stop_decisions permutations"
+                )
                 break
     return errs
 
@@ -312,7 +322,9 @@ def _validate_tool_manifests_and_index(
     manifest_validator = Draft202012Validator(manifest_schema) if manifest_schema else None
     toml_files = sorted(tools_root.glob("*/tool.toml"))
     if len(toml_files) < 6:
-        errs.append(f"Expected >= 6 tool.toml manifests under {tools_root}, found {len(toml_files)}")
+        errs.append(
+            f"Expected >= 6 tool.toml manifests under {tools_root}, found {len(toml_files)}"
+        )
 
     for toml_path in toml_files:
         rel = toml_path.relative_to(workspace_root).as_posix()
@@ -324,7 +336,9 @@ def _validate_tool_manifests_and_index(
             continue
         if manifest_validator is not None:
             for err in manifest_validator.iter_errors(raw):
-                errs.append(f"{rel}: tool-manifest schema error at {'/'.join(map(str, err.path))}: {err.message}")
+                errs.append(
+                    f"{rel}: tool-manifest schema error at {'/'.join(map(str, err.path))}: {err.message}"
+                )
 
     index_rel = "ecos-studio/ecc/chipcompiler/tools/tool-index.v1.json"
     index_path = workspace_root / index_rel
@@ -393,9 +407,7 @@ def validate_contracts(
     seen_codes: dict[str, str] = {}
     raw_common = taxonomy.get("core_codes") or taxonomy.get("common_codes") or {}
     common_pairs = (
-        raw_common.items()
-        if isinstance(raw_common, dict)
-        else ((c["code"], c) for c in raw_common)
+        raw_common.items() if isinstance(raw_common, dict) else ((c["code"], c) for c in raw_common)
     )
     for code, common in common_pairs:
         if common["category"] not in valid_categories:
@@ -422,12 +434,16 @@ def validate_contracts(
         lock_digests[rel] = sha256_file(path)
         if slice_validator:
             for err in slice_validator.iter_errors(data):
-                errors.append(f"{rel}: schema error at {'/'.join(map(str, err.path))}: {err.message}")
+                errors.append(
+                    f"{rel}: schema error at {'/'.join(map(str, err.path))}: {err.message}"
+                )
 
         # Verify full SemVer range compatibility for requires_core (P1-02)
         req_core = str(data.get("requires_core") or "")
         if not _check_semver_requirement(req_core, core_version):
-            errors.append(f"{rel}: requires_core '{req_core}' incompatible with core_version '{core_version}'")
+            errors.append(
+                f"{rel}: requires_core '{req_core}' incompatible with core_version '{core_version}'"
+            )
 
         owner = data.get("owner")
         visibility = data.get("visibility")
@@ -444,14 +460,18 @@ def validate_contracts(
         )
         for code, entry in code_pairs:
             if code in seen_codes:
-                errors.append(f"Duplicate canonical code '{code}' in {rel} (already in {seen_codes[code]})")
+                errors.append(
+                    f"Duplicate canonical code '{code}' in {rel} (already in {seen_codes[code]})"
+                )
             seen_codes[code] = rel
 
             if visibility == "commercial":
                 commercial_codes.add(code)
 
             if entry["category"] not in valid_categories:
-                errors.append(f"{rel}: code '{code}' uses unregistered category '{entry['category']}'")
+                errors.append(
+                    f"{rel}: code '{code}' uses unregistered category '{entry['category']}'"
+                )
 
             matched_grant = None
             for prefix, grant in ns_grants.items():
@@ -459,13 +479,19 @@ def validate_contracts(
                     if matched_grant is None or len(prefix) > len(matched_grant[0]):
                         matched_grant = (prefix, grant)
             if matched_grant is None:
-                errors.append(f"{rel}: code '{code}' has no authorized namespace grant in taxonomy.v1.json")
+                errors.append(
+                    f"{rel}: code '{code}' has no authorized namespace grant in taxonomy.v1.json"
+                )
             else:
                 _, grant = matched_grant
                 if grant["owner"] != owner:
-                    errors.append(f"{rel}: code '{code}' owner '{owner}' != authorized owner '{grant['owner']}'")
+                    errors.append(
+                        f"{rel}: code '{code}' owner '{owner}' != authorized owner '{grant['owner']}'"
+                    )
                 if grant["visibility"] == "commercial" and visibility != "commercial":
-                    errors.append(f"{rel}: commercial namespace code '{code}' declared in non-commercial slice")
+                    errors.append(
+                        f"{rel}: commercial namespace code '{code}' declared in non-commercial slice"
+                    )
 
     # 4. Require and validate ALL golden fixtures + semantic rules + D5 execution (P1-02 / P1-04)
     err_fixture_rel = "ecos-installer/contracts/core/fixtures/valid-ecos-error.json"
@@ -475,7 +501,9 @@ def validate_contracts(
     else:
         err_data = load_json_strict(err_fixture_path)
         lock_digests[err_fixture_rel] = sha256_file(err_fixture_path)
-        env_schema = loaded_schemas.get("ecos-installer/contracts/core/error-envelope.v1.schema.json")
+        env_schema = loaded_schemas.get(
+            "ecos-installer/contracts/core/error-envelope.v1.schema.json"
+        )
         if env_schema:
             for e in Draft202012Validator(env_schema).iter_errors(err_data):
                 errors.append(f"{err_fixture_rel}: {e.message}")
@@ -529,7 +557,9 @@ def validate_contracts(
         mcp_contract = load_json_strict(mcp_contract_path)
         lock_digests[mcp_contract_rel] = sha256_file(mcp_contract_path)
         published_slugs = {
-            pb["slug"] for pb in mcp_contract.get("playbooks", []) if isinstance(pb, dict) and "slug" in pb
+            pb["slug"]
+            for pb in mcp_contract.get("playbooks", [])
+            if isinstance(pb, dict) and "slug" in pb
         }
         for code, entry in routing.get("routes", {}).items():
             if code not in seen_codes:
@@ -544,11 +574,15 @@ def validate_contracts(
     return errors, lock_digests, commercial_codes, set(seen_codes.keys())
 
 
-def check_lockfile(workspace_root: Path, computed_digests: dict[str, str], *, public_only: bool = False) -> list[str]:
+def check_lockfile(
+    workspace_root: Path, computed_digests: dict[str, str], *, public_only: bool = False
+) -> list[str]:
     """Verify contracts.lock.json strictly matches computed digests and has repo_revisions (P1-01)."""
     lock_path = workspace_root / "ecos-installer/contracts/core/contracts.lock.json"
     if not lock_path.is_file():
-        return ["Missing contracts.lock.json (run with --write-lock during explicit contract maintenance)"]
+        return [
+            "Missing contracts.lock.json (run with --write-lock during explicit contract maintenance)"
+        ]
     try:
         lock_data = load_json_strict(lock_path)
     except Exception as exc:
@@ -570,7 +604,9 @@ def check_lockfile(workspace_root: Path, computed_digests: dict[str, str], *, pu
                 actual_sha = actual_revs.get(repo)
                 rec_sha = repo_revs.get(repo)
                 if not actual_sha or actual_sha == "unknown":
-                    errs.append(f"Unable to resolve live git revision for expected contract repo '{repo}' (P1-01)")
+                    errs.append(
+                        f"Unable to resolve live git revision for expected contract repo '{repo}' (P1-01)"
+                    )
                 elif not rec_sha:
                     errs.append(f"contracts.lock.json missing repo_revisions entry for '{repo}'")
                 elif rec_sha != actual_sha:
@@ -581,7 +617,9 @@ def check_lockfile(workspace_root: Path, computed_digests: dict[str, str], *, pu
             if rel not in recorded:
                 errs.append(f"contracts.lock.json missing entry: {rel}")
             elif recorded[rel] != digest:
-                errs.append(f"contracts.lock.json digest drift for {rel}: lock={recorded[rel]} actual={digest}")
+                errs.append(
+                    f"contracts.lock.json digest drift for {rel}: lock={recorded[rel]} actual={digest}"
+                )
         for rel in sorted(set(recorded) - set(computed_digests)):
             errs.append(f"contracts.lock.json has extra/untracked entry: {rel}")
     else:
@@ -589,7 +627,9 @@ def check_lockfile(workspace_root: Path, computed_digests: dict[str, str], *, pu
             if rel not in recorded:
                 errs.append(f"contracts.lock.json missing public entry: {rel}")
             elif recorded[rel] != digest:
-                errs.append(f"contracts.lock.json digest drift for {rel}: lock={recorded[rel]} actual={digest}")
+                errs.append(
+                    f"contracts.lock.json digest drift for {rel}: lock={recorded[rel]} actual={digest}"
+                )
     return errs
 
 
@@ -605,7 +645,11 @@ def _check_extractor_canonical_codes(
         # Keyword arguments like code="formal.not_equivalent"
         if isinstance(node, ast.Call):
             for kw in node.keywords:
-                if kw.arg in code_kw_names and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                if (
+                    kw.arg in code_kw_names
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                ):
                     val = kw.value.value
                     if CANONICAL_CODE_RE.match(val) and val not in registered_codes:
                         violations.append(
@@ -640,14 +684,21 @@ def check_static_gates(
 
     tools_root = workspace_root / "ecos-studio/ecc/chipcompiler/tools"
     if tools_root.is_dir():
-        forbidden_gate3 = {"save_ledger", "commit_authoritative_head", "finish", "execute_a4_action"}
+        forbidden_gate3 = {
+            "save_ledger",
+            "commit_authoritative_head",
+            "finish",
+            "execute_a4_action",
+        }
         subprocess_funcs = {"run", "Popen", "call", "check_call", "check_output"}
         os_funcs = {"system", "popen"}
 
         for py_file in sorted(tools_root.rglob("*.py")):
             rel_str = py_file.relative_to(workspace_root).as_posix()
             try:
-                tree = ast.parse(py_file.read_text(encoding="utf-8", errors="replace"), filename=rel_str)
+                tree = ast.parse(
+                    py_file.read_text(encoding="utf-8", errors="replace"), filename=rel_str
+                )
             except SyntaxError as exc:
                 violations.append(f"SyntaxError in {rel_str}: {exc}")
                 continue
@@ -672,7 +723,9 @@ def check_static_gates(
                     for alias in node.names:
                         local_name = alias.asname or alias.name
                         if alias.name in forbidden_gate3:
-                            violations.append(f"Gate-3 AST violation: {rel_str} imports forbidden '{alias.name}'")
+                            violations.append(
+                                f"Gate-3 AST violation: {rel_str} imports forbidden '{alias.name}'"
+                            )
                         if node.module == "subprocess" and alias.name in subprocess_funcs:
                             direct_subprocess_fn_aliases[local_name] = alias.name
                         if node.module == "os" and alias.name in os_funcs:
@@ -681,9 +734,13 @@ def check_static_gates(
                     fn = node.func
                     # Gate 3: zero allowlist!
                     if isinstance(fn, ast.Name) and fn.id in forbidden_gate3:
-                        violations.append(f"Gate-3 AST violation: {rel_str}:{node.lineno} calls '{fn.id}'")
+                        violations.append(
+                            f"Gate-3 AST violation: {rel_str}:{node.lineno} calls '{fn.id}'"
+                        )
                     elif isinstance(fn, ast.Attribute) and fn.attr in forbidden_gate3:
-                        violations.append(f"Gate-3 AST violation: {rel_str}:{node.lineno} calls '.{fn.attr}()'")
+                        violations.append(
+                            f"Gate-3 AST violation: {rel_str}:{node.lineno} calls '.{fn.attr}()'"
+                        )
 
                     # Gate 1: direct attribute call or aliased from-import call
                     if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
@@ -716,7 +773,9 @@ def check_static_gates(
         workspace_root / "ecc_web/apps/web/src",
         workspace_root / "ecos-studio/ecos/gui/apps/renderer/src",
     ]
-    raw_eda_rule_re = re.compile(r"std::bad_alloc|SIGSEGV|Difference was found|PartiallyProved|No difference was found")
+    raw_eda_rule_re = re.compile(
+        r"std::bad_alloc|SIGSEGV|Difference was found|PartiallyProved|No difference was found"
+    )
     for ui_root in ui_roots:
         if not ui_root.is_dir():
             continue
@@ -806,15 +865,21 @@ def check_static_gates(
                 rel_posix = src_file.relative_to(workspace_root).as_posix()
                 text = src_file.read_text(encoding="utf-8", errors="replace")
                 if commercial_file_re.search(text):
-                    violations.append(f"Open-Core violation: Studio references commercial slice/package: {rel_posix}")
+                    violations.append(
+                        f"Open-Core violation: Studio references commercial slice/package: {rel_posix}"
+                    )
                 if commercial_code_re and commercial_code_re.search(text):
-                    violations.append(f"Open-Core violation: Studio references commercial error code: {rel_posix}")
+                    violations.append(
+                        f"Open-Core violation: Studio references commercial error code: {rel_posix}"
+                    )
 
     return violations
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate ECOS exception contracts across repositories.")
+    parser = argparse.ArgumentParser(
+        description="Validate ECOS exception contracts across repositories."
+    )
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[3])
     parser.add_argument("--write-lock", type=Path, default=None)
     parser.add_argument(
