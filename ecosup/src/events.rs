@@ -192,6 +192,13 @@ pub fn resolve_previous_active_state(
     }
 }
 
+pub fn is_enospc(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| {
+        e.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.raw_os_error() == Some(libc::ENOSPC))
+    })
+}
+
 pub fn classify_error_with_state(
     err: &anyhow::Error,
     observed_state: PreviousActiveState,
@@ -200,12 +207,7 @@ pub fn classify_error_with_state(
         return typed.clone();
     }
     let message = format!("{err:#}");
-    if err.chain().any(|e| {
-        e.downcast_ref::<std::io::Error>()
-            .and_then(|io| io.raw_os_error())
-            == Some(libc::ENOSPC)
-    }) || message.contains("INSUFFICIENT_DISK")
-    {
+    if is_enospc(err) || message.contains("INSUFFICIENT_DISK") {
         return InstallerError::InsufficientDisk {
             detail: message,
             previous_active_state: observed_state,
@@ -301,6 +303,25 @@ pub fn error(json: bool, err: &anyhow::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_full_in_error_chain_stops_retries() {
+        #[derive(Debug)]
+        struct Wrapped(std::io::Error);
+        impl fmt::Display for Wrapped {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "download failed")
+            }
+        }
+        impl std::error::Error for Wrapped {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let error = anyhow::Error::new(Wrapped(std::io::Error::from_raw_os_error(libc::ENOSPC)));
+        assert!(is_enospc(&error));
+        assert_eq!(classify_error(&error).code(), "INSUFFICIENT_DISK");
+    }
 
     #[test]
     fn classifies_typed_and_string_errors_with_5_state_disposition() {

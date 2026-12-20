@@ -279,9 +279,7 @@ pub fn fetch(
                     return Ok((v, s.url));
                 }
                 Err(e) => {
-                    if e.downcast_ref::<io::Error>()
-                        .is_some_and(|x| x.raw_os_error() == Some(libc::ENOSPC))
-                    {
+                    if crate::events::is_enospc(&e) {
                         return Err(e);
                     }
                     let msg = format!("{e:#}");
