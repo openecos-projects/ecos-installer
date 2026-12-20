@@ -225,6 +225,25 @@ printf '%s\\n' "$*" >> {str(args_log)!r}
                         == f"exec --profile cli -- {name} one argument --json"
                     )
 
+        status["trees"] = {"ecc": "hash"}
+        minimal = dict(env, STATUS=json.dumps(status))
+        agent, frontend = xdg_bin / "ecos-agent", xdg_bin / "ecc-fe"
+        subprocess.check_call(["dash", script, "--offline", "--with-agent"], env=env)
+        generated = frontend.read_bytes()
+        subprocess.check_call(["dash", script, "--offline", "--ecc-only"], env=minimal)
+        assert not agent.exists() and not frontend.exists()
+
+        subprocess.check_call(["dash", script, "--offline", "--with-agent"], env=env)
+        foreign = agent.read_bytes() + b"# user customization\n"
+        agent.write_bytes(foreign)
+        target = tmp / "foreign"
+        target.write_bytes(generated)
+        frontend.unlink()
+        frontend.symlink_to(target)
+        subprocess.check_call(["dash", script, "--offline", "--ecc-only"], env=minimal)
+        assert agent.read_bytes() == foreign
+        assert frontend.is_symlink() and target.read_bytes() == generated
+
     print("bootstrap-e2e: ALL CHECKS PASSED")
 
 

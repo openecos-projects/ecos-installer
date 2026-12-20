@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -55,6 +56,36 @@ class BootstrapPublication(unittest.TestCase):
         self.binary.write_bytes(b"bootstrap")
         self.checksum = self.binary.with_suffix(".sha256")
         self.checksum.write_bytes(f"{sha(b'bootstrap')}  {self.binary.name}\n".encode())
+
+    def test_rolling_release_creates_then_replaces_both_assets(self):
+        workflow = (NIX.parent / ".github/workflows/publish-ecosup.yml").read_text()
+        step = workflow.split("- name: Publish rolling Studio bootstrap", 1)[1].split(
+            "      - name:", 1
+        )[0]
+        script = textwrap.dedent(step.split("run: |", 1)[1])
+        # Exercise both paths without contacting GitHub or using credentials.
+        mock = r"""
+        gh() {
+            if [ "$2" = view ]; then test -f published; return; fi
+            printf '%s\n' "$@"
+            touch published
+        }
+        """
+        for action in ["create", "upload"]:
+            args = subprocess.check_output(
+                ["bash", "-c", mock + script],
+                cwd=self.binary.parent,
+                env={"GITHUB_SHA": "fixture"},
+                text=True,
+            ).splitlines()
+            self.assertEqual(args[:3], ["release", action, "ecosup-bootstrap"])
+            self.assertIn(self.binary.name, args)
+            self.assertIn(self.checksum.name, args)
+            if action == "create":
+                self.assertIn("--prerelease", args)
+                self.assertIn("--latest=false", args)
+            else:
+                self.assertIn("--clobber", args)
 
     @patch("publish.transfer")
     @patch("objects.urlopen")
@@ -619,6 +650,7 @@ class Publication(unittest.TestCase):
                     "frontend": snapshot.FRONTEND,
                 },
             )
+            self.assertEqual(snap["compatibility"]["workspace_schema_version"], 3)
             self.assertEqual(snap["compatibility"]["ecos_agent_contract_major"], 1)
             self.assertEqual(snap["compatibility"]["ecos_agent_version"], "0.1.0")
             self.assertEqual(snap["components"]["ecos-agent"]["version"], "0.1.0")

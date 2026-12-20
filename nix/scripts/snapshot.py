@@ -341,7 +341,7 @@ def compose(
             "ecos_agent_contract_major": 1,
             "ecc_commit": ecc["commit"],
             "cli_protocol_version": 2,
-            "workspace_schema_version": 2,
+            "workspace_schema_version": 3,
             "pdk_schema": "ics55-v2",
             "pdk_supported_profiles": list(profiles),
             "default_pdk_profile": default,
