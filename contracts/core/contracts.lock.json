@@ -7,7 +7,7 @@
     "ecos-agent": "0c5ee4d14922c93552ad4e90e3002223eaccec67",
     "ecc_web": "9ccf675d85ae4f7f3c959226b47bc6692d78f055",
     "ecos-factory": "f840c58860ee434bcc83b39408058ea695fd38b0",
-    "ecos-studio": "7a2ca023e49f8fe566697570e2ffdb1bc6356c7b"
+    "ecos-studio": "366b6d903947be5ca0cd153208411dc1dca43fc8"
   },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
