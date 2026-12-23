@@ -29,6 +29,9 @@ PLACEHOLDERS = {
 
 def render(template: Path, out: Path) -> None:
     text = template.read_text(encoding="utf-8")
+    schemas = [line for line in text.splitlines() if line.startswith("PDK_SCHEMA=")]
+    if schemas != ['PDK_SCHEMA="ics55-v2"'] or "/v1/bootstrap/ecosup-linux-x86_64" not in text:
+        raise ValueError("expected a signed 9T ecosup bootstrapper")
     for k, v in PLACEHOLDERS.items():
         text = text.replace(f"@{k}@", v)
     assert "@" not in text or "ecosup@" not in text

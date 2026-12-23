@@ -17,6 +17,14 @@ let
   older = builtins.replaceStrings [ model.ecc.version ] [ "0.1.0-alpha.10" ] text;
   sameVerDiff = builtins.replaceStrings [ "MIN_GLIBC_MAJOR=\"2\"" ] [ "MIN_GLIBC_MAJOR=\"9\"" ] text;
   malformed = "not an installer\n";
+  currentDirect = ''ECC_VERSION="${model.ecc.version}"'';
+  bootstrap = revision: ''
+    ECC_VERSION="1.0.0"
+    INSTALLER_REVISION="${toString revision}"
+    PDK_SCHEMA="ics55-v2"
+    url=https://example.org/v1/bootstrap/ecosup-linux-x86_64
+  '';
+  rejected = candidate: !(builtins.tryEval (publish.decide { inherit candidate; })).success;
   rejectDiff = builtins.tryEval (
     publish.decide {
       currentLatest = text;
@@ -32,7 +40,7 @@ let
   rejectMalformedCandidate = builtins.tryEval (
     publish.decide {
       currentLatest = null;
-      candidate = malformed;
+      candidate = builtins.replaceStrings [ "ECC_VERSION=" ] [ "NO_VERSION=" ] text;
     }
   );
 in
@@ -54,23 +62,26 @@ assert
 assert !rejectDiff.success;
 assert !rejectMalformed.success;
 assert !rejectMalformedCandidate.success;
+assert rejected currentDirect;
+assert rejected (text + ''PDK_SCHEMA="ics55-v2"'');
+assert rejected (builtins.replaceStrings [ "ics55-v2" ] [ "unrelated" ] text);
+assert rejected (builtins.replaceStrings [ "/v1/bootstrap/ecosup-linux-x86_64" ] [ "/old" ] text);
+assert
+  publish.decide {
+    currentLatest = currentDirect;
+    candidate = text;
+  } == "advance";
 assert
   publish.versionedKey "v0.1.0-alpha.11" 1 == "installers/ecc/v0.1.0-alpha.11/r1/ecc-installer.sh";
 assert
   publish.decide {
     currentLatest = ''ECC_VERSION="1.0.0"'';
-    candidate = ''
-      ECC_VERSION="1.0.0"
-      INSTALLER_REVISION="2"'';
+    candidate = bootstrap 2;
   } == "advance";
 assert
   publish.decide {
-    currentLatest = ''
-      ECC_VERSION="1.0.0"
-      INSTALLER_REVISION="10"'';
-    candidate = ''
-      ECC_VERSION="1.0.0"
-      INSTALLER_REVISION="2"'';
+    currentLatest = bootstrap 10;
+    candidate = bootstrap 2;
   } == "keep";
 assert publish.latestKey == "installers/ecc/latest/ecc-installer.sh";
 pkgs.runCommand "ecos-release-publish-check" { } ''
@@ -84,13 +95,19 @@ pkgs.runCommand "ecos-release-publish-check" { } ''
   # The publish-decide CLI evaluates nix/tools/decide-cli.nix at run time; this
   # covers its import graph (lib/semver.nix, lib/publish.nix), which the
   # pure-eval tests above cannot reach.
-  printf 'ECC_VERSION="0.1.0-alpha.11"\n' >"$work/cur.sh"
-  printf 'ECC_VERSION="0.1.0-alpha.12"\n' >"$work/cand.sh"
+  cp ${pkgs.writeText "older-bootstrap" older} "$work/cur.sh"
+  cp ${pkgs.writeText "current-bootstrap" text} "$work/cand.sh"
   test "$(${publishDecide}/bin/publish-decide "$work/cur.sh" "$work/cand.sh")" = "advance"
   test "$(${publishDecide}/bin/publish-decide "$work/cand.sh" "$work/cur.sh")" = "keep"
   test "$(${publishDecide}/bin/publish-decide "" "$work/cand.sh")" = "advance"
+  printf 'ECC_VERSION="${model.ecc.version}"\n' >"$work/direct.sh"
+  test "$(${publishDecide}/bin/publish-decide "$work/direct.sh" "$work/cand.sh")" = "advance"
+  if ${publishDecide}/bin/publish-decide "" "$work/direct.sh" >/dev/null 2>&1; then
+    echo "accepted a direct installer for publication" >&2
+    exit 1
+  fi
   # A malformed candidate is rejected even with no current latest to compare.
-  printf 'garbage\n' >"$work/bad.sh"
+  sed '/^ECC_VERSION=/d' "$work/cand.sh" >"$work/bad.sh"
   if ${publishDecide}/bin/publish-decide "" "$work/bad.sh" >/dev/null 2>&1; then
     exit 1
   fi

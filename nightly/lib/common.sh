@@ -469,6 +469,19 @@ nightly_write_bundle_manifest() {
   fi
 }
 
+# Both bundle READMEs point to the signed snapshot for their exact tag.
+nightly_install_notes() {
+  local tag="$1"
+  cat <<EOF
+For a managed installation, use a trusted \`ecosup\` and the signed 9T
+snapshot for this tag. Review the installation plan before proceeding.
+
+    ecosup resolve --channel nightly --version ${tag} --with-toolchain --pdk-profile standard
+    ecosup install --channel nightly --version ${tag} --with-toolchain --pdk-profile standard
+    ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+EOF
+}
+
 # Create the CLI variant of the bundle next to the full one: hardlink-copy
 # (same filesystem, no data duplication), drop the Studio AppImage, and
 # replace the README. The ecos-manifest.toml is shared unchanged.
@@ -484,10 +497,9 @@ nightly_pack_cli_bundle() {
 
 Release: ${tag}
 
-Same as ecos-nightly-linux-x86_64 minus the ECOS Studio AppImage. This is
-what \`ecc-installer.sh --nightly\` downloads and validates (see
-ecos-manifest.toml). Layout: \`ecc/\`, \`ecc-sizer/\`, \`kepler-formal/\`,
-\`pdk/\`.
+The CLI bundle contains \`ecc/\`, \`ecc-sizer/\`, \`kepler-formal/\` and \`pdk/\`.
+
+$(nightly_install_notes "$tag")
 
 Experimental Nightly. Alpha is also a test channel.
 EOF

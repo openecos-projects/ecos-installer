@@ -49,10 +49,8 @@
       );
 
       # Bundle manifest template (ecos-manifest.toml) shipped inside the
-      # nightly bundle: the installer's --nightly mode validates the
-      # extracted trees against this file, so the validation data travels
-      # with the artifacts and cannot drift from the nightly assembly the
-      # way the installer's stable pins could. The PDK lists are the same
+      # nightly bundle describes its extracted trees. Managed installations
+      # use the signed snapshot for the same tag. The PDK lists are the same
       # toolchain.toml projection the pdk recipe consumes; the runtime
       # values (tag, per-tool version/commit) stay as @NIGHTLY_*@
       # placeholders for release.sh to substitute. Arrays stay on one line
@@ -81,8 +79,8 @@
           '';
         in
         ''
-          # Machine-readable manifest of this ECOS nightly bundle, consumed by
-          # ecc-installer.sh --nightly. Generated at publish time; do not edit.
+          # Machine-readable manifest of this ECOS nightly bundle.
+          # Generated at publish time. Do not edit.
           tag = "@NIGHTLY_TAG@"
         ''
         + lib.concatMapStringsSep "\n" toolSection [
@@ -354,6 +352,8 @@
             test -f "$tmpd/cli/ecos-manifest.toml"
             test ! -e "$tmpd/cli/studio"
             grep -q "CLI edition" "$tmpd/cli/README.md"
+            grep -Fq 'ecosup install --channel nightly --version v0.1.0-nightly.20261012 --with-toolchain --pdk-profile standard' "$tmpd/cli/README.md"
+            grep -Fq 'ecosup exec --profile cli -- ecc pdk verify --profile standard' "$tmpd/cli/README.md"
             # The hardlink copy shares inodes: rewriting the CLI README must
             # not truncate the full bundle's README in place.
             test "$(cat "$tmpd/out/README.md")" = "full bundle readme"

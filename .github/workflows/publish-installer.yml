@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Exact ECC tag to publish, for example v0.1.0-alpha.11
+        description: Exact ECC tag with ics55-v2 and the standard 9T profile
         required: true
         type: string
   push:
@@ -61,6 +61,8 @@ jobs:
         run: nix flake check
       - name: Build installer
         run: nix build .#ecc-installer
+      - name: Test the rendered 9T bootstrapper with isolated downloads
+        run: python3 nix/tests/bootstrap-e2e.py --template result
       - name: Stage Alpha release locks from the same checkout
         run: |
           nix build .#upstream-registry -o upstream

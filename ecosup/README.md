@@ -4,14 +4,22 @@ Linux x86_64 的 ECC CLI 与 ECOS Studio 共用一个安装内核。当前处于
 
 ## 首次安装与升级
 
-在安全敏感环境中，通过独立可信渠道核验已签名的静态二进制或 Studio 的 `.deb`。源码默认构建只含开发根公钥，生产发布前必须配置下文的公钥集并部署 v1 站点。
+**请勿运行公开的 `latest/ecc-installer.sh`。** 2026-12-23 核对的线上脚本会直接安装已停用的 PDK。请通过部署方获取可信的 `ecosup` 发布版，通过独立渠道核验签名或 SHA-256，并确认服务端已发布签名的 9T 快照。源码默认构建仅含开发根公钥。若没有可用的签名快照，请勿回退到旧脚本。
+
+以下示例用 `jq` 检查 standard 档和磁盘空间，并固定本次解析到的快照摘要。私有镜像或 Nightly 的 `--mirror`、`--channel` 等选项需同时传给 `resolve` 和 `install`。
 
 ```sh
-ecosup resolve --mirror cn
-ecosup install --mirror cn
-ecosup list --all
-ecosup exec --profile cli -- ecc version --json
-ecosup doctor --verify-integrity
+(
+  set -eu
+  plan=$(ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard)
+  digest=$(printf '%s\n' "$plan" | jq -er '
+    select(.event == "plan" and .pdk_profile == "ics55-9t-standard" and .disk_ok)
+    | .snapshot_digest')
+  ecosup install --profile cli --with-toolchain --pdk-profile standard --expected-snapshot "$digest"
+  ecosup exec --profile cli -- ecc version --json
+  ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+  ecosup doctor --verify-integrity
+)
 ```
 
 首装默认选择 ECC、Yosys、ECC Sizer、Kepler Formal 和 ICS55 9T standard。计划列出目标目录、组件动作、下载与复用字节、数据盘峰值估计、缓存可用空间及 `disk_ok`。完整 full 冷装至少预留 15 GiB，standard 至少 6 GiB。缺少解压大小时按归档体积估算，强制复制另计视图开销。磁盘预检失败会阻止写入组件。
@@ -25,13 +33,13 @@ CLI 默认的 `backend_default` 不含 Agent 和前端。以下选项适用于 `
 
 `ecc_web` 部署使用 `nix build .#runner-manifest` 生成的独立 v1 清单，两个选项均不影响它。
 
-薄引导器沿用原地址，只下载和校验静态 `ecosup`，向 `install` 转发参数，成功后安装 `ecc` wrapper，启用 Agent 时同时安装 `ecos-agent` 和 `ecc-fe`。站点需提供 `/v1/bootstrap/ecosup-linux-x86_64` 和同名 `.sha256`，也可给运行脚本的 shell 设置独立获取的 `ECOSUP_SHA256`。同站脚本和校验文件可能同时被替换，`curl | sh` 仅作便捷引导。
+直接运行 `ecosup install` 激活 CLI 环境。调用时使用 `ecosup exec --profile cli -- ecc <参数>`，避免命中 PATH 中残留的旧版 ECC。也可在当前 shell 定义简写。
 
 ```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --mirror cn --pdk-profile lite
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
 ```
 
-默认入口目录为 `~/.local/bin`，可通过 `XDG_BIN_HOME` 修改。若使用自定义存储，请在后续终端也导出相同的 `ECOS_HOME`。
+如果使用自定义存储，请在后续终端也导出相同的 `ECOS_HOME`。部署方发布的新引导器可额外安装命令包装器，参见[发布手册](../docs/release-and-nightly.md)。
 
 ## 分区下载与离线使用
 

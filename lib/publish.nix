@@ -54,8 +54,16 @@ let
       # the no-current branch instead of sailing straight to advance. seq
       # forces the parse under Nix's laziness.
       incoming = parse (extractVersion candidate);
+      schemas = builtins.filter (lib.hasPrefix "PDK_SCHEMA=") (lib.splitString "\n" candidate);
     in
-    if currentLatest == null then
+    # An existing direct installer can still be replaced. Only new
+    # candidates must delegate to ecosup for signed ICS55 9T snapshots.
+    if
+      schemas != [ ''PDK_SCHEMA="ics55-v2"'' ]
+      || !(lib.hasInfix "/v1/bootstrap/ecosup-linux-x86_64" candidate)
+    then
+      throw "expected an ecosup bootstrapper for a signed ics55-v2 snapshot"
+    else if currentLatest == null then
       builtins.seq incoming (builtins.seq (revision candidate) "advance")
     else
       let

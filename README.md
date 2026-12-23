@@ -6,20 +6,28 @@ The published ECC `v0.1.0-alpha.12` binary cannot activate a 9T snapshot. Check 
 
 ## Install ECC
 
-For sensitive environments, independently verify the signature of the standalone `ecosup` binary or the Studio `.deb` through a trusted channel. Review the plan before installing.
+**Do not run the public `latest/ecc-installer.sh` script for ICS55 9T.** The copy checked on 2026-12-23 installs an obsolete PDK directly. Obtain a trusted release of `ecosup` from your deployment administrator and verify its signature or SHA-256 through an independent channel. Use a service that has published a signed 9T snapshot. If none is available, stop before installation.
+
+The following commands use `jq` to select the standard 9T profile and pin the exact snapshot resolved by `ecosup`. If you use a private mirror or Nightly, pass the same `--mirror` and `--channel` options to both `resolve` and `install`.
 
 ```sh
-ecosup resolve
-ecosup install
-ecosup exec --profile cli -- ecc version --json
-ecosup doctor --verify-integrity
+(
+  set -eu
+  plan=$(ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard)
+  digest=$(printf '%s\n' "$plan" | jq -er '
+    select(.event == "plan" and .pdk_profile == "ics55-9t-standard" and .disk_ok)
+    | .snapshot_digest')
+  ecosup install --profile cli --with-toolchain --pdk-profile standard --expected-snapshot "$digest"
+  ecosup exec --profile cli -- ecc version --json
+  ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+  ecosup doctor --verify-integrity
+)
 ```
 
-The convenience bootstrap downloads the Linux binary and checks its SHA-256. A checksum fetched alongside a script cannot establish initial trust if the server is compromised. On success the script puts `ecosup` and the `ecc` wrapper in `$XDG_BIN_HOME` (default `~/.local/bin`). Include this directory in `PATH`. The script also installs `ecos-agent` and `ecc-fe` wrappers with `--with-agent` or when those tools are already in the active CLI profile. Legacy `--download-source auto|github|cnb` maps to `--mirror auto|global|cn` respectively.
+Direct installation activates the CLI profile. Run `ecosup exec --profile cli -- ecc <args>` to use that profile even if an older `ecc` is on your PATH. For a shorthand in a POSIX shell, define the following function in your session.
 
 ```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly --mirror cn
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
 ```
 
 The default installation includes ECC, Yosys, ECC Sizer, Kepler Formal and the **standard ICS55 9T** PDK. `--ecc-only` selects a minimal install. Upgrades carry forward the selected suite and PDK tier. Use `--with-toolchain` to expand a minimal installation. The plan reports download, reuse and peak disk bytes, available space and destination. Allow at least 6 GiB for standard and 15 GiB for full on a cold install. The estimate grows with archive sizes and copy requirements.

@@ -2,15 +2,14 @@
 
 当前处于 Alpha 测试阶段。`alpha` 是默认通道，`stable.json` 与 `alpha.json` 字节相同，沿用信封中的 `stable` 签名角色。每日 `nightly` 使用独立密钥。两个通道均以 Linux x86_64 为目标。
 
-## 用户和旧版入口
+## 用户安装入口
 
-CLI 与 Studio 通过 `ecosup` 安装，薄引导脚本只负责引导。首次获取二进制应通过独立可信渠道核验签名。单靠 `curl | sh` 无法排除脚本和公钥同时被替换的风险。
+请先通过独立可信渠道核验 `ecosup` 发布版，并使用已发布签名 9T 快照的服务。按[首次安装与升级](../ecosup/README.md#首次安装与升级)解析并固定快照摘要，再运行 `ecosup exec --profile cli -- ecc pdk verify --profile standard --json`。2026-12-23 核对的公开 `latest/ecc-installer.sh` 仍会直接安装旧 PDK，请勿运行。新部署须先通过 9T 组合验收，再发布仓库中的 `ecosup` 引导器。
+
+以下命令仅用于查阅指定 Nightly 的安装计划。安装时给 `ecosup install` 传入同样的通道、版本和档位，以及 `--expected-snapshot` 指定的计划摘要。
 
 ```sh
-ecosup install --channel alpha --mirror cn
-ecosup install --channel nightly --mirror global
-ecosup resolve --channel nightly --version v0.1.0-nightly.20261215.2 --json
-ecosup install --channel nightly --version v0.1.0-nightly.20261215.2 --offline
+ecosup --json resolve --channel nightly --version v0.1.0-nightly.20261215.2 --with-toolchain --pdk-profile standard
 ```
 
 日期标签为示例。历史安装从已验签的 history 找到原 Snapshot，使用其中的 ECC commit、PDK commit、OSS CAD 日期和各组件摘要。离线回溯要求本地已有相应元数据和对象。旧版 `ecc check-update` 可把 Releases 地址指向 `https://release.openecos.com/v1/compat/nightly-releases.json`，数组中的 `body` 保留独立的 `ecc-version` 和 `ecc-commit` 行。该数组只用于兼容提示，不作安装信任依据。
@@ -97,7 +96,7 @@ python3 nix/scripts/publish.py suite --site site --trust-root root.json --date "
 ```sh
 python3 -m unittest discover -s nix/tests -p 'test_*.py'
 python3 nix/tests/nightly-latest.py nightly
-python3 nix/tests/installer-e2e.py --template templates/ecc-installer.sh.in
+python3 nix/tests/bootstrap-e2e.py --template templates/ecc-installer.sh.in
 python3 nix/tools/ecc-oss-lock.py verify nix/toolchain.toml nix/_sources/generated.json
 nix flake check
 ```

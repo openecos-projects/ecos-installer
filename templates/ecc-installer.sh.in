@@ -1,12 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# curl | sh is a convenience bootstrap only. For sensitive deployments
-# independently verify the signed ecosup binary or .deb before running it.
+# Use a verified copy of this bootstrapper. Prefer a separately verified
+# ecosup release and a signed 9T snapshot.
 set -eu
 
 # Nix release identity for the immutable installer key and the publish gate.
 INSTALLER_REVISION="@INSTALLER_REVISION@"
 ECC_VERSION="@ECC_VERSION@"
+PDK_SCHEMA="ics55-v2"
 # Rendered release references only. ecosup resolves all components itself.
 # MIN_GLIBC_MAJOR="@MIN_GLIBC_MAJOR@" PDK_VERSION="@PDK_VERSION@"
 # SIZER_VERSION="@SIZER_VERSION@" KEPLER_VERSION="@KEPLER_VERSION@"
@@ -65,8 +66,7 @@ WRAPPER
 }
 
 main() {
-    echo 'curl | sh 仅作便捷引导。安全环境请独立核验签名的 ecosup 二进制或 .deb。' >&2
-    echo "ECC $ECC_VERSION installer r$INSTALLER_REVISION" >&2
+    echo "ECC $ECC_VERSION installer r$INSTALLER_REVISION requires a signed $PDK_SCHEMA snapshot" >&2
     [ "$(uname -sm)" = 'Linux x86_64' ] || fail 'Linux x86_64 required'
     bin=${XDG_BIN_HOME:-"$HOME/.local/bin"}
     case $bin in /*) ;; *) fail 'XDG_BIN_HOME must be absolute' ;; esac

@@ -56,8 +56,9 @@ Release: ${tag}
 | pdk (ics55) | ${tool_version["pdk"]} | ${tool_commit["pdk"]} |
 | ecos-studio | ${tool_version["ecos-studio"]} | ${tool_commit["ecos-studio"]} |
 
-The installer can add OSS CAD Suite ${oss_date}, locked by this ECC build
-(\`curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly-tag ${tag} --with-toolchain\`).
+This ECC build uses OSS CAD Suite ${oss_date}.
+
+$(nightly_install_notes "$tag")
 
 Layout: \`ecc/\` — ECC CLI (PyInstaller onedir, run \`ecc/ecc\`),
 \`ecc-sizer/\` — portable Sizer runtime (run \`ecc-sizer/bin/Sizer\`),
