@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
+use std::{fs::File, path::Path, time::Duration};
 use ureq::{http::Response, Body};
 use url::Url;
 
@@ -217,13 +217,13 @@ impl Routes {
         kind: &str,
         channel: Option<&str>,
     ) -> Result<Value> {
-        let verify = |env: &Value| -> Result<()> {
-            let digest = crypto::verify(cfg, env, kind, channel)?;
+        let verify = |env: &Value| -> Result<File> {
+            let (digest, trust) = crypto::verify_locked(cfg, env, kind, channel)?;
             if kind == "snapshot" {
                 let id = cache.file_stem().unwrap().to_str().unwrap();
                 ensure!(digest == id, "SHA_MISMATCH snapshot");
             }
-            Ok(())
+            Ok(trust)
         };
         if cfg.opt.offline || (kind == "snapshot" && cache.exists()) {
             let local = store::read(cache)
@@ -238,7 +238,7 @@ impl Routes {
         }
         let mut last = anyhow::anyhow!("NETWORK_UNAVAILABLE: no control mirror");
         for (id, base) in self.plane(cfg, true)? {
-            let result = (|| -> Result<Value> {
+            let result = (|| -> Result<(Value, File)> {
                 let mut res = get(cfg, &format!("{base}/{path}"), 0)?;
                 ensure!(
                     res.status() == 200,
@@ -249,13 +249,14 @@ impl Routes {
                     &res.body_mut().with_config().limit(16 << 20).read_to_vec()?,
                 )
                 .context("SIGNATURE_INVALID")?;
-                verify(&env)?;
-                Ok(env)
+                let trust = verify(&env)?;
+                Ok((env, trust))
             })();
             match result {
-                Ok(v) => {
-                    let _ = record(cfg, &id, true, 0);
+                Ok((v, trust)) => {
                     store::write(cache, &v)?;
+                    drop(trust);
+                    let _ = record(cfg, &id, true, 0);
                     return Ok(v);
                 }
                 Err(e) => {
@@ -273,7 +274,7 @@ impl Routes {
         cfg: &Config,
         channel: &str,
         tag: Option<&str>,
-    ) -> Result<(String, Snapshot)> {
+    ) -> Result<(String, Snapshot, Value)> {
         let name = crypto::role(channel)?;
         let cache = cfg.cache.join(format!("metadata/channels-{name}.json"));
         let env = self.metadata(
@@ -296,7 +297,7 @@ impl Routes {
         );
         let snap = self.snapshot(cfg, id, channel)?;
         ensure!(snap.release_tag == ptr["tag"], "mismatched release tag");
-        Ok((id.to_owned(), snap))
+        Ok((id.to_owned(), snap, env))
     }
     pub fn snapshot(&self, cfg: &Config, id: &str, channel: &str) -> Result<Snapshot> {
         contract::digest(id)?;

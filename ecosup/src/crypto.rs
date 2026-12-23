@@ -6,7 +6,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+};
 
 pub fn hash(data: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(data))
@@ -122,10 +125,25 @@ impl Root {
 }
 
 pub fn verify(cfg: &Config, env: &Value, kind: &str, channel: Option<&str>) -> Result<String> {
+    Ok(verify_locked(cfg, env, kind, channel)?.0)
+}
+
+/// Keep the trust state stable until the caller finishes publishing verified data.
+pub fn verify_locked(
+    cfg: &Config,
+    env: &Value,
+    kind: &str,
+    channel: Option<&str>,
+) -> Result<(String, File)> {
     verify_inner(cfg, env, kind, channel).context("SIGNATURE_INVALID")
 }
 
-fn verify_inner(cfg: &Config, env: &Value, kind: &str, channel: Option<&str>) -> Result<String> {
+fn verify_inner(
+    cfg: &Config,
+    env: &Value,
+    kind: &str,
+    channel: Option<&str>,
+) -> Result<(String, File)> {
     ensure!(
         env["schema_version"] == 1 && env["kind"] == kind,
         "wrong envelope kind/version"
@@ -165,7 +183,7 @@ fn verify_inner(cfg: &Config, env: &Value, kind: &str, channel: Option<&str>) ->
     };
     let domain = hash(canonical(&bootstrap)?);
     let dir = cfg.state.join("trust").join(&domain);
-    let _guard = cfg.lock(&format!("trust-{domain}"))?;
+    let guard = cfg.lock(&format!("trust-{domain}"))?;
     let root_path = dir.join("root.json");
     let root: Root = if root_path.try_exists()? {
         store::read(&root_path)?
@@ -219,8 +237,11 @@ fn verify_inner(cfg: &Config, env: &Value, kind: &str, channel: Option<&str>) ->
                 version > prev || (version == prev && old["digest"] == digest),
                 "rollback or conflicting {expected} version"
             );
+            if version == prev {
+                return Ok((digest, guard));
+            }
         }
         store::write(&path, &json!({"version":version,"digest":digest}))?;
     }
-    Ok(digest)
+    Ok((digest, guard))
 }

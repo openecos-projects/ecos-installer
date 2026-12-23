@@ -117,6 +117,76 @@ fn pdk_pin_rechecks_after_concurrent_activation() {
 }
 
 #[test]
+fn stale_channel_cannot_activate_after_concurrent_upgrade() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+
+    let h = Home::new();
+    let mut v2 = h.snapshot(1, false);
+    let mut v1 = v2.clone();
+    v1["release_tag"] = json!("v0.1.0-qa.1");
+    let ecc = r#"#!/bin/sh
+echo '{"schema_version":2,"version":"1","commit":"abc","cli_protocol_version":2,"workspace_schema_version":3,"pdk_schema":"ics55-v2","supported_pdk_profiles":["ics55-9t-lite"]}'
+"#;
+    v1["components"]["ecc"] = h.component(false, &[("ecc", ecc)]);
+    h.publish(2026010101, &v1);
+
+    // Block only V1's extraction, after channel verification but before activation.
+    let tree = v1["components"]["ecc"]["tree_sha256"].as_str().unwrap();
+    fs::create_dir_all(h.path("state/locks")).unwrap();
+    let lock = fs::File::create(h.path(&format!("state/locks/tree-{tree}.lock"))).unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let args = ["install", "--channel", "alpha", "--ecc-only"];
+    let mut child = h
+        .cmd()
+        .arg("--json")
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut events = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(&line.unwrap()).unwrap());
+    assert_eq!(events.next().unwrap()["event"], "plan");
+
+    v2["release_tag"] = json!("v0.1.0-qa.conc2");
+    h.publish(2026020401, &v2);
+    let winner = h.run(&args, true).pop().unwrap();
+    assert_eq!(winner["release_tag"], v2["release_tag"]);
+    let domain = hash(serde_json::to_vec(&root()).unwrap());
+    let trust = h.path(&format!("state/trust/{domain}/stable.json"));
+    let high_water = fs::read(&trust).unwrap();
+    let metadata: serde_json::Value = serde_json::from_slice(&high_water).unwrap();
+    assert_eq!(metadata["version"], 2026020401);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    drop(lock);
+    let error = events.last().unwrap();
+    assert!(!child.wait().unwrap().success(), "{error}");
+    assert_eq!(error["code"], "SIGNATURE_INVALID");
+    assert_eq!(error["previous_active_state"], "replaced");
+    assert_eq!(error["previous_active_preserved"], false);
+    assert_eq!(fs::read(active).unwrap(), before);
+    let binding = winner["binding"].as_str().unwrap();
+    assert_eq!(
+        fs::read(h.path("state/profiles/cli-stable.json")).unwrap(),
+        fs::read(h.path(&format!("state/bindings/{binding}.json"))).unwrap()
+    );
+    assert_eq!(fs::read_dir(h.path("state/bindings")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(h.path("state/leases")).unwrap().count(), 0);
+    assert_eq!(fs::read(trust).unwrap(), high_water);
+    for entry in fs::read_dir(h.path("state/locks")).unwrap() {
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .open(entry.unwrap().path())
+            .unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    }
+}
+
+#[test]
 fn signed_channel_rollback_expiry_revocation_and_role_isolation() {
     let home = Home::new();
     let mut p = json!({"channel":"alpha","version":2,"published_at":"2026-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","min_ecosup_version":"0.1.0","latest":{}});

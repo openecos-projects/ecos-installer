@@ -297,6 +297,7 @@ fn activate_unlocked(cfg: &Config, product: Product, r: &Record) -> Result<()> {
 pub struct ActiveGuard {
     product: Product,
     before: Option<Value>,
+    channel: Option<Value>,
     committed: Option<String>,
 }
 
@@ -305,6 +306,7 @@ impl ActiveGuard {
         Ok(Self {
             product,
             before: pointer(cfg, product)?,
+            channel: None,
             committed: None,
         })
     }
@@ -318,6 +320,10 @@ impl ActiveGuard {
         record_at(cfg, &self.before)
     }
 
+    pub fn pin_channel(&mut self, channel: Value) {
+        self.channel = Some(channel);
+    }
+
     pub fn activate(&mut self, cfg: &Config, r: &Record, expected: Option<&str>) -> Result<()> {
         let _lock = cfg.lock(&format!("active-{}", self.product.name()))?;
         if expected.is_some() {
@@ -325,6 +331,13 @@ impl ActiveGuard {
             check_pin(cfg, self.product, &current, expected)?;
             record_at(cfg, &current)?;
         }
+        // A newer channel may have been verified while we fetched or probed.
+        // Recheck our original envelope and hold the trust lock through the rename.
+        let _trust = self
+            .channel
+            .as_ref()
+            .map(|env| crypto::verify_locked(cfg, env, "channel", Some(&r.channel)))
+            .transpose()?;
         let id = binding_id(r)?;
         activate_unlocked(cfg, self.product, r)?;
         self.committed = Some(id);

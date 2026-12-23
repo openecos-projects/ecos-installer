@@ -40,11 +40,12 @@ fn prepare(
         contract::digest(expected)?;
     }
     let routes = Routes::load(cfg)?;
-    let (digest, s) = routes.resolve(
+    let (digest, s, channel) = routes.resolve(
         cfg,
         target.channel(),
         target.version.as_deref().or(target.nightly_tag.as_deref()),
     )?;
+    guard.pin_channel(channel);
     if let Some(expected) = target.expected_snapshot {
         ensure!(
             digest == expected,
