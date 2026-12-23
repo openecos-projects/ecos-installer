@@ -21,6 +21,8 @@ CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选
 
 ## 首次部署
 
+选取 ECC 包时运行 `ecc version --json`，确认 `pdk_schema` 为 `ics55-v2`，且 `supported_pdk_profiles` 含 `ics55-9t-standard`。已发布的 `v0.1.0-alpha.12` 二进制缺少这些字段，无法激活 9T 快照。发布时应选用满足要求的新构建。
+
 1. 初始化并保护同仓库的 `gh-pages` 分支，保留完整历史，禁用强推，Pages 来源选择 GitHub Actions。工作流把该分支检出为 `site/`。OSS 端启用版本管理，给 CDN 配置可匿名读取、支持 Range 的 HTTPS 域名。禁止 CDN 转码或自动解压归档。可变指针使用 no-cache，快照与对象允许长期缓存，避免缓存 404。
 2. 核对 `nix/scripts/mirrors.json` 中的公开地址和路由。大陆控面为 `cn-oss`，数据依次为 `cn-cnb`、`cn-oss`。海外控面为 `global-gh-pages`、`cn-oss`，数据依次为 `global-github`、`cn-oss`。主机须与实际仓库、OSS 桶及 CNB 仓库一致。普通客户端只访问静态 URL。CI 使用 gh 查询上游绿灯、下载构建和创建 Release。
 3. 在仓库变量中设置 `ECOS_TRUST_ROOT`，包含公钥集合与撤销列表。创建 `v1-alpha`、`v1-nightly`、`v1-mirrors`、`v1-prune` 和 `github-pages` 环境，限制生产分支，Alpha 及清理环境配置审批。前三者各自设置变量 `SIGNING_KEY_ID` 和环境秘密 `SIGNING_KEY_PEM`，仅授予对应前缀的写权限。构建作业拿不到签名密钥。Nightly 构建还需只读 `NIGHTLY_READ_TOKEN` 读取上游 Actions。

@@ -2,6 +2,8 @@
 
 ECOS is in **Alpha testing** on Linux x86_64 (ECC requires glibc ≥ 2.34). The ECC CLI and ECOS Studio use [ecosup](ecosup/README.md), the Rust installer for signed toolchain snapshots. End users do not need Nix. The v1 installer service supports the ICS55 main PDK (`ics55-v2`, 9T) only. Public installation requires a release build with production trust keys, published bootstrap files and a signed snapshot whose ECC runtime reports this schema.
 
+The published ECC `v0.1.0-alpha.12` binary cannot activate a 9T snapshot. Check `ecc version --json` for `pdk_schema` set to `ics55-v2` and `ics55-9t-standard` in `supported_pdk_profiles` when selecting a build.
+
 ## Install ECC
 
 For sensitive environments, independently verify the signature of the standalone `ecosup` binary or the Studio `.deb` through a trusted channel. Review the plan before installing.
@@ -49,12 +51,14 @@ A new offline install needs a current signed channel and its exact snapshot. Run
 
 ## ICS55 9T tiers
 
-| CLI selection | Contents | Approximate PDK download |
-| --- | --- | --- |
-| `--pdk-profile lite` | Base, GDS, 9 NLDM files across MAX/TYP/MIN | 126 MB |
-| `--pdk-profile standard` | Adds WCL and ML for all five PVT corners in the 13 default STA scenarios, 15 NLDM files | 195 MB |
-| `--pdk-profile full` | Adds 33 extended files for 48 NLDM files across 16 corners | 578 MB |
-| `pdk add ccs` | Optional CCS overlay on any NLDM selection | Depends on selection |
+| CLI selection | Contents |
+| --- | --- |
+| `--pdk-profile lite` | Base, GDS, 9 NLDM files across MAX/TYP/MIN |
+| `--pdk-profile standard` | Adds WCL and ML for all five PVT corners in the 13 default STA scenarios, 15 NLDM files |
+| `--pdk-profile full` | Adds 33 extended files for 48 NLDM files across 16 corners |
+| `pdk add ccs` | Optional CCS overlay on any NLDM selection |
+
+Run `ecosup resolve --pdk-profile standard` with the desired tier to see download sizes for the selected snapshot and local cache.
 
 ```sh
 ecosup pdk status
