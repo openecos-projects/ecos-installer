@@ -65,7 +65,15 @@ let
   nonBaseCnbSha = tryModel (
     withPkg "ICsprout55_SC9T_BASIC_HVT_liberty_nldm" (pkg: pkg // { needs_cnb_sha256 = true; })
   );
-  missingCnbSha = tryModel (withLock "icsprout55-base" (l: builtins.removeAttrs l [ "cnb_sha256" ]));
+  missingCnbSha = tryModel (
+    withPkg "icsprout55-base" (
+      pkg:
+      pkg
+      // {
+        cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/git/archive/{version}.tar.gz";
+      }
+    )
+  );
 
   older = builtins.replaceStrings [ model.ecc.version ] [ "0.1.0-alpha.10" ] text;
   malformed = "not an installer\n";
@@ -91,7 +99,7 @@ pkgs.runCommand "ecos-release-installer-render-check" { } ''
   ${lib.optionalString badEccVersion.success "echo 'non-SemVer ecc version should fail' >&2; exit 1"}
   ${lib.optionalString straySizerCnbSha.success "echo 'sizer cnb_sha256 without needs_cnb_sha256 should fail' >&2; exit 1"}
   ${lib.optionalString nonBaseCnbSha.success "echo 'needs_cnb_sha256 on a non-base pdk_pkg should fail' >&2; exit 1"}
-  ${lib.optionalString missingCnbSha.success "echo 'base lock without cnb_sha256 should fail' >&2; exit 1"}
+  ${lib.optionalString missingCnbSha.success "echo 'base mirror without cnb_sha256 should fail' >&2; exit 1"}
   ${lib.optionalString (!(lib.hasPrefix "#!/bin/sh\n" text)) "echo 'missing shebang' >&2; exit 1"}
   ${lib.optionalString (lib.hasInfix "@ECC_VERSION@" text) "echo 'unsubstituted placeholder' >&2; exit 1"}
   ${lib.optionalString (

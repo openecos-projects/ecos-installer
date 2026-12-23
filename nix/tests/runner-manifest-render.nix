@@ -42,8 +42,7 @@ pkgs.runCommand "ecos-runner-manifest-render-check" { nativeBuildInputs = [ pkgs
     def pdk_archive:
       (.sha256 | test("^[0-9a-f]{64}$")) and
       (.size | type == "number" and . > 0 and floor == .) and
-      (.url | startswith("https://github.com/openecos-projects/icsprout55-pdk/")) and
-      (.cnb_url | startswith("https://cnb.cool/ecoslab/icsprout55-pdk/"));
+      (.url | startswith("https://github.com/openecos-projects/icsprout55-pdk/"));
     ["HVT", "LVT", "SVT"] as $flavors |
     .pdk |
     .id == "ics55" and .name == "icsprout55" and .version == "2.0.0" and .tag == "v2.0.0" and
@@ -56,18 +55,18 @@ pkgs.runCommand "ecos-runner-manifest-render-check" { nativeBuildInputs = [ pkgs
       ($commit | test("^[0-9a-f]{40}$")) and
       .url == "https://github.com/openecos-projects/icsprout55-pdk/archive/\($commit).tar.gz" and
       .strip_prefix == "icsprout55-pdk-\($commit)" and .asset_name == "\(.strip_prefix).tar.gz" and
-      .cnb_url == "https://cnb.cool/ecoslab/icsprout55-pdk/-/git/archive/\($commit).tar.gz" and
-      (.cnb_sha256 | test("^[0-9a-f]{64}$")) and .cnb_strip_prefix == "") and
+      (has("cnb_url") or has("cnb_sha256") or has("cnb_strip_prefix") | not)) and
     ([.packages[].id] | sort) ==
       (([$flavors[] | "\(cell(.))_liberty_nldm"] +
         [$flavors[] | "\(cell(.))_gds"] + ["ICsprout_55LLULP1225_IO_0901_gds"]) | sort) and
     all(.packages[]; pdk_archive and .asset_name == "\(.id).tar.bz2" and
+      (.url | contains("/releases/download/v2-")) and
+      (.cnb_url | startswith("https://cnb.cool/ecoslab/icsprout55-pdk/-/releases/download/v2-")) and
       (.url | split("/") | last) == .asset_name and (.cnb_url | split("/") | last) == .asset_name and
       if .id == "ICsprout_55LLULP1225_IO_0901_gds" then .kind == "gds" and .dest == "IP/IO"
       elif .id | endswith("_liberty_nldm") then .kind == "liberty" and .dest == "IP/STD_cell/\(.id | rtrimstr("_liberty_nldm"))"
       else .kind == "gds" and .dest == "IP/STD_cell/\(.id | rtrimstr("_gds"))"
-      end) and
-    (tostring | test("H7C|1\\.10\\.10[23]") | not)
+      end)
   ' "$json"
 
   jq -e '

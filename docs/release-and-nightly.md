@@ -17,7 +17,7 @@ ecosup install --channel nightly --version v0.1.0-nightly.20261215.2 --offline
 
 CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选择 `studio_agent`，增加 ECOS Agent、ECC FE、Slang 和 Verilator。只有 `--with-cpu-sim` 会追加 `frontend_cpu_sim` 及 RISC-V 工具链。两项选择在升级时保留。
 
-`nix build .#runner-manifest` 为 `ecc_web` 单独生成 schema v1 清单，含四个运行组件、Slang 和 Verilator、ICS55 2.0.0 及七个补包、`mpc-frame` 和 `mpc-user-kit`。PDK 基础包仍按提交锁定。清单不包含 Agent、ECC FE 或 RISC-V 工具链。
+`nix build .#runner-manifest` 为 `ecc_web` 单独生成 schema v1 清单，含四个运行组件、Slang 和 Verilator、ICS55 2.0.0 及七个补包、`mpc-frame` 和 `mpc-user-kit`。PDK 基础包按主线提交锁定，需包含 `techfile/itf/ICsprout55_lefdef.map`、五组 ITF 和 `techfile/signoff/` 下对应的电容表。清单不包含 Agent、ECC FE 或 RISC-V 工具链。
 
 ## 首次部署
 
@@ -69,8 +69,8 @@ python3 nix/scripts/envelope.py verify snapshot nightly "site/v1/snapshots/$dige
 - **Nightly** 保留 `41 18 * * *`（UTC，每日北京时间次日 02:41）。标签为 `v<base>-nightly.<yyyymmdd>[.N]`，同日冲突自动递增。先验签上一指针和快照，再依据绿灯 commit、配方和锁记录准备组件。只改变 ECC 时沿用原 PDK 和其他未变对象。所有组件一致则不创建日期 Release。手动 `force` 可重建，`bundle=true` 配合 all 可附带过渡期 CLI 与 Studio 整包，`latest` 仅同步最近一次整包。历史 GitHub 标签和 OSS 快照持续保留。
 - **Slim Yosys** 发布工作流对 Alpha 和 Nightly 启用 `--build-slim-yosys`，按锁下载并校验 OSS CAD Suite，构建精简包并运行综合、ABC 和等价性自检。仅精简包进入本次快照的镜像对象池，`provenance.yosys` 保留源 URL、版本和 SHA-256。切换已有 Alpha 的归档须使用新标签。
 - 手工运行 `nix/scripts/publish.py` 时可传 `--build-slim-yosys "$OSS_ARCHIVE"` 使用本地锁定归档，或传 `--slim-yosys "$out/yosys/slim-yosys.tar.gz"` 使用[打包工具](packaging-optimization.md#slim-yosys)的产物。预构建包必须附带同目录的可信 `provenance.json`，发布时重新校验归档和树并运行自检。自检会执行包内程序，只能使用可信构建环境的产物。省略两个选项时沿用完整套件。
-- **9T** 唯一基线为 `ics55-v2`。Nix 的旧版 Registry 保留 base 加七个上游补包，对应 full。v1 从锁定的 base 读取 `sha256/` 下的 `release-assets.sha256`、`release-ccs-lib-archives.sha256`、`release-files.sha256` 和 `release-ccs-lib-files.sha256`，校验 16 个归档和 101 个文件后分层。旧版使用根目录的 `release-assets.sha256` 和 `release-files.sha256`。两种布局不可混用。Nightly 兼容包仅用对应布局的 `release-assets.sha256` 校验七个 NLDM/GDS 补包。lite 包含 base、四组共五个 GDS 和九个核心 NLDM，默认 standard 增加六个 WCL/ML，full 再增加 33 个角文件。CCS 为 HVT/LVT/SVT 与 ff/ss/tt 组合的九个可叠加层。Sizer、Kepler 与 Yosys 均为显式后端依赖。前端按需选择。
-- **对象** 在 `v1/objects/sha256/<archive_sha256>/<name>` 冻结精确字节，GitHub/CNB 使用 `sha256-<digest>` 标签。所有声明启用的数据源须匿名整包读回，检查长度、8 MiB 分块和整包 SHA，国内外各有本区来源。任一错包阻断晋级。旧 CNB git archive 的独立 `cnb_sha256` 和空 `cnb_strip_prefix` 仅用于过渡上游视图，v1 直接复制 GitHub base。历史 Yosys 可用下列命令逐个补镜像，日期和哈希从对应 ECC 锁取得。
+- **9T** 唯一基线为 `ics55-v2`。Nix 的旧版 Registry 保留 base 加七个上游补包，对应 full。签名快照从锁定的 base 读取 `sha256/` 下的 `release-assets.sha256`、`release-ccs-lib-archives.sha256`、`release-files.sha256` 和 `release-ccs-lib-files.sha256`，校验 16 个归档和 101 个文件后分层。较早的 9T 快照使用根目录的 `release-assets.sha256` 和 `release-files.sha256`。两种布局不可混用。Nightly 兼容包仅用对应布局的 `release-assets.sha256` 校验七个 NLDM/GDS 补包。lite 包含 base、四组共五个 GDS 和九个核心 NLDM，默认 standard 增加六个 WCL/ML，full 再增加 33 个角文件。CCS 为 HVT/LVT/SVT 与 ff/ss/tt 组合的九个可叠加层。Sizer、Kepler 与 Yosys 均为显式后端依赖。前端按需选择。
+- **对象** 在 `v1/objects/sha256/<archive_sha256>/<name>` 冻结精确字节，GitHub/CNB 使用 `sha256-<digest>` 标签。所有声明启用的数据源须匿名整包读回，检查长度、8 MiB 分块和整包 SHA，国内外各有本区来源。任一错包阻断晋级。PDK 基础包在 GitHub 上按提交锁定，发布时将对应归档复制到各镜像。七个上游补包保留相同摘要的 CNB Release 镜像。历史 Yosys 可用下列命令逐个补镜像，日期和哈希从对应 ECC 锁取得。
 
 ```sh
 python3 nix/scripts/publish.py suite --site site --trust-root root.json --date "$date" --sha256 "$sha" --apply

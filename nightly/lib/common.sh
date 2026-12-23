@@ -572,9 +572,11 @@ nightly_assemble_bundle() {
   tar -xzf "${tarballs[0]}" --strip-components 1 -C "$bundle_root/kepler-formal" ||
     nightly_die "bundle: could not unpack the kepler-formal tarball"
   tarballs=("$assets"/icsprout55-pdk-*.tar.gz)
-  [ ${#tarballs[@]} -ge 1 ] || nightly_die "bundle: no ICS55 PDK tarball available"
+  [ ${#tarballs[@]} -eq 1 ] || nightly_die "bundle: expected one ICS55 PDK tarball"
   tar -xzf "${tarballs[0]}" --strip-components 1 -C "$bundle_root/pdk" ||
     nightly_die "bundle: could not unpack the ICS55 PDK tarball"
+  [[ -f "$bundle_root/pdk/VERSION" && "$(<"$bundle_root/pdk/VERSION")" == ics55-v2 ]] ||
+    nightly_die "bundle: expected the ICS55 9T main PDK"
   tarballs=("$assets"/ECOS-Studio_*.AppImage)
   [ ${#tarballs[@]} -ge 1 ] || nightly_die "bundle: no ecos-studio AppImage available"
   cp "${tarballs[@]}" "$bundle_root/studio/"

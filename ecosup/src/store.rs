@@ -306,6 +306,11 @@ fn unpack(archive: &Path, root: &Path, prefix: &str) -> Result<()> {
     let mut copies = vec![];
     for entry in tar::Archive::new(stream).entries()? {
         let mut entry = entry?;
+        // GitHub records the commit in a global PAX header outside the
+        // archive's top directory. It is metadata, never a file to unpack.
+        if entry.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
         let path = entry.path()?.into_owned();
         contract::relative(&path)?;
         if path == Path::new(".") && entry.header().entry_type().is_dir() {
@@ -433,6 +438,39 @@ mod tests {
             Cli::parse_from(["ecosup", "--ecos-home", home.to_str().unwrap(), "install"]).global,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn git_archive_metadata_precedes_the_pdk_prefix() -> Result<()> {
+        for kind in [tar::EntryType::XGlobalHeader, tar::EntryType::Regular] {
+            let temp = tempfile::tempdir()?;
+            let archive = temp.path().join("pdk.tar");
+            let out = temp.path().join("out");
+            let mut tar = tar::Builder::new(File::create(&archive)?);
+            for (ty, name, body) in [
+                (kind, "pax_global_header", "15 comment=abc\n"),
+                (tar::EntryType::Regular, "pdk/VERSION", "ics55-v2\n"),
+            ] {
+                let mut header = tar::Header::new_ustar();
+                header.set_entry_type(ty);
+                header.set_size(body.len() as u64);
+                header.set_mode(0o644);
+                tar.append_data(&mut header, name, body.as_bytes())?;
+            }
+            tar.finish()?;
+            let result = unpack(&archive, &out, "pdk");
+            if kind.is_pax_global_extensions() {
+                result?;
+                assert_eq!(fs::read_to_string(out.join("VERSION"))?, "ics55-v2\n");
+                assert!(!out.join("pax_global_header").exists());
+            } else {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("unexpected archive prefix"));
+            }
+        }
+        Ok(())
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # ECOS installer
 
-ECOS is in **Alpha testing** on Linux x86_64 (ECC requires glibc ≥ 2.34). The ECC CLI and ECOS Studio use [ecosup](ecosup/README.md), the Rust installer for signed toolchain snapshots. End users do not need Nix. This branch targets the v1 service. Public installation requires a release build with production trust keys, published bootstrap files and a signed 9T snapshot. The frozen Alpha 12 / 7T package cannot be used with this PDK.
+ECOS is in **Alpha testing** on Linux x86_64 (ECC requires glibc ≥ 2.34). The ECC CLI and ECOS Studio use [ecosup](ecosup/README.md), the Rust installer for signed toolchain snapshots. End users do not need Nix. The v1 installer service supports the ICS55 main PDK (`ics55-v2`, 9T) only. Public installation requires a release build with production trust keys, published bootstrap files and a signed snapshot whose ECC runtime reports this schema.
 
 ## Install ECC
 
@@ -52,7 +52,7 @@ A new offline install needs a current signed channel and its exact snapshot. Run
 | CLI selection | Contents | Approximate PDK download |
 | --- | --- | --- |
 | `--pdk-profile lite` | Base, GDS, 9 NLDM files across MAX/TYP/MIN | 126 MB |
-| `--pdk-profile standard` | Adds WCL and ML for all five default STA corners, 15 NLDM files | 195 MB |
+| `--pdk-profile standard` | Adds WCL and ML for all five PVT corners in the 13 default STA scenarios, 15 NLDM files | 195 MB |
 | `--pdk-profile full` | Adds 33 extended files for 48 NLDM files across 16 corners | 578 MB |
 | `pdk add ccs` | Optional CCS overlay on any NLDM selection | Depends on selection |
 
@@ -65,7 +65,7 @@ ecosup pdk import /opt/eda/ics55 --shared-readonly
 ecosup install --shared-pdk /opt/eda/ics55
 ```
 
-`extra` completes the full NLDM set. Additions use the active snapshot and keep existing layers. Older snapshots with the seven upstream GDS/NLDM packages map to full. For managed, imported and shared PDKs, `ecosup` checks each Liberty and GDS file against `sha256/release-files.sha256` (NLDM/GDS) and `sha256/release-ccs-lib-files.sha256` (CCS, required when CCS files are present). Older PDKs can use a single root `release-files.sha256`. Mixing the two layouts fails verification. Imported and team directories remain external and untouched.
+`extra` completes the full NLDM set. Additions use the active snapshot and keep existing layers. Older snapshots with the seven upstream GDS/NLDM packages map to full. Managed, imported and shared PDKs must contain `VERSION` set to `ics55-v2`. The installer checks standard-cell Liberty and GDS supplements against `sha256/release-files.sha256` (NLDM/GDS) and `sha256/release-ccs-lib-files.sha256` (CCS, required when CCS files are present). IO Liberty and device model files ship in the base archive. Earlier 9T snapshots can use a single root `release-files.sha256`. Mixing the two layouts fails verification. Imported and team directories remain external and untouched.
 
 ## Alpha, Nightly and recovery
 
@@ -79,7 +79,7 @@ ecosup install --channel alpha
 ecosup doctor --repair
 ```
 
-An upgrade must pass signature, content, protocol, dependency and PDK checks before activation. A failed check leaves the old active pointer in place. For an earlier installed environment, run `ecosup exec --snapshot <digest> -- ecc version --json`. Keep the last known good release until the new one has passed a real workload. The installer only discovers legacy receipts and directories. Keep your legacy launcher separately if you need the frozen 7T release.
+An upgrade must pass signature, content, protocol, dependency and PDK checks before activation. A failed check leaves the old active pointer in place. For an earlier installed environment, run `ecosup exec --snapshot <digest> -- ecc version --json`. Keep the last known good release until the new one has passed a real workload. The installer only discovers legacy receipts and directories.
 
 ## Shared CLI and Studio storage
 
@@ -139,7 +139,7 @@ Default checks do not download the real ECC, OSS CAD Suite, or PDK archives.
 | `installer-syntax` | `dash -n`, `bash -n`, and `shellcheck -s dash -S error` on the generated script |
 | `installer-e2e` | Installer fixtures and rendering integration. Run the Rust tests above for the v1 download and activation protocol. |
 | `runner-manifest-render` | Validate the separate `nix build .#runner-manifest` output for `ecc_web` against schema v1, including ICS55 2.0.0, seven supplements and both MPC contracts |
-| `registry-render` | Build `tool-registry.json` from the manifest: entity counts, supported ECC versions and a single version for the other tools, PDK package shape, CNB mirror fields (`cnb_url` presence against the model, base `cnb_sha256`, absence elsewhere), dependency closure, retired-field rejection, plus negative eval cases for the closed field sets |
+| `registry-render` | Build `tool-registry.json` from the manifest: entity counts, supported ECC versions and a single version for the other tools, PDK package shape, CNB mirror fields (only for available mirrors), dependency closure, retired-field rejection, plus negative eval cases for the closed field sets |
 | `registry-url-tests` | Offline unit tests for the URL checker (HEAD with ranged GET fallback, redirect handling, traversal and empty-URL coverage) |
 | `lock-edit` | `lock-edit` updates one lock entry atomically without touching decoy entries or the canonical formatting; missing entries fail without touching the file |
 | `treefmt` | `treefmt` dry-run: nixfmt, ruff, taplo, yamlfmt, shfmt, ormolu |
@@ -152,7 +152,7 @@ Default checks do not download the real ECC, OSS CAD Suite, or PDK archives.
 
 ECC-FE discovery continues to read upstream latest tags. The published registry points to immutable archives under `tools/assets/<sha256>/`. Deploy verifies locked size and digest before uploading a missing asset and verifies the public copy before publishing the registry. Clients detect updates through changes to the registry digest. PR checks use `nix build .#upstream-registry` to probe source URLs before new snapshot objects exist.
 
-Legacy registry assets with a CNB mirror carry `cnb_url` next to `url` so ECOS Studio can fall back to — or explicitly switch to — the CNB mirror when GitHub is unreachable. The PDK base additionally carries `cnb_sha256` because its CNB git archive has different bytes from the GitHub tarball, and `cnb_strip_prefix` (empty: extract at root) because the git archive lacks the GitHub wrapper directory; all other mirrors serve byte-identical assets and verify against the same `sha256`. Components without a mirror simply omit `cnb_url`.
+Registry assets with a CNB mirror carry `cnb_url` next to `url` so ECOS Studio can switch sources when GitHub is unreachable. The public registry uses an OSS copy of the pinned PDK main archive and includes the original GitHub URL in `mirrors` as a fallback. The upstream Git mirror can lag behind main. The seven GDS and NLDM release archives retain their byte-identical CNB mirrors. Components without a CNB mirror omit `cnb_url`.
 
 Two URLs serve the same bytes:
 

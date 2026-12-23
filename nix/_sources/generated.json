@@ -15,7 +15,7 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_HVT_gds.tar.bz2"
         },
-        "version": "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
     },
     "ICsprout55_SC9T_BASIC_HVT_liberty_nldm": {
         "cargoLock": null,
@@ -33,7 +33,7 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_HVT_liberty_nldm.tar.bz2"
         },
-        "version": "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
     },
     "ICsprout55_SC9T_BASIC_LVT_gds": {
         "cargoLock": null,
@@ -51,7 +51,7 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_LVT_gds.tar.bz2"
         },
-        "version": "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
     },
     "ICsprout55_SC9T_BASIC_LVT_liberty_nldm": {
         "cargoLock": null,
@@ -69,7 +69,7 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_LVT_liberty_nldm.tar.bz2"
         },
-        "version": "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
     },
     "ICsprout55_SC9T_BASIC_SVT_gds": {
         "cargoLock": null,
@@ -87,7 +87,7 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_SVT_gds.tar.bz2"
         },
-        "version": "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
     },
     "ICsprout55_SC9T_BASIC_SVT_liberty_nldm": {
         "cargoLock": null,
@@ -105,7 +105,7 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_SVT_liberty_nldm.tar.bz2"
         },
-        "version": "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
     },
     "ICsprout_55LLULP1225_IO_0901_gds": {
         "cargoLock": null,
@@ -123,7 +123,7 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout_55LLULP1225_IO_0901_gds.tar.bz2"
         },
-        "version": "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
     },
     "ecc": {
         "cargoLock": null,
@@ -253,21 +253,21 @@
     },
     "icsprout55-base": {
         "cargoLock": null,
-        "cnb_sha256": "ec16fc88f6a4dbef21c158da630e4070ab8468b1e6078bb948f3f7f18050acaa",
+        "cnb_sha256": null,
         "date": null,
         "extract": null,
         "name": "icsprout55-base",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "d2a75e57fde2bd066e83d6ad599d2db8032385775d49322120996fe637555d15",
-        "size": 11486149,
+        "sha256_hex": "83c5ec04008b90c2c1ca942514891ab93887e5b281163b9bbfd121e361d979e9",
+        "size": 15596043,
         "src": {
-            "name": "icsprout55-pdk-daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e.tar.gz",
-            "sha256": "sha256-0qdeV/3ivQZug9atWZ0tuAMjhXddSTIhIJlv5jdVXRU=",
+            "name": "icsprout55-pdk-525ac37736bc43223259d853e20314f5bf60fe33.tar.gz",
+            "sha256": "sha256-g8XsBACLkMLBypQlFIkauTiH5bKBFjubv9Eh42HZeek=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/icsprout55-pdk/archive/daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e.tar.gz"
+            "url": "https://github.com/openecos-projects/icsprout55-pdk/archive/525ac37736bc43223259d853e20314f5bf60fe33.tar.gz"
         },
-        "version": "daa0e7a246a81aac8c7cdc4eeb2bd4eacac7452e"
+        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
     },
     "kepler-formal": {
         "cargoLock": null,

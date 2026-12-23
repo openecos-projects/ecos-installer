@@ -219,6 +219,19 @@ let
     (mustFail "pdk-version-disagree" (
       tryModel (withLock "icsprout55-base" (l: l // { version = "v9.9.9"; }))
     ))
+    (mustFail "pdk-off-main" (
+      tryModel (
+        withSection "pdk" (
+          p:
+          p
+          // {
+            src = p.src // {
+              branch = "experimental";
+            };
+          }
+        )
+      )
+    ))
     (mustFail "bad-update-source-type" (
       tryModel (
         withSection "mpc-frame" (
@@ -345,9 +358,10 @@ let
       && pdkPlatform ? strip_prefix;
     pdkBaseFrozen =
       lib.hasPrefix "https://release.openecos.com/v1/objects/sha256/${pdkPlatform.sha256}/" pdkPlatform.url
+      && pdkPlatform.mirrors == [ { url = model.pdk.base.url; } ]
       && !(pdkPlatform ? cnb_url)
-      && model.pdk.base.cnbSha256 != model.pdk.base.sha256
-      && model.pdk.base.cnbStripPrefix == "";
+      && !(pdkPlatform ? cnb_sha256)
+      && !(pdkPlatform ? cnb_strip_prefix);
     toolCnbMirrors =
       builtins.sort builtins.lessThan (
         map (t: t.name) (

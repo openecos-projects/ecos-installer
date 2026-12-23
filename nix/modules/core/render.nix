@@ -118,16 +118,12 @@
               version = pdk.version;
               platforms.all-platform = {
                 url = pdk.base.url;
-                # The CNB base archive is a git archive with different bytes
-                # from the GitHub tarball, so it carries its own cnb_sha256.
-                cnb_url = pdk.base.cnbUrl;
-                cnb_sha256 = pdk.base.cnbSha256;
                 sha256 = pdk.base.sha256;
                 size = pdk.base.size;
                 strip_prefix = pdk.base.stripPrefix;
               }
-              # The CNB git archive also lacks the GitHub wrapper directory,
-              # so the mirror extracts with its own (empty) strip prefix.
+              // optionalStringField pdk.base.cnbUrl "cnb_url"
+              // optionalStringField pdk.base.cnbSha256 "cnb_sha256"
               // lib.optionalAttrs (pdk.base ? cnbStripPrefix) {
                 cnb_strip_prefix = pdk.base.cnbStripPrefix;
               }
@@ -273,8 +269,8 @@
               };
           in
           entity // { versions = map freeze entity.versions; };
-      # The legacy CNB git archive is an upstream-only override. The public
-      # registry uses the exact GitHub archive frozen and read back from OSS.
+      # Retain the original GitHub archive as a byte-identical fallback to
+      # the public OSS copy. Both sources share the digest and archive prefix.
       frozenPdk = pdkEntity // {
         versions = map (
           v:
@@ -288,6 +284,7 @@
               ])
               // {
                 url = "https://release.openecos.com/${assetKey model.pdk.base}";
+                mirrors = [ { inherit (model.pdk.base) url; } ];
               };
           }
         ) pdkEntity.versions;
@@ -355,8 +352,8 @@
         pdk = {
           inherit (pdk) id name;
           # The web runner identifies the 9T release independently of its pinned archive commit.
-          version = if lib.hasPrefix "v" pdk.version then lib.removePrefix "v" pdk.version else "2.0.0";
-          tag = if lib.hasPrefix "v" pdk.version then pdk.version else "v2.0.0";
+          version = "2.0.0";
+          tag = "v2.0.0";
           tech_lef = pdk.techLef;
           cell_lefs = pdk.cellLefs;
           liberty_files = pdk.libertyFiles;

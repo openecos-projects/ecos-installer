@@ -303,7 +303,8 @@ let
         inherit id kind;
         name = requireNonEmpty "${label}.name" (checked.name or "");
         url = requireHttpsUrl "${label}.url" (checked.url or "");
-        cnbUrl = requireCnb id (checked.cnb_url or "");
+        cnbUrl =
+          if kind == "base" && !(checked ? cnb_url) then "" else requireCnb id (checked.cnb_url or "");
         sha256 = requireHex id (checked.sha256 or "");
         size = requireSize label (requireInt "${label}.size" (checked.size or 0));
       };
@@ -311,12 +312,16 @@ let
     if kind == "base" then
       if checked ? dest then
         throwUn "${label} is the base package and must not carry dest"
+      else if common.cnbUrl == "" && (checked ? cnb_sha256 || checked ? cnb_strip_prefix) then
+        throwUn "${label} CNB overrides require a CNB mirror"
       else
         common
         // {
-          cnbSha256 = requireHex "${label} cnb mirror" (
-            requireNonEmpty "${label}.cnb_sha256" (checked.cnb_sha256 or "")
-          );
+          cnbSha256 =
+            if common.cnbUrl == "" then
+              ""
+            else
+              requireHex "${label} cnb mirror" (requireNonEmpty "${label}.cnb_sha256" (checked.cnb_sha256 or ""));
           stripPrefix = requireNonEmpty "${label}.strip_prefix" (checked.strip_prefix or "");
         }
         // (
@@ -455,15 +460,15 @@ let
     techLef = requireRelative "tech lef" (pdkSection.tech_lef or "");
     cellLefs = cellLefs;
     libertyFiles = libertyFiles;
-    rcxFiles =
+    rcxFiles = [
+      "techfile/itf/ICsprout55_lefdef.map"
+    ]
+    ++
       lib.concatMap
-        (
-          corner:
-          map (ext: "techfile/ICsprout55_${corner}.${ext}") [
-            "tech"
-            "captab"
-          ]
-        )
+        (corner: [
+          "techfile/itf/ICsprout55_${corner}.itf"
+          "techfile/signoff/ICsprout55_${corner}.captab"
+        ])
         [
           "TYP"
           "Cbest"
@@ -776,8 +781,8 @@ else if model.sizer.cnbSha256 != "" && !(hexSha model.sizer.cnbSha256) then
   throwUn "invalid SHA-256 for sizer cnb mirror: ${model.sizer.cnbSha256}"
 else if model.sizer.cnbUrl == "" && model.sizer.cnbSha256 != "" then
   throwUn "sizer cnb_sha256 set without cnb_url"
-else if model.pdk.version == "" then
-  throwUn "missing ICS55 PDK version"
+else if builtins.match "[0-9a-f]{40}" model.pdk.version == null then
+  throwUn "ICS55 PDK version must be an exact main commit"
 else if model.pdk.libertyFiles == [ ] then
   throwUn "PDK liberty_files is empty"
 else if

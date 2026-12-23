@@ -207,6 +207,8 @@ esac
         let commit = version.to_string();
         let mut base = vec![("VERSION", "ics55-v2\n"), ("commit", commit.as_str())];
         if split {
+            base.push(("IP/IO/liberty/io.lib", "io"));
+            base.push(("model/hspice/model.lib", "model"));
             base.push(("sha256/release-files.sha256", &manifest));
             base.push(("sha256/release-ccs-lib-files.sha256", &ccs));
         } else {

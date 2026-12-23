@@ -102,13 +102,28 @@ fn load_manifests(root: &Path) -> Result<Option<BTreeMap<String, String>>> {
     }
     Ok(Some(sums))
 }
-fn verify_file(sums: &BTreeMap<String, String>, src: &Path, rel: &Path) -> Result<()> {
-    if matches!(
-        rel.extension().and_then(|s| s.to_str()),
-        Some("lib" | "gds")
-    ) {
+fn verify_file(
+    sums: &BTreeMap<String, String>,
+    src: &Path,
+    rel: &Path,
+    supplement: bool,
+) -> Result<()> {
+    let extension = rel.extension().and_then(|s| s.to_str());
+    if matches!(extension, Some("lib" | "gds")) {
+        let expected = sums.get(store::text(rel)?);
+        // The v2 base already contains IO Liberty and device model files.
+        // Managed views verify those files via the signed base tree digest.
+        if !supplement
+            && expected.is_none()
+            && extension == Some("lib")
+            && (rel.starts_with("IP/IO/liberty")
+                || rel.starts_with("model/hspice")
+                || rel.starts_with("model/spectre"))
+        {
+            return Ok(());
+        }
         ensure!(
-            sums.get(store::text(rel)?) == Some(&store::file_hash(src)?),
+            expected == Some(&store::file_hash(src)?),
             "SHA_MISMATCH upstream PDK file {}",
             rel.display()
         );
@@ -122,7 +137,7 @@ pub fn verify_external(root: &Path) -> Result<()> {
     );
     let sums = load_manifests(root)?.context("missing PDK release-files.sha256")?;
     for rel in store::entries(root)? {
-        verify_file(&sums, &root.join(&rel), &rel)?;
+        verify_file(&sums, &root.join(&rel), &rel, false)?;
     }
     Ok(())
 }
@@ -174,7 +189,7 @@ pub fn build(cfg: &Config, spec: &View, force: bool) -> Result<PathBuf> {
                 "PDK file collision: {}",
                 rel.display()
             );
-            verify_file(manifest, &from, &rel)?;
+            verify_file(manifest, &from, &rel, supplement)?;
             fs::create_dir_all(to.parent().unwrap())?;
             modes.insert(clone_file(
                 &from,

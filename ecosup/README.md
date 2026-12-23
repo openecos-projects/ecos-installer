@@ -16,7 +16,7 @@ ecosup doctor --verify-integrity
 
 首装默认选择 ECC、Yosys、ECC Sizer、Kepler Formal 和 ICS55 9T standard。计划列出目标目录、组件动作、下载与复用字节、数据盘峰值估计、缓存可用空间及 `disk_ok`。完整 full 冷装至少预留 15 GiB，standard 至少 6 GiB。缺少解压大小时按归档体积估算，强制复制另计视图开销。磁盘预检失败会阻止写入组件。
 
-`--ecc-only` 可最小安装。升级延续原有选择，显式传入 `--with-toolchain` 可恢复完整后端。Alpha 12 的 7T 环境请保留独立旧入口。
+`--ecc-only` 可最小安装。升级延续原有选择，显式传入 `--with-toolchain` 可恢复完整后端。仅支持主线 ICS55 9T PDK（`ics55-v2`）。
 
 CLI 默认的 `backend_default` 不含 Agent 和前端。以下选项适用于 `resolve`、`fetch` 和 `install`，可以组合使用，均与 `--ecc-only` 互斥。
 
@@ -54,7 +54,7 @@ ecosup exec --offline --profile cli -- ecc pdk verify --profile standard
 | 选择 | 组件与场景 |
 | --- | --- |
 | `lite` | base、GDS、9 个 NLDM 文件，覆盖 MAX、TYP、MIN |
-| `standard` | 默认含 WCL、ML，共 5 组角、15 个 NLDM 文件 |
+| `standard` | 默认含 WCL、ML，共 5 组 PVT 角、15 个 NLDM 文件，覆盖 13 个默认 STA 场景 |
 | `full` | 增补 33 个文件，共 16 组角、48 个 NLDM 文件 |
 | `ccs` | 叠加于任一 NLDM 档，按需补装 CCS，可用 `--corner ss` 等筛选 |
 
@@ -70,7 +70,7 @@ ecosup install --shared-pdk /nfs/eda/ics55
 
 `pdk add lite|standard|extra|full|ccs` 针对当前产品的已安装 Snapshot 补层，保留已装高档位。`extra` 补齐到 full。仅有上游三包 NLDM 和四包 GDS 的旧快照映射到 full。
 
-受管视图、共享和导入目录均须含 `VERSION`（`ics55-v2`）。`ecosup` 按 `sha256/release-files.sha256` 逐一校验 NLDM 和 GDS 文件，含 CCS 文件时还需 `sha256/release-ccs-lib-files.sha256`。旧版可使用根目录的单一 `release-files.sha256`。混用两种布局或重复列出同一路径会导致校验失败。
+受管视图、共享和导入目录均须含 `VERSION`（`ics55-v2`）。`ecosup` 按 `sha256/release-files.sha256` 逐一校验标准单元 NLDM 和 GDS 补包文件，含 CCS 文件时还需 `sha256/release-ccs-lib-files.sha256`。IO 时序库和器件模型随基础包提供。较早的 9T 快照可使用根目录的单一 `release-files.sha256`。混用两种布局或重复列出同一路径会导致校验失败。
 
 `import` 默认登记 `imported`，加 `--shared-readonly` 或安装时指定 `--shared-pdk` 使用 `shared-readonly`。已有活动环境时导入会在自检成功后绑定该目录。外部目录只读引用，不向其中复制、改权、建硬链或删除文件。在外部 PDK 上执行增补会新建受管视图。团队 NFS 采用单发布者，工具链和可写状态放在用户本地可执行分区。
 

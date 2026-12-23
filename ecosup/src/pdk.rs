@@ -9,41 +9,38 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 pub const STANDARD: &str = "ics55-9t-standard";
 const FULL: &str = "ics55-9t-full";
-fn legacy_dest(id: &str) -> String {
-    if id.contains("_IO_") {
-        return "IP/IO".into();
-    }
+
+// Full 9T snapshots can contain the seven original upstream archives instead of tiers.
+fn upstream_packages() -> BTreeMap<String, String> {
+    let mut packages = BTreeMap::from([(
+        "pdk_pkg:ICsprout_55LLULP1225_IO_0901_gds".into(),
+        "IP/IO".into(),
+    )]);
     for vt in ["HVT", "LVT", "SVT"] {
-        if id.contains(&format!("SC9T_BASIC_{vt}_")) {
-            return format!("IP/STD_cell/ICsprout55_SC9T_BASIC_{vt}");
+        let cell = format!("ICsprout55_SC9T_BASIC_{vt}");
+        for kind in ["gds", "liberty_nldm"] {
+            packages.insert(
+                format!("pdk_pkg:{cell}_{kind}"),
+                format!("IP/STD_cell/{cell}"),
+            );
         }
     }
-    String::new()
+    packages
 }
+
 pub fn layers(s: &Snapshot, r: &mut Record) -> Result<()> {
     let tier = r.pdk_profile.as_mut().context("PDK tier")?;
-    let legacy: Vec<_> = s
-        .components
-        .keys()
-        .filter(|id| {
-            id.starts_with("pdk_pkg:") && (id.ends_with("_gds") || id.ends_with("_liberty_nldm"))
-        })
-        .cloned()
-        .collect();
-    let fallback = legacy.len() == 7
-        && legacy
-            .iter()
-            .filter(|id| id.ends_with("_liberty_nldm"))
-            .count()
-            == 3
-        && !s.components.contains_key("pdk_pkg:ics55-9t-nldm-core");
+    let upstream = upstream_packages();
+    let fallback = !s.components.contains_key("pdk_pkg:ics55-9t-nldm-core")
+        && upstream.keys().all(|id| s.components.contains_key(id));
     let mut ids = if fallback {
         *tier = FULL.into();
         let mut ids = vec!["pdk_pkg:icsprout55-base".into()];
-        ids.extend(legacy);
+        ids.extend(upstream.keys().cloned());
         ids
     } else {
         s.pdk_profiles
@@ -82,7 +79,7 @@ pub fn layers(s: &Snapshot, r: &mut Record) -> Result<()> {
         );
         r.trees.insert(id.clone(), c.tree_sha256.clone());
         let dest = if fallback && c.dest.is_empty() {
-            legacy_dest(&id)
+            upstream.get(&id).cloned().unwrap_or_default()
         } else {
             c.dest.clone()
         };

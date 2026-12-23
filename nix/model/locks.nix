@@ -238,10 +238,10 @@ let
           inherit id kind;
           name = lock.assetName;
           inherit (lock) url sha256 size;
-          cnb_url = lock.cnbUrl;
         }
+        // lib.optionalAttrs (lock.cnbUrl != null) { cnb_url = lock.cnbUrl; }
+        // lib.optionalAttrs (lock.cnbSha256 != null) { cnb_sha256 = lock.cnbSha256; }
         // lib.optionalAttrs (kind == "base") {
-          cnb_sha256 = lock.cnbSha256;
           strip_prefix = lock.stripPrefix;
         }
         // lib.optionalAttrs (kind == "base" && checked ? cnb_strip_prefix) {
@@ -266,19 +266,22 @@ let
       section = checkFields "pdk" pdkRuleFields (requireSection "pdk");
       src = checkSrc "pdk" section;
     in
-    builtins.deepSeq src {
-      id = section.id or "";
-      name = section.name or "";
-      display_name = section.display_name or "";
-      description = section.description or "";
-      category = section.category or "";
-      homepage = section.homepage or "";
-      version = pdkVersion;
-      requires = section.requires or [ ];
-      tech_lef = section.tech_lef or "";
-      cell_lefs = section.cell_lefs or [ ];
-      liberty_files = section.liberty_files or [ ];
-    };
+    if (src.branch or "") != "main" then
+      throwUn "ICS55 PDK must track main"
+    else
+      {
+        id = section.id or "";
+        name = section.name or "";
+        display_name = section.display_name or "";
+        description = section.description or "";
+        category = section.category or "";
+        homepage = section.homepage or "";
+        version = pdkVersion;
+        requires = section.requires or [ ];
+        tech_lef = section.tech_lef or "";
+        cell_lefs = section.cell_lefs or [ ];
+        liberty_files = section.liberty_files or [ ];
+      };
 
   mpcSection =
     key:

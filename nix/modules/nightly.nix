@@ -184,6 +184,7 @@
           {
             nativeBuildInputs = [
               pkgs.bash
+              pkgs.jq
               pkgs.shellcheck
             ];
           }
@@ -202,6 +203,15 @@
             # from toolchain.toml).
             export NIGHTLY_TAG_BODY_RE=${lib.escapeShellArg nightlyModel.tagRe}
             source ${../../nightly}/lib/common.sh
+            source ${../../nightly}/scripts/ecc.sh
+            probe='{"version":"1.2.3","pdk_schema":"ics55-v2","supported_pdk_profiles":["ics55-9t-standard"]}'
+            test "$(nightly_ecc_runtime_version <<<"$probe")" = 1.2.3
+            for field in pdk_schema supported_pdk_profiles; do
+              if jq "del(.$field)" <<<"$probe" | nightly_ecc_runtime_version; then
+                echo "accepted ECC without $field" >&2
+                exit 1
+              fi
+            done
             # The pipeline's default publish repo is the installer's [nightly]
             # repo: both name the same GitHub repository.
             test "$NIGHTLY_RELEASE_REPO" = ${lib.escapeShellArg nightlyModel.repo}
@@ -278,15 +288,17 @@
             # subdirectory with the top directory stripped (the PDK is
             # inside the bundle too), and the studio AppImage in studio/.
             tmpd="$(mktemp -d)"
-            mkdir -p "$tmpd/assets" "$tmpd/src/eccroot" "$tmpd/src/sizer-top/bin" "$tmpd/src/kepler-top" "$tmpd/src/icsprout55-pdk-1.0.0/prtech"
+            pdk_dir="icsprout55-pdk-${pdk.version}"
+            mkdir -p "$tmpd/assets" "$tmpd/src/eccroot" "$tmpd/src/sizer-top/bin" "$tmpd/src/kepler-top" "$tmpd/src/$pdk_dir/prtech"
             echo x >"$tmpd/src/eccroot/ecc"
             echo x >"$tmpd/src/sizer-top/bin/Sizer"
             echo x >"$tmpd/src/kepler-top/kepler-formal"
-            echo x >"$tmpd/src/icsprout55-pdk-1.0.0/prtech/tech.lef"
+            echo x >"$tmpd/src/$pdk_dir/prtech/tech.lef"
+            echo ics55-v2 >"$tmpd/src/$pdk_dir/VERSION"
             tar -czf "$tmpd/assets/ecc-cli-linux-x86_64.tar.gz" -C "$tmpd/src/eccroot" .
             tar -czf "$tmpd/assets/ecc-sizer-1.0.0-nightly.20261012.gabcdef0-linux-x64.tar.gz" -C "$tmpd/src" sizer-top
             tar -czf "$tmpd/assets/kepler-formal-0.5.0-nightly.20261012.gabcdef0-linux-x86_64.tar.gz" -C "$tmpd/src" kepler-top
-            tar -czf "$tmpd/assets/icsprout55-pdk-1.0.0.tar.gz" -C "$tmpd/src" icsprout55-pdk-1.0.0
+            tar -czf "$tmpd/assets/$pdk_dir.tar.gz" -C "$tmpd/src" "$pdk_dir"
             echo x >"$tmpd/assets/ECOS-Studio_1.0.0-nightly.20261012.gabcdef0_x86_64.AppImage"
             nightly_assemble_bundle "$tmpd/assets" "$tmpd/out"
             test -f "$tmpd/out/ecc/ecc"
@@ -294,6 +306,12 @@
             test -f "$tmpd/out/kepler-formal/kepler-formal"
             test -f "$tmpd/out/pdk/prtech/tech.lef"
             test -x "$tmpd/out/studio/ECOS-Studio_1.0.0-nightly.20261012.gabcdef0_x86_64.AppImage"
+            rm "$tmpd/src/$pdk_dir/VERSION"
+            tar -czf "$tmpd/assets/$pdk_dir.tar.gz" -C "$tmpd/src" "$pdk_dir"
+            if ( nightly_assemble_bundle "$tmpd/assets" "$tmpd/unversioned" ) 2>/dev/null; then
+              echo "bundle accepted an unversioned PDK" >&2
+              exit 1
+            fi
 
             # Bundle manifest: fixture substitution fills every @NIGHTLY_*@
             # placeholder and the PDK lists come through from toolchain.toml.

@@ -26,10 +26,10 @@ VTS = ("HVT", "LVT", "SVT")
 CELL_LEFS = tuple(
     f"IP/STD_cell/ICsprout55_SC9T_BASIC_{vt}/lef/ICsprout55_9T{vt}_basic.lef" for vt in VTS
 )
-RCX_FILES = tuple(
-    f"techfile/ICsprout55_{corner}.{ext}"
+RCX_FILES = ("techfile/itf/ICsprout55_lefdef.map",) + tuple(
+    f"techfile/{directory}/ICsprout55_{corner}.{ext}"
     for corner in ("TYP", "Cbest", "Cworst", "RCbest", "RCworst")
-    for ext in ("tech", "captab")
+    for directory, ext in (("itf", "itf"), ("signoff", "captab"))
 )
 TECH_LEF = "prtech/techLEF/N551P6M_ecos.lef"
 SIZER_VERSION = "0.1.0-alpha"
@@ -1780,7 +1780,7 @@ def test_nightly_uses_locked_main_pdk_for_an_older_bundle(h: Harness) -> None:
         fail("nightly wrapper did not select the installer-locked main PDK")
     # A damaged main installation must leave a previously working wrapper intact.
     wrapper = (bindir / "ecc").read_bytes()
-    (pdk / "techfile/ICsprout55_TYP.tech").unlink()
+    (pdk / "techfile/itf/ICsprout55_TYP.itf").unlink()
     failed = run_installer(h.installer(root / "installer.sh"), env, "--nightly-tag", tag)
     if failed.returncode == 0 or (bindir / "ecc").read_bytes() != wrapper:
         fail(failed.stderr)

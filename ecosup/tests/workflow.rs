@@ -273,6 +273,8 @@ fn split_manifests_verify_managed_layers_and_ccs_addition() {
         "chip"
     );
     assert_eq!(fs::read_to_string(standard.join("IP/a.lib")).unwrap(), "a");
+    assert!(standard.join("IP/IO/liberty/io.lib").is_file());
+    assert!(standard.join("model/hspice/model.lib").is_file());
     assert!(!standard.join("IP/d.lib").exists());
 
     let add = h.run(&["pdk", "add", "ccs"], true).pop().unwrap();
@@ -287,6 +289,7 @@ fn split_manifests_reject_inconsistent_managed_layers() {
     for (layer, name) in [
         ("gds", "chip.gds"),
         ("nldm-core", "a.lib"),
+        ("nldm-core", "IO/liberty/undeclared.lib"),
         ("ccs-hvt-ss", "d.lib"),
     ] {
         let h = Home::new();
@@ -309,11 +312,38 @@ fn split_manifests_reject_inconsistent_managed_layers() {
 }
 
 #[test]
+fn only_mainline_pdk_can_be_resolved_or_imported() {
+    let h = Home::new();
+    let mut snap = h.snapshot(1, false);
+    snap["compatibility"]["pdk_schema"] = json!("unrelated");
+    h.publish(2, &snap);
+    assert!(h.run(&["resolve"], false)[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("required ICS55 9T"));
+
+    let root = h.path("team");
+    fs::create_dir_all(root.join("sha256")).unwrap();
+    fs::write(root.join("VERSION"), "unrelated").unwrap();
+    fs::write(root.join("sha256/release-files.sha256"), "").unwrap();
+    assert!(
+        h.run(&["pdk", "import", root.to_str().unwrap()], false)[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected ics55-v2")
+    );
+    assert!(!h.path("state/active/cli.json").exists());
+}
+
+#[test]
 fn external_split_manifests_verify_import_and_shared_install() {
     let h = Home::new();
     h.snapshot(1, false);
     let root = h.path("team");
-    fs::create_dir_all(root.join("IP")).unwrap();
+    fs::create_dir_all(root.join("IP/IO/liberty")).unwrap();
+    fs::create_dir_all(root.join("model/spectre")).unwrap();
+    fs::write(root.join("IP/IO/liberty/io.lib"), "io").unwrap();
+    fs::write(root.join("model/spectre/model.lib"), "model").unwrap();
     fs::create_dir(root.join("sha256")).unwrap();
     fs::write(root.join("VERSION"), "ics55-v2").unwrap();
     fs::write(root.join("IP/a.lib"), "a").unwrap();
@@ -437,7 +467,7 @@ fn legacy_discovery_and_external_readonly_ownership() {
 }
 
 #[test]
-fn legacy_seven_package_mapping_and_space_guard() {
+fn upstream_9t_package_mapping_and_space_guard() {
     let h = Home::new();
     let mut snap = h.snapshot(1, false);
     snap["pdk_profiles"] = json!({});
@@ -466,6 +496,18 @@ fn legacy_seven_package_mapping_and_space_guard() {
     assert_eq!(events[0]["disk_ok"], false);
     assert_eq!(events.last().unwrap()["code"], "INSUFFICIENT_DISK");
     assert!(!h.path("state/active/cli.json").exists());
+
+    // Seven similarly named archives from a different PDK do not form a 9T profile.
+    let packages = snap["components"].as_object_mut().unwrap();
+    let io = packages
+        .remove("pdk_pkg:ICsprout_55LLULP1225_IO_0901_gds")
+        .unwrap();
+    packages.insert("pdk_pkg:unrelated_IO_gds".into(), io);
+    h.publish(4, &snap);
+    assert!(h.run(&["resolve"], false)[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("missing ics55-9t-standard"));
 }
 #[test]
 fn upstream_file_digest_required_even_for_signed_archive() {

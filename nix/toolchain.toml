@@ -227,7 +227,7 @@ strip_prefix = "surfer-{version}"
 id = "ics55"
 name = "icsprout55"
 display_name = "ICS55 9T (main)"
-description = "ICS55 9T (ics55-v2), standard by default. Legacy seven-package sets provide full NLDM."
+description = "ICS55 9T (ics55-v2), standard by default. Seven upstream supplements provide full NLDM."
 category = "pdk"
 homepage = "https://github.com/openecos-projects/icsprout55-pdk"
 src = { git = "https://github.com/openecos-projects/icsprout55-pdk.git", branch = "main" }
@@ -257,10 +257,7 @@ liberty_files = [
 id = "icsprout55-base"
 kind = "base"
 url_template = "https://github.com/openecos-projects/icsprout55-pdk/archive/{version}.tar.gz"
-# Transitional upstream only. Public v1 mirrors freeze the GitHub bytes.
-cnb_url_template = "https://cnb.cool/ecoslab/icsprout55-pdk/-/git/archive/{version}.tar.gz"
-needs_cnb_sha256 = true
-cnb_strip_prefix = ""
+# CNB's Git mirror can lag behind main. Freeze the exact GitHub archive on the public mirrors.
 name_template = "icsprout55-pdk-{version}.tar.gz"
 strip_prefix = "icsprout55-pdk-{version}"
 
