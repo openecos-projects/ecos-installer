@@ -225,13 +225,15 @@ pub fn self_check(cfg: &Config, r: &Record, snap: &Snapshot) -> Result<()> {
         )?;
     }
     if !r.ecc_only {
+        let sizer = r.executable(cfg, "ecc-sizer", &["bin/Sizer", "bin/ecc-sizer"])?;
+        let sizer = sizer.to_str().context("Sizer path")?;
+        // Portable Sizer builds can lack --version. Current Sizer needs an
+        // option pair before --help, while the pinned release accepts empty inputs.
+        check(cfg, r, sizer, &["--version"])
+            .or_else(|_| check(cfg, r, sizer, &["-env", "/dev/null", "--help"]))
+            .or_else(|_| check(cfg, r, sizer, &["-env", "/dev/null", "-f", "/dev/null"]))?;
         for (id, options, arg) in [
             ("yosys", &["bin/yosys"][..], "-V"),
-            (
-                "ecc-sizer",
-                &["bin/Sizer", "bin/ecc-sizer"][..],
-                "--version",
-            ),
             (
                 "kepler-formal",
                 &["kepler-formal", "bin/kepler-formal"][..],

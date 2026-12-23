@@ -389,6 +389,28 @@ fn external_split_manifests_verify_import_and_shared_install() {
 }
 
 #[test]
+fn sizer_startup_checks_current_and_packaged_clis() {
+    for args in [
+        "--version",
+        "-env /dev/null --help",
+        "-env /dev/null -f /dev/null",
+        "unavailable",
+    ] {
+        let h = Home::new();
+        let mut snap = h.snapshot(1, false);
+        let script = format!("#!/bin/sh\ntest \"$*\" = \"{args}\"\n");
+        snap["components"]["ecc-sizer"] = h.component(false, &[("bin/Sizer", &script)]);
+        h.publish(2, &snap);
+        let ok = args != "unavailable";
+        let result = h.run(&["install"], ok).pop().unwrap();
+        assert_eq!(h.path("state/active/cli.json").is_file(), ok);
+        if !ok {
+            assert_eq!(result["code"], "SELF_CHECK_FAILED");
+        }
+    }
+}
+
+#[test]
 fn copy_mode_and_appimage_seed_survive_unmount() {
     let h = Home::new();
     let s = h.snapshot(1, false);
