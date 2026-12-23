@@ -336,6 +336,28 @@ fn only_mainline_pdk_can_be_resolved_or_imported() {
 }
 
 #[test]
+fn missing_pdk_version_reports_the_file_and_preserves_the_active_binding() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    h.run(&["install"], true);
+    let active = h.path("state/active/cli.json");
+    let before = fs::read(&active).unwrap();
+    let root = h.path("team");
+    fs::create_dir_all(&root).unwrap();
+    let error = h
+        .run(
+            &["pdk", "import", "--shared-readonly", root.to_str().unwrap()],
+            false,
+        )
+        .pop()
+        .unwrap();
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("VERSION") && message.contains("ics55-v2"));
+    assert_eq!(error["previous_active_preserved"], true);
+    assert_eq!(fs::read(active).unwrap(), before);
+}
+
+#[test]
 fn external_split_manifests_verify_import_and_shared_install() {
     let h = Home::new();
     h.snapshot(1, false);

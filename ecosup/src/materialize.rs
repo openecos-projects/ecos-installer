@@ -130,11 +130,21 @@ fn verify_file(
     }
     Ok(())
 }
-pub fn verify_external(root: &Path) -> Result<()> {
+
+fn verify_pdk_version(root: &Path) -> Result<()> {
+    let path = root.join("VERSION");
+    let version = fs::read_to_string(&path)
+        .with_context(|| format!("cannot read {} (expected ics55-v2 PDK)", path.display()))?;
     ensure!(
-        fs::read_to_string(root.join("VERSION"))?.trim() == "ics55-v2",
-        "expected ics55-v2 PDK"
+        version.trim() == "ics55-v2",
+        "expected ics55-v2 PDK in {}",
+        path.display()
     );
+    Ok(())
+}
+
+pub fn verify_external(root: &Path) -> Result<()> {
+    verify_pdk_version(root)?;
     let sums = load_manifests(root)?.context("missing PDK release-files.sha256")?;
     for rel in store::entries(root)? {
         verify_file(&sums, &root.join(&rel), &rel, false)?;
@@ -199,10 +209,7 @@ pub fn build(cfg: &Config, spec: &View, force: bool) -> Result<PathBuf> {
             )?);
         }
     }
-    ensure!(
-        fs::read_to_string(root.join("VERSION"))?.trim() == "ics55-v2",
-        "expected ics55-v2"
-    );
+    verify_pdk_version(root)?;
     let mut marker = serde_json::to_value(spec)?;
     marker["view_sha256"] = json!(digest);
     marker["materialize_mode"] = json!(if modes.len() == 1 {
