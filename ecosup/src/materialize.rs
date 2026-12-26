@@ -61,7 +61,10 @@ fn clone_file(src: &Path, dst: &Path, copy: bool, allow_link: bool) -> Result<&'
     store::chmod(dst, 0o444)?;
     Ok("copy")
 }
-fn read_checksums(manifest: &Path, sums: &mut BTreeMap<String, String>) -> Result<()> {
+
+type Checksums = BTreeMap<PathBuf, String>;
+
+fn read_checksums(manifest: &Path, sums: &mut Checksums) -> Result<()> {
     for line in fs::read_to_string(manifest)?
         .lines()
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
@@ -74,6 +77,8 @@ fn read_checksums(manifest: &Path, sums: &mut BTreeMap<String, String>) -> Resul
             .trim_start()
             .trim_start_matches('*')
             .trim_start_matches("./");
+        contract::relative(Path::new(name))?;
+        ensure!(!name.is_empty(), "empty PDK checksum path");
         ensure!(
             sums.insert(name.into(), hash.into()).is_none(),
             "duplicate PDK file: {name}"
@@ -82,7 +87,7 @@ fn read_checksums(manifest: &Path, sums: &mut BTreeMap<String, String>) -> Resul
     Ok(())
 }
 
-fn load_manifests(root: &Path) -> Result<Option<BTreeMap<String, String>>> {
+fn load_manifests(root: &Path) -> Result<Option<Checksums>> {
     let base = root.join("sha256/release-files.sha256");
     let ccs = root.join("sha256/release-ccs-lib-files.sha256");
     let legacy = root.join("release-files.sha256");
@@ -102,19 +107,29 @@ fn load_manifests(root: &Path) -> Result<Option<BTreeMap<String, String>>> {
     }
     Ok(Some(sums))
 }
-fn verify_file(
-    sums: &BTreeMap<String, String>,
-    src: &Path,
-    rel: &Path,
-    supplement: bool,
-) -> Result<()> {
+
+fn verify_checksum(sums: &Checksums, src: &Path, rel: &Path) -> Result<()> {
+    let expected = sums.get(rel).with_context(|| {
+        format!(
+            "SHA_MISMATCH missing checksum for upstream PDK file {}",
+            rel.display()
+        )
+    })?;
+    ensure!(
+        *expected == store::file_hash(src)?,
+        "SHA_MISMATCH upstream PDK file {}",
+        rel.display()
+    );
+    Ok(())
+}
+
+fn verify_digital_file(sums: &Checksums, src: &Path, rel: &Path, supplement: bool) -> Result<()> {
     let extension = rel.extension().and_then(|s| s.to_str());
     if matches!(extension, Some("lib" | "gds")) {
-        let expected = sums.get(store::text(rel)?);
         // The v2 base already contains IO Liberty and device model files.
         // Managed views verify those files via the signed base tree digest.
         if !supplement
-            && expected.is_none()
+            && !sums.contains_key(rel)
             && extension == Some("lib")
             && (rel.starts_with("IP/IO/liberty")
                 || rel.starts_with("model/hspice")
@@ -122,11 +137,7 @@ fn verify_file(
         {
             return Ok(());
         }
-        ensure!(
-            expected == Some(&store::file_hash(src)?),
-            "SHA_MISMATCH upstream PDK file {}",
-            rel.display()
-        );
+        verify_checksum(sums, src, rel)?;
     }
     Ok(())
 }
@@ -143,11 +154,99 @@ fn verify_pdk_version(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn analog_path(rel: &Path) -> bool {
+    rel.starts_with("virtuoso") || rel.starts_with("pv/XRC") || rel.starts_with("techfile/nxtgrd")
+}
+
+// Inspect the entire external layout before opening VERSION, manifests or payloads.
+// The three links created by release-views.sh are outside the checksum lists.
+fn external_files(root: &Path) -> Result<BTreeSet<PathBuf>> {
+    ensure!(root.symlink_metadata()?.is_dir(), "invalid PDK root");
+    let mut files = BTreeSet::new();
+    let mut targets = Vec::new();
+    for entry in walkdir::WalkDir::new(root)
+        .follow_root_links(false)
+        .min_depth(1)
+    {
+        let entry = entry?;
+        let rel = entry.path().strip_prefix(root)?;
+        let kind = entry.file_type();
+        if matches!(
+            rel.to_str(),
+            Some("virtuoso/display.drf" | "virtuoso/icsprout55.layermap" | "virtuoso/techfile.tf")
+        ) {
+            let target = Path::new("techfile").join(entry.file_name());
+            let expected = Path::new("..").join(&target);
+            ensure!(
+                kind.is_symlink()
+                    && fs::read_link(entry.path())?.as_os_str() == expected.as_os_str(),
+                "invalid external PDK link {}",
+                rel.display()
+            );
+            targets.push(target);
+        } else if kind.is_file() {
+            files.insert(rel.to_owned());
+        } else {
+            ensure!(
+                kind.is_dir(),
+                "unsupported external PDK entry {}",
+                rel.display()
+            );
+        }
+    }
+    for target in targets {
+        ensure!(
+            files.contains(&target),
+            "missing PDK link target {}",
+            target.display()
+        );
+    }
+    Ok(files)
+}
+
 pub fn verify_external(root: &Path) -> Result<()> {
+    let files = external_files(root)?;
     verify_pdk_version(root)?;
-    let sums = load_manifests(root)?.context("missing PDK release-files.sha256")?;
-    for rel in store::entries(root)? {
-        verify_file(&sums, &root.join(&rel), &rel, false)?;
+    let digital = load_manifests(root)?.context("missing PDK release-files.sha256")?;
+    let mut analog = Checksums::new();
+    let manifest = root.join("sha256/release-analog-files.sha256");
+    if manifest.try_exists()? {
+        read_checksums(&manifest, &mut analog)?;
+    }
+    // A digital-only checkout can ship the analog manifest without extracting it.
+    // Once analog files are installed, check for deletions as well as modifications.
+    let has_analog = files.iter().any(|rel| analog_path(rel));
+    for rel in analog.keys() {
+        ensure!(
+            !digital.contains_key(rel),
+            "duplicate PDK file: {}",
+            rel.display()
+        );
+        ensure!(
+            analog_path(rel),
+            "invalid analog PDK path {}",
+            rel.display()
+        );
+        ensure!(
+            !has_analog || files.contains(rel),
+            "SHA_MISMATCH missing upstream PDK file {}",
+            rel.display()
+        );
+    }
+    for rel in digital.keys() {
+        ensure!(
+            !analog_path(rel),
+            "invalid digital PDK path {}",
+            rel.display()
+        );
+    }
+    for rel in files {
+        let src = root.join(&rel);
+        if analog_path(&rel) {
+            verify_checksum(&analog, &src, &rel)?;
+        } else {
+            verify_digital_file(&digital, &src, &rel, false)?;
+        }
     }
     Ok(())
 }
@@ -199,7 +298,7 @@ pub fn build(cfg: &Config, spec: &View, force: bool) -> Result<PathBuf> {
                 "PDK file collision: {}",
                 rel.display()
             );
-            verify_file(manifest, &from, &rel, supplement)?;
+            verify_digital_file(manifest, &from, &rel, supplement)?;
             fs::create_dir_all(to.parent().unwrap())?;
             modes.insert(clone_file(
                 &from,

@@ -79,6 +79,18 @@ ecosup install --shared-pdk /opt/eda/ics55
 
 `extra` completes the full NLDM set. Additions use the active snapshot and keep existing layers. Older snapshots with the seven upstream GDS/NLDM packages map to full. Managed, imported and shared PDKs must contain `VERSION` set to `ics55-v2`. The installer checks standard-cell Liberty and GDS supplements against `sha256/release-files.sha256` (NLDM/GDS) and `sha256/release-ccs-lib-files.sha256` (CCS, required when CCS files are present). IO Liberty and device model files ship in the base archive. Earlier 9T snapshots can use a single root `release-files.sha256`. Mixing the two layouts fails verification. Imported and team directories remain external and untouched.
 
+For imported and shared PDKs, installing any analog files under `virtuoso/`, `pv/XRC/` or `techfile/nxtgrd/` requires the complete file set listed in `sha256/release-analog-files.sha256`. Digital-only installations work with or without this manifest.
+
+### EMIR technology file
+
+Since ECC #702, CLI runs that include `emir` require an explicit absolute path to an existing process technology file. For ICS55, an example is `<pdk_root>/techfile/tech/ICsprout55_TYP.tech`. ECOS Studio and the Web GUI configure this file automatically when they detect it on ICS55.
+
+```sh
+ecc param set emir.technology_file_path /absolute/path/to/process.tech
+```
+
+Append `--workspace NAME` to configure an existing workspace.
+
 ## Alpha, Nightly and recovery
 
 `alpha` is the default channel and `stable` is its compatibility alias. The daily Nightly schedule uses `v<base>-nightly.<yyyymmdd>[.N]` and skips unchanged releases. Each signed snapshot binds the exact ECC build, tools and PDK. An ECC-only change reuses unchanged components. Use a tag from the signed channel history to restore a dated release. The tag below is an example.

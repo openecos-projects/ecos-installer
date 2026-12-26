@@ -2,7 +2,7 @@ mod support;
 use serde_json::json;
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
     path::PathBuf,
 };
 use support::*;
@@ -427,10 +427,7 @@ fn missing_pdk_version_reports_the_file_and_preserves_the_active_binding() {
     assert_eq!(fs::read(active).unwrap(), before);
 }
 
-#[test]
-fn external_split_manifests_verify_import_and_shared_install() {
-    let h = Home::new();
-    h.snapshot(1, false);
+fn external_pdk(h: &Home) -> PathBuf {
     let root = h.path("team");
     fs::create_dir_all(root.join("IP/IO/liberty")).unwrap();
     fs::create_dir_all(root.join("model/spectre")).unwrap();
@@ -440,9 +437,18 @@ fn external_split_manifests_verify_import_and_shared_install() {
     fs::write(root.join("VERSION"), "ics55-v2").unwrap();
     fs::write(root.join("IP/a.lib"), "a").unwrap();
     let base = root.join("sha256/release-files.sha256");
+    fs::write(base, format!("{}  IP/a.lib\n", hash("a"))).unwrap();
+    root
+}
+
+#[test]
+fn external_split_manifests_verify_import_and_shared_install() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let root = external_pdk(&h);
+    let base = root.join("sha256/release-files.sha256");
     let ccs = root.join("sha256/release-ccs-lib-files.sha256");
     let file = root.join("IP/basic_ccs.lib");
-    fs::write(&base, format!("{}  IP/a.lib\n", hash("a"))).unwrap();
     let path = root.to_str().unwrap();
     let import = ["pdk", "import", path];
     let shared = ["install", "--shared-pdk", path];
@@ -478,6 +484,189 @@ fn external_split_manifests_verify_import_and_shared_install() {
     reject("duplicate PDK file");
     fs::remove_file(base).unwrap();
     reject("missing sha256/release-files.sha256");
+}
+
+const ANALOG: &str = "sha256/release-analog-files.sha256";
+const ANALOG_FILES: [&str; 4] = [
+    "virtuoso/cds.lib",
+    "virtuoso/libInit.il",
+    "pv/XRC/TYP/rules.C",
+    "techfile/nxtgrd/ICsprout55_TYP.nxtgrd",
+];
+
+fn external_analog_pdk(h: &Home) -> PathBuf {
+    let root = external_pdk(h);
+    let mut sums = String::new();
+    for name in ANALOG_FILES {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name).unwrap();
+        sums.push_str(&format!("{}  {name}\n", hash(name)));
+    }
+    fs::write(root.join(ANALOG), sums).unwrap();
+    for name in ["display.drf", "icsprout55.layermap", "techfile.tf"] {
+        fs::write(root.join("techfile").join(name), name).unwrap();
+        symlink(
+            format!("../techfile/{name}"),
+            root.join("virtuoso").join(name),
+        )
+        .unwrap();
+    }
+    root
+}
+
+#[test]
+fn external_analog_checks_all_three_archives_on_import_install_and_doctor() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let root = external_analog_pdk(&h);
+    let path = root.to_str().unwrap();
+    let import = ["pdk", "import", path];
+    let shared = ["install", "--shared-pdk", path];
+    let doctor = ["doctor", "--verify-integrity"];
+    h.run(&import, true);
+    h.run(&shared, true);
+    h.run(&doctor, true);
+    for name in ANALOG_FILES {
+        fs::write(root.join(name), "tampered").unwrap();
+        for args in [&import[..], &shared, &doctor] {
+            let error = h.run(args, false).pop().unwrap();
+            assert_eq!(error["code"], "SHA_MISMATCH");
+            assert!(error["message"].as_str().unwrap().contains(name));
+        }
+        fs::write(root.join(name), name).unwrap();
+    }
+    fs::remove_file(root.join("virtuoso/cds.lib")).unwrap();
+    let error = h.run(&doctor, false).pop().unwrap();
+    assert_eq!(error["code"], "SHA_MISMATCH");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("virtuoso/cds.lib"));
+}
+
+#[test]
+fn external_analog_requires_its_own_manifest_and_disjoint_paths() {
+    let h = Home::new();
+    let root = external_pdk(&h);
+    let import = ["pdk", "import", root.to_str().unwrap()];
+    let reject = |expected: &str| {
+        let error = h.run(&import, false).pop().unwrap();
+        assert!(
+            error["message"].as_str().unwrap().contains(expected),
+            "{error}"
+        );
+    };
+    let analog = root.join(ANALOG);
+    let base = root.join("sha256/release-files.sha256");
+    let cds = format!("{}  virtuoso/cds.lib\n", hash("cds"));
+    fs::write(&analog, &cds).unwrap();
+    h.run(&import, true); // A digital-only checkout can ship the analog manifest.
+    fs::create_dir(root.join("virtuoso")).unwrap();
+    fs::write(root.join("virtuoso/cds.lib"), "cds").unwrap();
+    h.run(&import, true);
+    fs::remove_file(&analog).unwrap();
+    reject("virtuoso/cds.lib");
+    fs::write(&analog, "").unwrap();
+    reject("virtuoso/cds.lib");
+    for alias in ["./IP/a.lib", "IP//a.lib", "virtuoso/./cds.lib"] {
+        fs::write(&analog, format!("{cds}{}  {alias}\n", hash("a"))).unwrap();
+        reject("duplicate PDK file");
+    }
+    fs::write(
+        &analog,
+        format!("{cds}{}  virtuoso/../IP/a.lib\n", hash("a")),
+    )
+    .unwrap();
+    reject("unsafe path");
+    fs::write(&analog, "invalid  virtuoso/cds.lib\n").unwrap();
+    reject("invalid sha256");
+    fs::write(&analog, format!("{cds}{}  IP/other.lib\n", hash("other"))).unwrap();
+    reject("IP/other.lib");
+    fs::write(&analog, &cds).unwrap();
+    for name in [
+        "virtuoso/extra.lib",
+        "pv/XRC/extra.gds",
+        "techfile/nxtgrd/extra",
+    ] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "unlisted").unwrap();
+        reject(name);
+        fs::remove_file(file).unwrap();
+    }
+    fs::remove_file(analog).unwrap();
+    fs::write(base, format!("{}  IP/a.lib\n{cds}", hash("a"))).unwrap();
+    reject("virtuoso/cds.lib");
+}
+
+#[test]
+fn external_analog_cannot_overlap_ccs_or_legacy_checksums() {
+    let h = Home::new();
+    let root = external_analog_pdk(&h);
+    let import = ["pdk", "import", root.to_str().unwrap()];
+    let base = root.join("sha256/release-files.sha256");
+    let ccs = root.join("sha256/release-ccs-lib-files.sha256");
+    let legacy = root.join("release-files.sha256");
+    let cds = format!("{}  virtuoso/cds.lib\n", hash("virtuoso/cds.lib"));
+    fs::write(&ccs, &cds).unwrap();
+    let error = h.run(&import, false).pop().unwrap();
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("duplicate PDK file"));
+    fs::remove_file(ccs).unwrap();
+    fs::rename(base, &legacy).unwrap();
+    fs::write(legacy, format!("{}  IP/a.lib\n{cds}", hash("a"))).unwrap();
+    let error = h.run(&import, false).pop().unwrap();
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("duplicate PDK file"));
+}
+
+#[test]
+fn external_pdk_only_accepts_the_upstream_relative_technology_links() {
+    let h = Home::new();
+    let root = external_analog_pdk(&h);
+    let import = ["pdk", "import", root.to_str().unwrap()];
+    let link = root.join("virtuoso/display.drf");
+    let target = root.join("techfile/display.drf");
+    fs::remove_file(&link).unwrap();
+    fs::copy(&target, &link).unwrap();
+    h.run(&import, false);
+    fs::remove_file(&link).unwrap();
+    for wrong in [
+        target.to_str().unwrap(),
+        "../techfile/techfile.tf",
+        "../techfile/./display.drf",
+        "../../root.json",
+    ] {
+        symlink(wrong, &link).unwrap();
+        h.run(&import, false);
+        fs::remove_file(&link).unwrap();
+    }
+    symlink("../techfile/display.drf", &link).unwrap();
+    fs::remove_file(&target).unwrap();
+    h.run(&import, false);
+    symlink("../../root.json", &target).unwrap();
+    h.run(&import, false);
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, "display.drf").unwrap();
+    h.run(&import, true);
+    for dir in ["techfile", "virtuoso", "sha256"] {
+        let external = h.path(dir);
+        let path = root.join(dir);
+        fs::rename(&path, &external).unwrap();
+        symlink(format!("../{dir}"), &path).unwrap();
+        h.run(&import, false);
+        fs::remove_file(&path).unwrap();
+        fs::rename(&external, &path).unwrap();
+    }
+    let outside = h.path("analog.sha256");
+    fs::rename(root.join(ANALOG), &outside).unwrap();
+    symlink("../../analog.sha256", root.join(ANALOG)).unwrap();
+    h.run(&import, false);
 }
 
 #[test]
@@ -1069,7 +1258,6 @@ fn gc_protects_active_leased_and_recent_bindings_for_both_products() {
 
 #[test]
 fn gc_does_not_follow_external_links_or_chmod_shared_files() {
-    use std::os::unix::fs::symlink;
     let h = Home::new();
     h.snapshot(1, false);
     let external = h.path("shared-pdk");
