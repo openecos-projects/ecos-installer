@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo_revisions": {
-    "ecos-studio/ecc": "dcb9025bb6ad626ad57cce795e3ff3b546020532",
+    "ecos-studio/ecc": "d5e7f8335886c8550f1f3c1406a29d847d0dd947",
     "ecos-studio/ecc-fe": "3174d04b59bcea27d3714e02d3545945dbc57fc9",
-    "mpc-user-kit": "e1768da63ff99f28063622415062b4618641c5a8",
+    "mpc-user-kit": "fa997cf2e424f65fc85d6959a758d7dc314253d4",
     "ecos-agent": "ecefcb8a7265c488eabfe12423cbab56cfbe6906",
-    "ecc_web": "44fcb63c2ca3c2723c43f0cb29080ca18141cedc",
+    "ecc_web": "2c1bad7e757154329fba513c5594567b182ca86b",
     "ecos-factory": "6222269431134cbaeed00dc1dc58494bcea32c62",
-    "ecos-studio": "c8a786fe2964bab4d31f1d96bab912c0851f2177"
+    "ecos-studio": "eff0cf3e1dc04bc47ad1a93881a7718bea92bd63"
   },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
@@ -42,6 +42,6 @@
     "ecos-studio/ecc/contracts/tool-result.v1.schema.json": "f38954fb4a1dc0924ac9f1977ea137f6ad02f5ab0c097c62303c9bd5b76e9e6f",
     "ecos-studio/ecos/gui/contracts/desktop-errors.v1.json": "ab1e3b4af666c68e3c9d825cf685676e9692043bf820b7d03b68383073886bbe",
     "ecos-studio/ecos/gui/contracts/viewer-errors.v1.json": "35b91a0cf42449862d3ef55bfb6fe3445129163e618670d21ba3e46259860b57",
-    "mpc-user-kit/contracts/mpc-errors.v1.json": "8dc715ef9a3d07e06ec88a2bf5f0afc0591f0cdb1c52b008c8b09c135363b185"
+    "mpc-user-kit/contracts/mpc-errors.v1.json": "f99b3e2f654ad77d24dbbbc038286862c80075f58a4e1d40e0bca62462e39d39"
   }
 }
