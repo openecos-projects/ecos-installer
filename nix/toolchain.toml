@@ -334,7 +334,8 @@ description = "User kit for designing and validating MPC macros against the mpc6
 category = "mpc"
 homepage = "https://github.com/openecos-projects/mpc-user-kit"
 platform = "all-platform"
-src = { git = "https://github.com/openecos-projects/mpc-user-kit", branch = "main" }
+# main targets MPC109. To upgrade MPC66, edit this commit and run
+# nix run .#bump -- --only mpc-user-kit --force to verify and lock the archive.
+src = { manual = "a82ac5caf8379090b7017780efe69b51349a601a" }
 url_template = "https://github.com/openecos-projects/mpc-user-kit/archive/{version}.tar.gz"
 strip_prefix = "mpc-user-kit-{version}"
-update_source = { type = "github_branch", branch = "main" }

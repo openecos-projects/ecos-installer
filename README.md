@@ -79,6 +79,8 @@ ecosup install --shared-pdk /opt/eda/ics55
 
 `extra` completes the full NLDM set. Additions use the active snapshot and keep existing layers. Older snapshots with the seven upstream GDS/NLDM packages map to full. Managed, imported and shared PDKs must contain `VERSION` set to `ics55-v2`. The installer checks standard-cell Liberty and GDS supplements against `sha256/release-files.sha256` (NLDM/GDS) and `sha256/release-ccs-lib-files.sha256` (CCS, required when CCS files are present). IO Liberty and device model files ship in the base archive. Earlier 9T snapshots can use a single root `release-files.sha256`. Mixing the two layouts fails verification. Imported and team directories remain external and untouched.
 
+Recursive external checkouts may include the optional `IP/PLL/ics55_ecos_pll/` submodule. Release checksums take precedence there. Elsewhere, unlisted `.lib` and `.gds` files must match the [ICS55 base checksums](ecosup/ics55-v2-base-libs.sha256) for IO Liberty and device models.
+
 For imported and shared PDKs, installing any analog files under `virtuoso/`, `pv/XRC/` or `techfile/nxtgrd/` requires the complete file set listed in `sha256/release-analog-files.sha256`. Digital-only installations work with or without this manifest.
 
 ### EMIR technology file

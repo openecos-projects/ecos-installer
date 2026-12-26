@@ -65,7 +65,11 @@ fn clone_file(src: &Path, dst: &Path, copy: bool, allow_link: bool) -> Result<&'
 type Checksums = BTreeMap<PathBuf, String>;
 
 fn read_checksums(manifest: &Path, sums: &mut Checksums) -> Result<()> {
-    for line in fs::read_to_string(manifest)?
+    parse_checksums(manifest, &fs::read_to_string(manifest)?, sums)
+}
+
+fn parse_checksums(manifest: &Path, contents: &str, sums: &mut Checksums) -> Result<()> {
+    for line in contents
         .lines()
         .filter(|s| !s.is_empty() && !s.starts_with('#'))
     {
@@ -123,14 +127,20 @@ fn verify_checksum(sums: &Checksums, src: &Path, rel: &Path) -> Result<()> {
     Ok(())
 }
 
-fn verify_digital_file(sums: &Checksums, src: &Path, rel: &Path, supplement: bool) -> Result<()> {
-    let extension = rel.extension().and_then(|s| s.to_str());
-    if matches!(extension, Some("lib" | "gds")) {
+fn digital_payload(rel: &Path) -> bool {
+    matches!(
+        rel.extension().and_then(|s| s.to_str()),
+        Some("lib" | "gds")
+    )
+}
+
+fn verify_managed_file(sums: &Checksums, src: &Path, rel: &Path, supplement: bool) -> Result<()> {
+    if digital_payload(rel) {
         // The v2 base already contains IO Liberty and device model files.
         // Managed views verify those files via the signed base tree digest.
         if !supplement
             && !sums.contains_key(rel)
-            && extension == Some("lib")
+            && rel.extension().is_some_and(|ext| ext == "lib")
             && (rel.starts_with("IP/IO/liberty")
                 || rel.starts_with("model/hspice")
                 || rel.starts_with("model/spectre"))
@@ -208,6 +218,14 @@ pub fn verify_external(root: &Path) -> Result<()> {
     let files = external_files(root)?;
     verify_pdk_version(root)?;
     let digital = load_manifests(root)?.context("missing PDK release-files.sha256")?;
+    // External roots lack a signed base tree. Only accept known base libraries
+    // when the release manifests omit them, never an entire IO or model directory.
+    let mut base = Checksums::new();
+    parse_checksums(
+        Path::new("ics55-v2-base-libs.sha256"),
+        include_str!("../ics55-v2-base-libs.sha256"),
+        &mut base,
+    )?;
     let mut analog = Checksums::new();
     let manifest = root.join("sha256/release-analog-files.sha256");
     if manifest.try_exists()? {
@@ -244,8 +262,11 @@ pub fn verify_external(root: &Path) -> Result<()> {
         let src = root.join(&rel);
         if analog_path(&rel) {
             verify_checksum(&analog, &src, &rel)?;
-        } else {
-            verify_digital_file(&digital, &src, &rel, false)?;
+        } else if digital.contains_key(&rel) {
+            verify_checksum(&digital, &src, &rel)?;
+        } else if digital_payload(&rel) && !rel.starts_with("IP/PLL/ics55_ecos_pll") {
+            // The optional PLL submodule is separate from the digital release.
+            verify_checksum(&base, &src, &rel)?;
         }
     }
     Ok(())
@@ -298,7 +319,7 @@ pub fn build(cfg: &Config, spec: &View, force: bool) -> Result<PathBuf> {
                 "PDK file collision: {}",
                 rel.display()
             );
-            verify_digital_file(manifest, &from, &rel, supplement)?;
+            verify_managed_file(manifest, &from, &rel, supplement)?;
             fs::create_dir_all(to.parent().unwrap())?;
             modes.insert(clone_file(
                 &from,

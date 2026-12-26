@@ -52,6 +52,11 @@ expect_fail unknown-agent-field "unknown field(s)"
 mutate 's/^\[mpc-user-kit\]$/[mpc-user-kit]\npost_install = []/'
 expect_fail unknown-kit-field "unknown field(s)"
 
+mutate '/^\[mpc-user-kit\]/,$s|^src = .*|src = { git = "https://github.com/openecos-projects/mpc-user-kit", branch = "main" }|'
+expect_fail mutable-kit "mpc66_v1 requires a manual commit pin"
+mutate '/^\[mpc-user-kit\]/,$s|^src = .*|src = { manual = "0000000000000000000000000000000000000000" }|'
+expect_fail mismatched-kit "mpc66_v1 lock must match the manual commit pin"
+
 # a synthetic fixture repo drives discovery via --repo-root
 fixture="$TMPDIR/fixture-repo"
 mkdir -p "$fixture/nix/_sources"

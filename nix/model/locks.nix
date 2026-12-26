@@ -289,8 +289,18 @@ let
       section = checkFields key mpcRuleFields (requireSection key);
       src = checkSrc key section;
       lock = builtins.deepSeq src (mergeLock key section);
+      pin = src.manual or "";
+      checkKit =
+        if key != "mpc-user-kit" then
+          null
+        else if builtins.match "[0-9a-f]{40}" pin == null || pin != lock.version then
+          throwUn "mpc-user-kit: mpc66_v1 requires a manual commit pin matching the lock"
+        else if lock.stripPrefix != "mpc-user-kit-${pin}" then
+          throwUn "mpc-user-kit: strip_prefix must match the verified archive root"
+        else
+          null;
     in
-    {
+    builtins.deepSeq checkKit {
       id = section.id or "";
       display_name = section.display_name or "";
       description = section.description or "";

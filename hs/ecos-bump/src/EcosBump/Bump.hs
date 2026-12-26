@@ -53,6 +53,8 @@ runBump cfg = do
         "unknown component id: " <> showId (pinId pin) <> "\ncandidates: " <> intercalate ", " (map showId ids)
     when (pinId pin == ComponentId "oss_cad_suite") $
       ioError (userError "OSS CAD Suite follows ECC; pin ecc instead")
+    when (pinId pin == ComponentId "mpc-user-kit") $
+      ioError (userError "mpc-user-kit: edit src.manual and run bump --only mpc-user-kit")
     when (T.null (pinTag pin)) $
       ioError (userError "pin requires a non-empty tag")
   unless (bcDryRun cfg) $ do
@@ -98,6 +100,8 @@ runBump cfg = do
       case v of
         Left e -> ioError (userError ("self-check failed: " <> e))
         Right () -> pure ()
+      when (ComponentId "mpc-user-kit" `elem` selection) $
+        callProcess "mpc-kit-check" [outJson]
       if bcDryRun cfg
         then putStrLn "dry-run: lock file unchanged"
         else do

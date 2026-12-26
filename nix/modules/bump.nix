@@ -26,6 +26,7 @@
         name = "bump";
         runtimeInputs = [
           ossLock
+          (pkgs.writeShellScriptBin "mpc-kit-check" ''exec ${pkgs.python3}/bin/python3 ${../tools/mpc-kit-check.py} "$@"'')
           pkgs.curl
           pkgs.nvchecker
           pkgs.nix

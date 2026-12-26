@@ -155,10 +155,9 @@
               sha256 = mpc.sha256;
               size = mpc.size;
               strip_prefix = mpc.stripPrefix;
-              update_source = {
-                type = mpc.updateSource.type;
-                branch = mpc.updateSource.branch;
-              };
+            }
+            // lib.optionalAttrs (mpc.updateSource != null) {
+              update_source = mpc.updateSource;
             };
           }
         ];
@@ -335,6 +334,19 @@
         mpc-user-kit = "mpc66_v1";
       };
 
+      # Gate each published projection, including builds that skip flake checks.
+      kit = model.mpcsById.mpc-user-kit;
+      kitArchive = pkgs.fetchurl { inherit (kit) url sha256; };
+      writeMpcJson =
+        name: text:
+        pkgs.writeTextFile {
+          inherit name text;
+          checkPhase = ''
+            ${pkgs.python3}/bin/python3 ${../../tools/mpc-kit-check.py} \
+              ${../../_sources/generated.json} --archive ${kitArchive}
+          '';
+        };
+
       runnerManifest = {
         schema_version = 1;
         platform = {
@@ -383,8 +395,8 @@
     {
       ecos = {
         inherit generated registry runnerManifest;
-        runnerManifestFile = pkgs.writeText "runner-manifest.json" (builtins.toJSON runnerManifest + "\n");
-        upstreamRegistry = pkgs.writeText "upstream-registry.json" (
+        runnerManifestFile = writeMpcJson "runner-manifest.json" (builtins.toJSON runnerManifest + "\n");
+        upstreamRegistry = writeMpcJson "upstream-registry.json" (
           builtins.toJSON (
             registry
             // {
@@ -407,7 +419,7 @@
         # sync PRs produce reviewable line-based diffs; consumers parse JSON
         # and are whitespace-agnostic.
         toolRegistry = pkgs.runCommand "tool-registry.json" { nativeBuildInputs = [ pkgs.jq ]; } ''
-          jq . ${pkgs.writeText "tool-registry-compact.json" (builtins.toJSON registry)} > $out
+          jq . ${writeMpcJson "tool-registry-compact.json" (builtins.toJSON registry)} > $out
         '';
       };
     };

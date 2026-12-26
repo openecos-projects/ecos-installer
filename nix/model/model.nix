@@ -572,7 +572,9 @@ let
       ] (section.update_source or { });
       branch = src.branch or "";
       updateSource =
-        if (src.type or "") != "github_branch" then
+        if key == "mpc-user-kit" then
+          if src == { } then null else throwUn "mpc-user-kit: mpc66_v1 cannot track a registry branch"
+        else if (src.type or "") != "github_branch" then
           throwUn "${key}.update_source.type must be github_branch: ${src.type or ""}"
         else if branch == "" || hasControl branch || builtins.match ".*[[:space:]].*" branch != null then
           throwUn "${key}.update_source.branch must be a non-empty branch name without whitespace"

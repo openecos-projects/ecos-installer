@@ -80,6 +80,8 @@ ecosup install --shared-pdk /nfs/eda/ics55
 
 受管视图、共享和导入目录均须含 `VERSION`（`ics55-v2`）。`ecosup` 按 `sha256/release-files.sha256` 逐一校验标准单元 NLDM 和 GDS 补包文件，含 CCS 文件时还需 `sha256/release-ccs-lib-files.sha256`。IO 时序库和器件模型随基础包提供。较早的 9T 快照可使用根目录的单一 `release-files.sha256`。混用两种布局或重复列出同一路径会导致校验失败。
 
+外部递归检出的 PDK 可以包含可选子模块 `IP/PLL/ics55_ecos_pll/`。发布清单中列出的文件仍须通过校验。其他目录下未列入发布清单的 `.lib` 和 `.gds` 文件必须匹配 [ICS55 基础包的 IO 时序库和器件模型校验和](ics55-v2-base-libs.sha256)。
+
 `import` 默认登记 `imported`，加 `--shared-readonly` 或安装时指定 `--shared-pdk` 使用 `shared-readonly`。已有活动环境时导入会在自检成功后绑定该目录。外部目录只读引用，不向其中复制、改权、建硬链或删除文件。在外部 PDK 上执行增补会新建受管视图。团队 NFS 采用单发布者，工具链和可写状态放在用户本地可执行分区。
 
 ## Studio、终端与回退

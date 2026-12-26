@@ -232,6 +232,16 @@ let
         )
       )
     ))
+    (mustFail "kit-pin-mismatch" (
+      tryModel (
+        withSection "mpc-user-kit" (m: m // { src.manual = "0000000000000000000000000000000000000000"; })
+      )
+    ))
+    (mustFail "kit-branch-update" (
+      tryModel (
+        withSection "mpc-user-kit" (m: m // { update_source = toolchain.mpc-frame.update_source; })
+      )
+    ))
     (mustFail "bad-update-source-type" (
       tryModel (
         withSection "mpc-frame" (
@@ -460,7 +470,8 @@ let
     jq -e '[.tools[] | .versions[0].platforms["linux-x86_64"] | select(has("cnb_sha256"))] | length == 0' "$json"
     jq -e 'all(.pdks[0].versions[-1].platforms["all-platform"].packages[]; has("cnb_sha256") | not)' "$json"
     jq -e 'all(.mpcs[].versions[0].platforms["all-platform"]; (has("cnb_url") or has("cnb_sha256") or has("cnb_strip_prefix")) | not)' "$json"
-    jq -e 'all(.mpcs[].versions[0].platforms["all-platform"]; .update_source == {"type": "github_branch", "branch": "main"})' "$json"
+    jq -e '.mpcs[0].versions[0].platforms["all-platform"].update_source == {"type": "github_branch", "branch": "main"}' "$json"
+    jq -e '.mpcs[1].versions[0].platforms["all-platform"] | has("update_source") | not' "$json"
     jq -e '([.tools[] | select(.name == "yosys") | .versions[0].version] | length) == 1' "$json"
     jq -e '([.tools[].name] + [.pdks[].id]) as $ids
       | [.tools[].versions[].requires[]] as $deps

@@ -360,6 +360,7 @@ fn split_manifests_reject_inconsistent_managed_layers() {
         ("gds", "chip.gds"),
         ("nldm-core", "a.lib"),
         ("nldm-core", "IO/liberty/undeclared.lib"),
+        ("nldm-core", "PLL/ics55_ecos_pll/lib/PLL_TOP_typ.lib"),
         ("ccs-hvt-ss", "d.lib"),
     ] {
         let h = Home::new();
@@ -437,7 +438,16 @@ fn external_pdk(h: &Home) -> PathBuf {
     fs::write(root.join("VERSION"), "ics55-v2").unwrap();
     fs::write(root.join("IP/a.lib"), "a").unwrap();
     let base = root.join("sha256/release-files.sha256");
-    fs::write(base, format!("{}  IP/a.lib\n", hash("a"))).unwrap();
+    fs::write(
+        base,
+        format!(
+            "{}  IP/a.lib\n{}  IP/IO/liberty/io.lib\n{}  model/spectre/model.lib\n",
+            hash("a"),
+            hash("io"),
+            hash("model")
+        ),
+    )
+    .unwrap();
     root
 }
 
@@ -513,6 +523,74 @@ fn external_analog_pdk(h: &Home) -> PathBuf {
         .unwrap();
     }
     root
+}
+
+#[test]
+fn external_recursive_pdk_accepts_only_the_optional_pll_submodule() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let root = external_analog_pdk(&h);
+    let pll = root.join("IP/PLL/ics55_ecos_pll");
+    for name in [
+        "lib/PLL_TOP_min.lib",
+        "lib/PLL_TOP_max.lib",
+        "lib/PLL_TOP_typ.lib",
+        "lef/PLL_TOP.lef",
+        "cdl/PLL_TOP.cdl",
+    ] {
+        let file = pll.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, name).unwrap();
+    }
+    let path = root.to_str().unwrap();
+    let actions: [&[&str]; 3] = [
+        &["pdk", "import", path],
+        &["install", "--shared-pdk", path],
+        &["doctor", "--verify-integrity"],
+    ];
+    for args in actions {
+        h.run(args, true);
+    }
+    for name in [
+        "IP/PLL/other.lib",
+        "IP/PLL/ics55_ecos_pll_extra/other.gds",
+        "IP/STD_cell/random.lib",
+        "IP/IO/gds/random.gds",
+        "IP/IO/liberty/random.lib",
+        "model/hspice/random.lib",
+        "techfile/random.lib",
+    ] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "unexpected").unwrap();
+        for args in actions {
+            let error = h.run(args, false).pop().unwrap();
+            assert_eq!(error["code"], "SHA_MISMATCH");
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains("missing checksum") && message.contains(name));
+        }
+        fs::remove_file(file).unwrap();
+    }
+
+    let model = "model/spectre/model_wrapper1_spe.lib";
+    fs::write(root.join(model), "tampered").unwrap();
+    let error = h.run(actions[2], false).pop().unwrap();
+    assert_eq!(
+        error["message"],
+        format!("SHA_MISMATCH upstream PDK file {model}")
+    );
+    fs::remove_file(root.join(model)).unwrap();
+
+    // A checksum for a PLL file still takes precedence over the exception.
+    let name = "IP/PLL/ics55_ecos_pll/lib/PLL_TOP_typ.lib";
+    fs::write(
+        root.join("sha256/release-ccs-lib-files.sha256"),
+        format!("{}  {name}\n", hash("expected")),
+    )
+    .unwrap();
+    let error = h.run(actions[2], false).pop().unwrap();
+    assert_eq!(error["code"], "SHA_MISMATCH");
+    assert!(error["message"].as_str().unwrap().contains(name));
 }
 
 #[test]

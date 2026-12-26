@@ -166,6 +166,12 @@ componentEntry allowed label doc = do
   section <- reqTable label doc label
   closedSet label allowed section
   src <- decodeSrc label section
+  case (label, src) of
+    ("mpc-user-kit", SrcManual rev) -> do
+      check label "mpc66_v1 requires a full commit SHA" (T.length rev == 40 && T.all (\c -> Char.isHexDigit c && not (Char.isUpper c)) rev)
+      check label "mpc66_v1 cannot track a registry branch" (Map.notMember "update_source" section)
+    ("mpc-user-kit", _) -> err label "mpc66_v1 requires a manual commit pin"
+    _ -> pure ()
   vm <- decodeVersionMap label section
   urlT <- reqStr label section "url_template" >>= checkTemplate (label <> ".url_template")
   cnbT <- optStr label section "cnb_url_template" >>= maybe (Right Nothing) (fmap Just . checkTemplate (label <> ".cnb_url_template"))
