@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo_revisions": {
-    "ecos-studio/ecc": "f44b4fa3db9368a3683decd74196f5ad99e6ddbb",
-    "ecos-studio/ecc-fe": "c3c55f8f51c001a5f8c05c3f63a5a55a17be40c1",
-    "mpc-user-kit": "5f19e52b0d601c4506dd9dc51454d441ddee6fd8",
-    "ecos-agent": "4afb1f474ff55268ff7c154d34b3ffbd29627ecf",
-    "ecc_web": "3b760648df5ac9eac6c50dbd5cef3dd4e3b14f57",
-    "ecos-factory": "e154425e684f30863ab7f6b75ceb8d89e6962808",
-    "ecos-studio": "7eb6c40a15a818016d2f97b9e6aff13402612fbc"
+    "ecos-studio/ecc": "c1d6ad6f16a853f99c9012a3b6e4f5225b7c18cd",
+    "ecos-studio/ecc-fe": "3174d04b59bcea27d3714e02d3545945dbc57fc9",
+    "mpc-user-kit": "4c83c7e3f020e0cf9d510600195c7da105317186",
+    "ecos-agent": "d27b07792ff1d293bf3e4001df877400011f6314",
+    "ecc_web": "7f84c01f24b572d3b713a9f51746c873c6c79c94",
+    "ecos-factory": "d0c9a5b5d5d04c1bb5706315d19a5be917a39b53",
+    "ecos-studio": "070d09989d13e779afe9c501c6898b2a69152bdc"
   },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
@@ -16,7 +16,7 @@
     "ecc_web/contracts/quota-errors.v1.json": "7d83dd10e78d697cb3065e839592a4dd788c1c70741f82cc54cbdcad27b1e9b3",
     "ecos-agent/contracts/diagnostic-playbook-routing.v1.json": "54b996fe62465d3d73b77de709f794ff8ea8878679cf7821937ab0a835b2c946",
     "ecos-agent/contracts/mcp-errors.v1.json": "e65fd910f5363ef68faa5a0b1b1d23a2d89a4cab409df2ced12ad8116be18f12",
-    "ecos-agent/contracts/mcp_contract.v1.json": "7568432d3fae90f553c711532b862dfefaf9faacd6eb535b8287c6c083ab39a4",
+    "ecos-agent/contracts/mcp_contract.v1.json": "e444bc7e7afae340ba9b748ba2251abc5965430e4c71424d22560a57b66be104",
     "ecos-factory/packages/eda-contract/errors.v1.json": "35301ebb0284e71a3b386b6d3dae87bc750b28fb060c186cf816b7a831efe253",
     "ecos-installer/contracts/core/domain-slice.v1.schema.json": "6c61dea64f214a33e68d67069e12848f2f0465658c80bed67f14a77626c80a24",
     "ecos-installer/contracts/core/error-envelope.v1.schema.json": "6a7ea74d9db9ffc79940b5da9da7840b4a95c450f45c76caa9f9de2691a16642",
