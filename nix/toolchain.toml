@@ -82,7 +82,7 @@ description = "MCP server for ECC backend and frontend tools."
 category = "agent"
 homepage = "https://github.com/openecos-projects/ecos-agent"
 requires = ["tool:ecc", "tool:ecc-fe", "tool:slang", "tool:verilator"]
-src = { github = "openecos-projects/ecos-agent" }
+src = { github = "openecos-projects/ecos-agent", prerelease = true }
 version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecos-agent/releases/download/{version}/ecos-agent-linux-x86_64.tar.gz"
 strip_prefix = "ecos-agent"

@@ -1,6 +1,6 @@
 [package]
 name = "ecosup"
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 edition = "2021"
 license = "Apache-2.0"
 description = "Unified ECOS toolchain, 9T PDK, and runtime installer for ECC CLI and ECOS Studio"
