@@ -54,6 +54,7 @@ let
     "slang"
     "verilator"
     "riscv-toolchain"
+    "ecc-placeopt"
     "kepler-formal"
     "surfer"
   ];
@@ -526,9 +527,7 @@ let
       assetName = requireNonEmpty "${key}.asset_name" (section.asset_name or "");
       platform = platformKey;
       url = requireSuffix "${key}.url" archiveSuffixes (requireHttpsUrl "${key}.url" (section.url or ""));
-      # Optional CNB mirror (only kepler-formal carries one today); like
-      # sizer the mirror serves byte-identical release assets, so no
-      # separate cnb_sha256 is needed.
+      # Optional CNB mirrors serve byte-identical release assets.
       cnbUrl =
         let
           u = section.cnb_url or "";
@@ -749,12 +748,12 @@ else if minGlibc.major != 2 || minGlibc.minor != 34 then
 else if model.ecc.name != "ecc-cli-linux-x86_64.tar.gz" then
   throwUn "ECC asset must be named ecc-cli-linux-x86_64.tar.gz"
 else if
-  !(builtins.all (dep: builtins.elem dep model.ecc.tool.requires) [
+  model.ecc.tool.requires != [
     "tool:yosys"
-    "tool:ecc-sizer"
+    "tool:ecc-placeopt"
     "tool:kepler-formal"
     "pdk:ics55"
-  ])
+  ]
 then
   throwUn "ECC requires the complete ICS55 9T backend"
 else if model.ecc.url == "" then

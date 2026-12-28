@@ -1908,6 +1908,8 @@ class Publication(unittest.TestCase):
     def inputs(self):
         tools = {}
         for cid, pattern in snapshot.PATTERNS.items():
+            if cid == "ecc-sizer":
+                continue
             name = pattern.replace("*", cid)
             root = "" if cid == "ecc" else "root/"
             data = archive({root + "binary": cid.encode()})
@@ -1916,7 +1918,7 @@ class Publication(unittest.TestCase):
             tools[cid] = {"commit": "a" * 40, "version": "1.0", "fresh": True}
         tools["pdk"] = {"commit": "b" * 40, "version": "b" * 40, "fresh": True}
         registry = {"pdks": self.pdk_registry(), "tools": []}
-        for cid in snapshot.BACKEND + snapshot.FRONTEND + snapshot.AGENT:
+        for cid in snapshot.BACKEND + snapshot.FRONTEND + snapshot.AGENT + ["ecc-sizer"]:
             url = "https://upstream.example/" + cid + ".tgz"
             data = self.remote[url] = archive({cid: b"x"})
             entry = {"url": url, "sha256": sha(data), "size": len(data)}
@@ -2191,7 +2193,7 @@ class Publication(unittest.TestCase):
             patch.object(pdk, "fetch", self.fetch),
         ):
             snap = build({})
-            backend = ["ecc", "yosys", "ecc-sizer", "kepler-formal", "pdk:ics55-9t-standard"]
+            backend = ["ecc", "yosys", "ecc-placeopt", "kepler-formal", "pdk:ics55-9t-standard"]
             self.assertEqual(
                 snap["suites"],
                 {
@@ -2208,6 +2210,7 @@ class Publication(unittest.TestCase):
                     "frontend": snapshot.FRONTEND,
                 },
             )
+            self.assertNotIn("ecc-sizer", snap["components"])
             self.assertEqual(snap["compatibility"]["workspace_schema_version"], 3)
             self.assertEqual(snap["compatibility"]["ecos_agent_contract_major"], 1)
             self.assertEqual(snap["compatibility"]["ecos_agent_version"], "0.1.0")
@@ -2273,6 +2276,41 @@ class Publication(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 publish.point(self.site, updated, latest, self.root, key)
+
+    def test_legacy_alpha_uses_published_sizer_requirement(self):
+        registry, plan, licenses = self.inputs()
+        historical = next(
+            v
+            for v in env.load(NIX / "modules/core/ecc-supported.json")
+            if v["version"] == "0.1.0-alpha.12"
+        )
+        ecc = next(t for t in registry["tools"] if t["name"] == "ecc")["versions"][0]
+        ecc.update(version=historical["version"], requires=historical["requires"])
+        licenses["ecc-sizer"] = licenses.pop("ecc-placeopt")
+        with (
+            patch.object(objects, "transfer", self.transfer),
+            patch.object(objects, "fetch", self.fetch),
+            patch.object(snapshot, "fetch", self.fetch),
+            patch.object(pdk, "fetch", self.fetch),
+        ):
+            snap = snapshot.compose(
+                "alpha",
+                registry,
+                {
+                    "tag": "v" + ecc["version"],
+                    "tools": {"ecc": plan["tools"]["ecc"] | {"version": ecc["version"]}},
+                    "oss": plan["oss"],
+                },
+                {},
+                self.assets,
+                self.work,
+                self.config,
+                licenses,
+            )
+        for suite in ("backend_default", "studio_agent"):
+            self.assertIn("ecc-sizer", snap["suites"][suite])
+        self.assertNotIn("ecc-placeopt", snap["components"])
+        self.assertEqual(snap["components"]["ecc-sizer"]["archive_name"], "ecc-sizer.tgz")
 
     def test_latest_probes_origin_before_fetching_frozen_bytes(self):
         path = self.work / "ecc-fe-latest.tar.gz"
@@ -2931,12 +2969,66 @@ class Publication(unittest.TestCase):
             for file in ("THIRD_PARTY_NOTICES", "manifest.json", "provenance.json"):
                 self.assertTrue((report / file).exists())
 
+    def test_placeopt_ci_and_studio_staging(self):
+        prefix = "ecc-placeopt-v0.1.0-linux-x86_64-cpu"
+        package = self.work / prefix
+        exe = package / "bin/ecc-placeopt"
+        manifest = package / "share/ecc-placeopt/build-manifest.json"
+        exe.parent.mkdir(parents=True)
+        manifest.parent.mkdir(parents=True)
+        exe.write_text('#!/bin/sh\ntest "$*" = --version || test "$*" = --help\n')
+        exe.chmod(0o755)
+        manifest.write_text("{}")
+        tarball = self.work / (prefix + ".tar.gz")
+        with tarfile.open(tarball, "w:gz") as tar:
+            tar.add(package, arcname=prefix)
+        script = """
+        set -euo pipefail
+        source nightly/lib/common.sh
+        source nightly/scripts/ecc-placeopt.sh
+        source nightly/scripts/ecos-studio.sh
+        nightly_latest_green_run() { echo "42 $COMMIT"; }
+        nightly_gh_deps() {
+            test "$*" = "run download 42 --repo openecos-projects/ecc-placeopt --name ecc-placeopt-linux-x86_64-cpu --dir $9"
+            mkdir -p "$9"
+            cp "$ARCHIVE" "$9/"
+            nightly_sha256_sidecar "$9/$(basename "$ARCHIVE")"
+        }
+        git() { test "$1" = ls-remote; }
+        nightly_recipe_ecc_placeopt
+        nightly_studio_stage_placeopt "$WORK"
+        test "$ECC_PLACEOPT_BINARY" = "$CHIPCOMPILER_ECC_PLACEOPT_ROOT/bin/ecc-placeopt"
+        "$ECC_PLACEOPT_BINARY" --version
+        """
+        sha = "a" * 40
+        subprocess.run(
+            ["bash", "-c", script],
+            cwd=NIX.parent,
+            check=True,
+            env=os.environ
+            | dict(
+                NIGHTLY_DATE="20261215",
+                NIGHTLY_FORCE="1",
+                NIGHTLY_PREVIOUS="unused",
+                NIGHTLY_ASSETS_DIR=str(self.assets),
+                NIGHTLY_TAG_BODY_RE="fixture",
+                NIGHTLY_DEPS_TOKEN="fixture",
+                ARCHIVE=str(tarball),
+                WORK=str(self.work),
+                COMMIT=sha,
+            ),
+        )
+        staged, root = snapshot.nightly_file(self.assets, "ecc-placeopt", self.work)
+        self.assertEqual(root, prefix)
+        self.assertEqual(staged.read_bytes(), tarball.read_bytes())
+        self.assertEqual((self.assets / "ecc-placeopt.commit").read_text().strip(), sha)
+
     def test_shell_recipe_stages_plan_without_bundle(self):
         sha = "b" * 40
         prior = self.work / "prior.json"
         tools = {
             name: {"commit": sha, "version": "1.2.3"}
-            for name in ("ecc", "ecc-sizer", "kepler-formal", "ecos-studio", "pdk")
+            for name in ("ecc", "ecc-placeopt", "kepler-formal", "ecos-studio", "pdk")
         }
         env.write(prior, {"provenance": {"recipe_tree": "unchanged", "tools": tools}})
         lock = self.work / "oss-lock"

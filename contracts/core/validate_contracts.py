@@ -4,7 +4,7 @@
 Enforces (ADR-D1, SPI §6, P0-18/19, P1-01..06, P1-N01..04):
 1. Fail-closed JSON Schema 2020-12 meta-validation (`Draft202012Validator.check_schema()`) + duplicate key rejection.
 2. Strict `contracts.lock.json` verification on every run (fails on missing, extra, or drifted SHA-256), including
-   `mcp_contract.v1.json`, all 6 `tool.toml` manifests, and compiled `tool-index.v1.json`.
+   `mcp_contract.v1.json`, all discovered `tool.toml` manifests, and compiled `tool-index.v1.json`.
 3. Required golden fixtures (EcosError, DiagnosticRecord v2, D5 arbitration golden executed with all stop_decisions
    permutations) + cross-field semantic checks + SemVer range validation.
 4. Schema validation of ALL real `ecos-studio/ecc/chipcompiler/tools/*/tool.toml` files against
@@ -30,8 +30,6 @@ import sys
 import tomllib
 from pathlib import Path
 from typing import Any
-
-from jsonschema import Draft202012Validator
 
 PUBLIC_SLICE_REL_PATHS = [
     "ecos-installer/contracts/installer/errors.v1.json",
@@ -82,6 +80,15 @@ KNOWN_FLOW_STEPS = {
     "floorplan",
     "macro_placement",
     "post_floorplan",
+    # Unified PlaceOpt stages and the legacy per-step diagnostic targets coexist.
+    "placeopt",
+    "place_opt",
+    "ccopt",
+    "route_opt",
+    "place_opt_unified",
+    "ccopt_unified",
+    "route_opt_unified",
+    "unified_flow",
     "preplace",
     "placement",
     "diff_opt",
@@ -319,11 +326,17 @@ def _validate_tool_manifests_and_index(
     if not tools_root.is_dir():
         return ["Missing ecos-studio/ecc/chipcompiler/tools directory"]
 
-    manifest_validator = Draft202012Validator(manifest_schema) if manifest_schema else None
+    manifest_validator = None
+    if manifest_schema is not None:
+        from jsonschema import Draft202012Validator
+
+        manifest_validator = Draft202012Validator(manifest_schema)
     toml_files = sorted(tools_root.glob("*/tool.toml"))
-    if len(toml_files) < 6:
+    # Replacing DreamPlace and Sizer with one adapter reduces six tools to five.
+    minimum = 5 if any(path.parent.name == "ecc_placeopt" for path in toml_files) else 6
+    if len(toml_files) < minimum:
         errs.append(
-            f"Expected >= 6 tool.toml manifests under {tools_root}, found {len(toml_files)}"
+            f"Expected >= {minimum} tool.toml manifests under {tools_root}, found {len(toml_files)}"
         )
 
     for toml_path in toml_files:
@@ -368,6 +381,8 @@ def validate_contracts(
     *,
     public_only: bool = False,
 ) -> tuple[list[str], dict[str, str], set[str], set[str]]:
+    from jsonschema import Draft202012Validator
+
     errors: list[str] = []
     lock_digests: dict[str, str] = {}
     commercial_codes: set[str] = set()
@@ -533,7 +548,7 @@ def validate_contracts(
         lock_digests[d5_rel] = sha256_file(d5_path)
         errors.extend(_validate_d5_golden_execution(workspace_root, d5_data, d5_rel))
 
-    # 5. Validate all 6 real tool.toml manifests + compiled tool-index.v1.json (P0-19 / P1-N03)
+    # 5. Validate all discovered tool.toml manifests + compiled tool-index.v1.json (P0-19 / P1-N03)
     errors.extend(
         _validate_tool_manifests_and_index(
             workspace_root,
@@ -919,10 +934,11 @@ def main() -> int:
         }
         args.write_lock.write_text(json.dumps(lock_payload, indent=2) + "\n", encoding="utf-8")
 
+    tool_count = sum(path.endswith("/tool.toml") for path in digests)
     slice_count = len(PUBLIC_SLICE_REL_PATHS) if args.public_only else len(SLICE_REL_PATHS)
     print(
         f"OK: validated {len(REQUIRED_SCHEMAS)} schemas, {slice_count} domain slices, "
-        f"6+ tool manifests + tool-index, D5 golden permutations, lockfile ({len(digests)} entries), "
+        f"{tool_count} tool manifests + tool-index, D5 golden permutations, lockfile ({len(digests)} entries), "
         f"Playbook foreign keys, Open-Core isolation, and AST static gates."
     )
     return 0

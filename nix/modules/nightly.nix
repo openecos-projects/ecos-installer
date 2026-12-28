@@ -85,7 +85,7 @@
         ''
         + lib.concatMapStringsSep "\n" toolSection [
           "ecc"
-          "ecc-sizer"
+          "ecc-placeopt"
           "kepler-formal"
           "ecos-studio"
           "pdk"
@@ -142,6 +142,7 @@
           # one; release.sh tars it under this name.
           NIGHTLY_CLI_BUNDLE_NAME=${lib.escapeShellArg nightlyModel.cliBundleName}
           ${builtins.readFile ../../nightly/scripts/ecc.sh}
+          ${builtins.readFile ../../nightly/scripts/ecc-placeopt.sh}
           ${builtins.readFile ../../nightly/scripts/ecc-sizer.sh}
           ${builtins.readFile ../../nightly/scripts/kepler-formal.sh}
           ${builtins.readFile ../../nightly/scripts/pdk.sh}
@@ -342,20 +343,20 @@
             # inside the bundle too), and the studio AppImage in studio/.
             tmpd="$(mktemp -d)"
             pdk_dir="icsprout55-pdk-${pdk.version}"
-            mkdir -p "$tmpd/assets" "$tmpd/src/eccroot" "$tmpd/src/sizer-top/bin" "$tmpd/src/kepler-top" "$tmpd/src/$pdk_dir/prtech"
+            mkdir -p "$tmpd/assets" "$tmpd/src/eccroot" "$tmpd/src/placeopt-top/bin" "$tmpd/src/kepler-top" "$tmpd/src/$pdk_dir/prtech"
             echo x >"$tmpd/src/eccroot/ecc"
-            echo x >"$tmpd/src/sizer-top/bin/Sizer"
+            echo x >"$tmpd/src/placeopt-top/bin/ecc-placeopt"
             echo x >"$tmpd/src/kepler-top/kepler-formal"
             echo x >"$tmpd/src/$pdk_dir/prtech/tech.lef"
             echo ics55-v2 >"$tmpd/src/$pdk_dir/VERSION"
             tar -czf "$tmpd/assets/ecc-cli-linux-x86_64.tar.gz" -C "$tmpd/src/eccroot" .
-            tar -czf "$tmpd/assets/ecc-sizer-1.0.0-nightly.20261012.gabcdef0-linux-x64.tar.gz" -C "$tmpd/src" sizer-top
+            tar -czf "$tmpd/assets/ecc-placeopt-v1.0.0-nightly.20261012.gabcdef0-linux-x86_64-cpu.tar.gz" -C "$tmpd/src" placeopt-top
             tar -czf "$tmpd/assets/kepler-formal-0.5.0-nightly.20261012.gabcdef0-linux-x86_64.tar.gz" -C "$tmpd/src" kepler-top
             tar -czf "$tmpd/assets/$pdk_dir.tar.gz" -C "$tmpd/src" "$pdk_dir"
             echo x >"$tmpd/assets/ECOS-Studio_1.0.0-nightly.20261012.gabcdef0_x86_64.AppImage"
             nightly_assemble_bundle "$tmpd/assets" "$tmpd/out"
             test -f "$tmpd/out/ecc/ecc"
-            test -f "$tmpd/out/ecc-sizer/bin/Sizer"
+            test -f "$tmpd/out/ecc-placeopt/bin/ecc-placeopt"
             test -f "$tmpd/out/kepler-formal/kepler-formal"
             test -f "$tmpd/out/pdk/prtech/tech.lef"
             test -x "$tmpd/out/studio/ECOS-Studio_1.0.0-nightly.20261012.gabcdef0_x86_64.AppImage"

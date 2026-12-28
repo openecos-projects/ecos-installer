@@ -233,6 +233,24 @@
         },
         "version": "v0.2.0-alpha.1"
     },
+    "ecc-placeopt": {
+        "cargoLock": null,
+        "cnb_sha256": null,
+        "date": null,
+        "extract": null,
+        "name": "ecc-placeopt",
+        "passthru": null,
+        "pinned": false,
+        "sha256_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size": 1,
+        "src": {
+            "name": null,
+            "sha256": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "type": "url",
+            "url": "https://github.com/openecos-projects/ecc-placeopt/releases/download/v0.1.0/ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz"
+        },
+        "version": "v0.1.0"
+    },
     "ecos-agent": {
         "cargoLock": null,
         "cnb_sha256": null,

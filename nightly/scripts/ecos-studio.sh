@@ -65,6 +65,30 @@ nightly_studio_stage_ecosup() {
   export ECOSUP_BIN="$ecosup_bin"
 }
 
+# Reuse this run's CPU archive or retrieve the exact previous signed object.
+nightly_studio_stage_placeopt() {
+  local root="$1/ecc-placeopt" archive previous name digest url
+  local -a archives
+  shopt -s nullglob
+  archives=("$NIGHTLY_ASSETS_DIR"/ecc-placeopt-*-linux-x86_64-cpu.tar.gz)
+  if [[ ${#archives[@]} == 0 ]]; then
+    previous="${NIGHTLY_PREVIOUS:?}"
+    name="$(jq -er '.components["ecc-placeopt"].archive_name' "$previous")"
+    digest="$(jq -er '.components["ecc-placeopt"].archive_sha256' "$previous")"
+    url="$(jq -er '.components["ecc-placeopt"].mirrors[] | select(.mirror_id=="cn-oss").url' "$previous")"
+    [[ $name == ecc-placeopt-*-linux-x86_64-cpu.tar.gz && $name != */* ]] || nightly_die "invalid PlaceOpt name"
+    archive="$1/$name"
+    curl -fsSL --retry 3 "$url" -o "$archive"
+    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+  else
+    [[ ${#archives[@]} == 1 ]] || nightly_die "expected one PlaceOpt archive"
+    archive="${archives[0]}"
+  fi
+  nightly_unpack_placeopt "$archive" "$root"
+  export CHIPCOMPILER_ECC_PLACEOPT_ROOT="$root"
+  export ECC_PLACEOPT_BINARY="$root/bin/ecc-placeopt"
+}
+
 nightly_recipe_ecos_studio() (
   tool=ecos-studio
   repo="$(nightly_tool_repo ecos-studio)"
@@ -105,37 +129,7 @@ nightly_recipe_ecos_studio() (
   git submodule update --init --recursive --depth 1
   make setup
 
-  # Stage the portable sizer runtime for build-binaries.sh: prefer this run's
-  # fresh ecc-sizer build, otherwise carry forward the tarball from the
-  # latest nightly release. Either way the build needs no token (the upstream
-  # fallback would gh-download from ecc-sizer CI mid-build).
-  shopt -s nullglob
-  sizer_tarballs=("$NIGHTLY_ASSETS_DIR"/ecc-sizer-*-linux-x64.tar.gz)
-  if [ ${#sizer_tarballs[@]} -eq 0 ]; then
-    previous="${NIGHTLY_PREVIOUS:?}"
-    name="$(jq -er '.components["ecc-sizer"].archive_name' "$previous")"
-    digest="$(jq -er '.components["ecc-sizer"].archive_sha256' "$previous")"
-    url="$(jq -er '.components["ecc-sizer"].mirrors[] | select(.mirror_id=="cn-oss").url' "$previous")"
-    [[ $name == ecc-sizer-*-linux-x64.tar.gz && $name != */* ]] || nightly_die "invalid Sizer name"
-    curl -fsSL --retry 3 "$url" -o "$NIGHTLY_ASSETS_DIR/$name"
-    echo "$digest  $NIGHTLY_ASSETS_DIR/$name" | sha256sum -c -
-    sizer_tarballs=("$NIGHTLY_ASSETS_DIR"/ecc-sizer-*-linux-x64.tar.gz)
-  fi
-  [ ${#sizer_tarballs[@]} -ge 1 ] || nightly_die "no sizer tarball in $NIGHTLY_ASSETS_DIR"
-  mkdir -p "$workdir/sizer"
-  tar -xzf "${sizer_tarballs[0]}" -C "$workdir/sizer"
-  # Parameter expansion keeps the first match so nothing downstream closes
-  # the pipe early under pipefail.
-  sizer_root="$(find "$workdir/sizer" -type f -path '*/src/sizer_os.tcl' -printf '%h\n')"
-  sizer_root="${sizer_root%%$'\n'*}"
-  sizer_root="${sizer_root%/src}"
-  [ -n "$sizer_root" ] || nightly_die "could not locate the sizer runtime root"
-  # Match build-binaries.sh is_portable_sizer_runtime exactly: an incomplete
-  # runtime must fail here, not fall back to a mid-build download.
-  for f in bin/Sizer libexec/Sizer lib/ld-linux-x86-64.so.2 src/sizer_os.tcl; do
-    [ -e "$sizer_root/$f" ] || nightly_die "incomplete sizer runtime: missing $f in $sizer_root"
-  done
-  export CHIPCOMPILER_ECC_SIZER_ROOT="$sizer_root"
+  nightly_studio_stage_placeopt "$workdir"
 
   (cd ecos/gui && pnpm install --frozen-lockfile)
   make build

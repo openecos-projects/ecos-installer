@@ -148,6 +148,7 @@ toolSections =
     "slang",
     "verilator",
     "riscv-toolchain",
+    "ecc-placeopt",
     "kepler-formal",
     "surfer"
   ]

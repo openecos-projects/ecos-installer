@@ -15,9 +15,7 @@
 #                         recipes drop <asset>, <asset>.sha256,
 #                         <tool>.commit and <tool>.version there
 # Optional environment:
-#   NIGHTLY_READ_TOKEN    read-only token (Actions:read on ecc-dreamplace and
-#                         ecc-tools) for downloading native-wheel CI
-#                         artifacts; the ecc recipe fails without it
+#   NIGHTLY_READ_TOKEN    read-only token for ECC and PlaceOpt CI artifacts
 #   NIGHTLY_RELEASE_REPO  publish target (default openecos-projects/ecos-installer)
 #   NIGHTLY_RECIPE_TREE   `git rev-parse HEAD:nightly` of the ecos-installer
 #                         checkout driving the build; recorded in the release
@@ -50,7 +48,7 @@ NIGHTLY_BASE_TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1
 # Consumed by the recipes and the publish stage (concatenated into the same
 # app; shellcheck sees this file in isolation).
 # shellcheck disable=SC2034
-NIGHTLY_TOOLS="ecc ecc-sizer kepler-formal ecos-studio pdk"
+NIGHTLY_TOOLS="ecc ecc-placeopt kepler-formal ecos-studio pdk"
 NIGHTLY_RELEASE_REPO="${NIGHTLY_RELEASE_REPO:-openecos-projects/ecos-installer}"
 
 nightly_log() {
@@ -69,8 +67,8 @@ nightly_gh() {
   GH_TOKEN="$NIGHTLY_GH_TOKEN" gh "$@"
 }
 
-# gh for cross-repo dependency reads (CI artifacts of ecc-dreamplace /
-# ecc-tools, the kepler-formal nightly release listing). Uses the read-only
+# gh for cross-repo dependency reads (ECC and PlaceOpt CI artifacts,
+# the kepler-formal nightly release listing). Uses the read-only
 # NIGHTLY_READ_TOKEN when present so the release token's scope stays minimal;
 # falls back to the release token (works for public-repo release reads, but
 # not for cross-repo Actions).
@@ -82,6 +80,7 @@ nightly_gh_deps() {
 nightly_tool_repo() {
   case "$1" in
   ecc) printf 'openecos-projects/ecc\n' ;;
+  ecc-placeopt) printf 'openecos-projects/ecc-placeopt\n' ;;
   ecc-sizer) printf 'openecos-projects/ecc-sizer\n' ;;
   kepler-formal) printf 'openecos-projects/kepler-formal\n' ;;
   ecos-studio) printf 'openecos-projects/ecos-studio\n' ;;
@@ -177,7 +176,7 @@ nightly_effective_head() {
   ecc)
     nightly_checked_head "$repo" ci.yml
     ;;
-  ecc-sizer)
+  ecc-placeopt | ecc-sizer)
     # Aggregation follows the newest green CI run on main, not bare HEAD.
     local run
     run="$(nightly_latest_green_run "$repo" ci.yml)"
@@ -325,6 +324,11 @@ nightly_base_version() {
       grep -E "$NIGHTLY_BASE_TAG_RE" |
       grep -v -- '-nightly' || true
   )"
+  if [[ -z $tags && $repo == openecos-projects/ecc-placeopt ]]; then
+    # CI artifacts can precede the first tagged CPU release.
+    echo 0.1.0
+    return
+  fi
   [ -n "$tags" ] || nightly_die "no non-nightly semver tag found on ${repo}"
   tag=""
   local candidate
@@ -497,7 +501,7 @@ nightly_pack_cli_bundle() {
 
 Release: ${tag}
 
-The CLI bundle contains \`ecc/\`, \`ecc-sizer/\`, \`kepler-formal/\` and \`pdk/\`.
+The CLI bundle contains \`ecc/\`, \`ecc-placeopt/\`, \`kepler-formal/\` and \`pdk/\`.
 
 $(nightly_install_notes "$tag")
 
@@ -566,19 +570,19 @@ nightly_clean_distro_smoke() {
 
 # Assemble the combined bundle tree from the staged per-tool assets —
 # oss-cad-suite style, one tarball for the whole toolchain: ecc/ holds the
-# PyInstaller onedir contents, ecc-sizer/ and kepler-formal/ the portable
+# PyInstaller onedir contents, ecc-placeopt/ and kepler-formal/ the portable
 # runtimes, pdk/ the assembled ICS55 PDK, and studio/ the AppImage.
 nightly_assemble_bundle() {
   local assets="$1" bundle_root="$2"
-  mkdir -p "$bundle_root/ecc" "$bundle_root/ecc-sizer" "$bundle_root/kepler-formal" "$bundle_root/pdk" "$bundle_root/studio"
+  mkdir -p "$bundle_root/ecc" "$bundle_root/ecc-placeopt" "$bundle_root/kepler-formal" "$bundle_root/pdk" "$bundle_root/studio"
   tar -xzf "$assets/ecc-cli-linux-x86_64.tar.gz" -C "$bundle_root/ecc" ||
     nightly_die "bundle: could not unpack the ecc tarball"
   shopt -s nullglob
   local tarballs
-  tarballs=("$assets"/ecc-sizer-*-linux-x64.tar.gz)
-  [ ${#tarballs[@]} -ge 1 ] || nightly_die "bundle: no ecc-sizer tarball available"
-  tar -xzf "${tarballs[0]}" --strip-components 1 -C "$bundle_root/ecc-sizer" ||
-    nightly_die "bundle: could not unpack the ecc-sizer tarball"
+  tarballs=("$assets"/ecc-placeopt-*-linux-x86_64-cpu.tar.gz)
+  [ ${#tarballs[@]} -eq 1 ] || nightly_die "bundle: expected one ecc-placeopt tarball"
+  tar -xzf "${tarballs[0]}" --strip-components 1 -C "$bundle_root/ecc-placeopt" ||
+    nightly_die "bundle: could not unpack the ecc-placeopt tarball"
   tarballs=("$assets"/kepler-formal-*-linux-x86_64.tar.gz)
   [ ${#tarballs[@]} -ge 1 ] || nightly_die "bundle: no kepler-formal tarball available"
   tar -xzf "${tarballs[0]}" --strip-components 1 -C "$bundle_root/kepler-formal" ||

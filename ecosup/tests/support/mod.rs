@@ -162,7 +162,7 @@ echo '{probe}'
 case "$1" in
 version) echo '{"schema_version":2,"version":"1","commit":"abc","cli_protocol_version":2,"workspace_schema_version":3,"pdk_schema":"ics55-v2","supported_pdk_profiles":["ics55-9t-lite","ics55-9t-standard","ics55-9t-full","ics55-9t-ccs"]}' ;;
 pdk) test "$2" = verify && test "$3" = --profile && test -f "$ECC_PDK_ROOT/IP/a.lib" ;;
-env) echo "$ECOS_PROFILE $ECOS_SNAPSHOT_DIGEST $CHIPCOMPILER_ECC_SIZER_ROOT $ECC_PDK_ROOT" ;;
+env) echo "$ECOS_PROFILE $ECOS_SNAPSHOT_DIGEST $CHIPCOMPILER_ECC_PLACEOPT_ROOT $ECC_PDK_ROOT" ;;
 *) exit 5 ;;
 esac
 "#
@@ -171,7 +171,7 @@ esac
         for (id, name) in [
             ("yosys", "bin/yosys"),
             ("kepler-formal", "kepler-formal"),
-            ("ecc-sizer", "bin/Sizer"),
+            ("ecc-placeopt", "bin/ecc-placeopt"),
         ] {
             components[id] = self.component(false, &[(name, "#!/bin/sh\nexit 0\n")]);
         }
@@ -228,8 +228,8 @@ esac
         let snap = json!({"schema_version":1,"channel":"alpha","platform":"linux-x86_64","published_at":"2026-01-01T00:00:00Z","release_tag":format!("v{version}"),"compatibility":{"ecos_agent_version":"0.1.0","ecos_agent_contract_major":1,"ecc_version":"1","ecc_commit":"abc","cli_protocol_version":2,"workspace_schema_version":3,"pdk_schema":"ics55-v2"},
             "components":components,"suites":{
                 "ecc_only":["ecc"],
-                "backend_default":["ecc","yosys","ecc-sizer","kepler-formal","pdk:ics55-9t-standard"],
-                "studio_agent":["ecc","yosys","ecc-sizer","kepler-formal","pdk:ics55-9t-standard","ecc-fe","slang","verilator","ecos-agent"],
+                "backend_default":["ecc","yosys","ecc-placeopt","kepler-formal","pdk:ics55-9t-standard"],
+                "studio_agent":["ecc","yosys","ecc-placeopt","kepler-formal","pdk:ics55-9t-standard","ecc-fe","slang","verilator","ecos-agent"],
                 "frontend_cpu_sim":["ecc-fe-cpu-rtl","ecc-fe-soc-ysyx-am","ecc-fe-difftest-ref","ecc-fe-examples","riscv-toolchain"]
             },
             "pdk_profiles":{"ics55-9t-lite":layers[..3],"ics55-9t-standard":layers[..4],"ics55-9t-full":layers[..5],"ics55-9t-ccs":layers[5..]}});

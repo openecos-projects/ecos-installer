@@ -748,6 +748,79 @@ fn external_pdk_only_accepts_the_upstream_relative_technology_links() {
 }
 
 #[test]
+fn placeopt_profile_binds_path_and_clears_host_overrides() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let record = h.run(&["install"], true).pop().unwrap();
+    assert!(record["trees"].get("ecc-sizer").is_none());
+    assert!(h
+        .cmd()
+        .env("CHIPCOMPILER_ECC_PLACEOPT_ROOT", "leak")
+        .env("ECC_PLACEOPT_BINARY", "leak")
+        .env("CHIPCOMPILER_ECC_SIZER_ROOT", "leak")
+        .args([
+            "exec",
+            "--",
+            "sh",
+            "-ec",
+            r#"
+            test -z "$ECC_PLACEOPT_BINARY$CHIPCOMPILER_ECC_SIZER_ROOT"
+            test "$(command -v ecc-placeopt)" = "$CHIPCOMPILER_ECC_PLACEOPT_ROOT/bin/ecc-placeopt"
+            ecc-placeopt --version
+        "#
+        ])
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn backend_checks_all_selected_engines_and_requires_one() {
+    for (placeopt, sizer, ok) in [
+        (None, None, false),
+        (Some(false), None, false),
+        (Some(true), None, true),
+        (Some(true), Some(true), true),
+        (Some(false), Some(true), false),
+        (Some(true), Some(false), false),
+    ] {
+        let h = Home::new();
+        let mut snap = h.snapshot(1, false);
+        let suite = snap["suites"]["backend_default"].as_array_mut().unwrap();
+        suite.retain(|id| id != "ecc-placeopt");
+        for (id, path, works) in [
+            ("ecc-placeopt", "ecc-placeopt", placeopt),
+            ("ecc-sizer", "bin/Sizer", sizer),
+        ] {
+            if let Some(works) = works {
+                let script = if works {
+                    "#!/bin/sh\ntest \"$*\" = --version\n"
+                } else {
+                    "#!/bin/sh\nexit 1\n"
+                };
+                snap["components"][id] = h.component(false, &[(path, script)]);
+                snap["suites"]["backend_default"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(id));
+            }
+        }
+        h.publish(2, &snap);
+        let result = h.run(&["install"], ok).pop().unwrap();
+        assert_eq!(h.path("state/active/cli.json").is_file(), ok);
+        if !ok {
+            assert_eq!(result["code"], "SELF_CHECK_FAILED");
+            if placeopt.is_none() {
+                assert!(result["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ecc-placeopt or legacy ecc-sizer"));
+            }
+        }
+    }
+}
+
+#[test]
 fn sizer_startup_checks_current_and_packaged_clis() {
     for args in [
         "--version",
@@ -758,12 +831,24 @@ fn sizer_startup_checks_current_and_packaged_clis() {
         let h = Home::new();
         let mut snap = h.snapshot(1, false);
         let script = format!("#!/bin/sh\ntest \"$*\" = \"{args}\"\n");
+        snap["components"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ecc-placeopt");
+        for suite in ["backend_default", "studio_agent"] {
+            snap["suites"][suite][2] = json!("ecc-sizer");
+        }
         snap["components"]["ecc-sizer"] = h.component(false, &[("bin/Sizer", &script)]);
         h.publish(2, &snap);
         let ok = args != "unavailable";
         let result = h.run(&["install"], ok).pop().unwrap();
         assert_eq!(h.path("state/active/cli.json").is_file(), ok);
-        if !ok {
+        if ok {
+            assert!(result["env"]["CHIPCOMPILER_ECC_SIZER_ROOT"].is_string());
+            assert!(result["env"]
+                .get("CHIPCOMPILER_ECC_PLACEOPT_ROOT")
+                .is_none());
+        } else {
             assert_eq!(result["code"], "SELF_CHECK_FAILED");
         }
     }
@@ -773,15 +858,15 @@ fn sizer_startup_checks_current_and_packaged_clis() {
 fn copy_mode_and_appimage_seed_survive_unmount() {
     let h = Home::new();
     let s = h.snapshot(1, false);
-    let sha = s["components"]["ecc-sizer"]["archive_sha256"]
+    let sha = s["components"]["ecc-placeopt"]["archive_sha256"]
         .as_str()
         .unwrap();
     fs::remove_file(h.path(&format!("data/objects/sha256/{sha}/archive.tar"))).unwrap();
-    let seed = h.path(".mount_123/sizer/bin/Sizer");
+    let seed = h.path(".mount_123/placeopt/bin/ecc-placeopt");
     fs::create_dir_all(seed.parent().unwrap()).unwrap();
     fs::write(&seed, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&seed, fs::Permissions::from_mode(0o755)).unwrap();
-    let source = format!("ecc-sizer={}", h.path(".mount_123/sizer").display());
+    let source = format!("ecc-placeopt={}", h.path(".mount_123/placeopt").display());
     let r = h
         .run(
             &[
@@ -909,9 +994,21 @@ fn explicit_snapshot_survives_upgrade_and_ecc_only_clears_inherited_roots() {
     h.snapshot(2, false);
     h.run(&["install", "--with-toolchain"], true);
     let id = old["snapshot_digest"].as_str().unwrap();
-    assert!(h.cmd().env("ECC_PDK_ROOT","leak").env("CHIPCOMPILER_ECC_SIZER_ROOT","leak")
-        .args(["exec","--snapshot",id,"--","sh","-c",r#"test -z "$ECC_PDK_ROOT$CHIPCOMPILER_ECC_SIZER_ROOT" && test "$ECOS_SNAPSHOT_DIGEST" = "$1""#,"sh",id])
-        .status().unwrap().success());
+    let check = r#"
+        test -z "$ECC_PDK_ROOT$CHIPCOMPILER_ECC_SIZER_ROOT"
+        test -z "$CHIPCOMPILER_ECC_PLACEOPT_ROOT$ECC_PLACEOPT_BINARY"
+        test "$ECOS_SNAPSHOT_DIGEST" = "$1"
+    "#;
+    assert!(h
+        .cmd()
+        .env("CHIPCOMPILER_ECC_PLACEOPT_ROOT", "leak")
+        .env("ECC_PLACEOPT_BINARY", "leak")
+        .env("ECC_PDK_ROOT", "leak")
+        .env("CHIPCOMPILER_ECC_SIZER_ROOT", "leak")
+        .args(["exec", "--snapshot", id, "--", "sh", "-ec", check, "sh", id])
+        .status()
+        .unwrap()
+        .success());
 }
 
 #[test]

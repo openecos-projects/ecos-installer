@@ -15,7 +15,7 @@ from envelope import digest, load, now, stamp
 from objects import check, exists, fetch, freeze, hash_stream, relative, tree_info
 
 SLIM_TOOLS = Path(__file__).resolve().parents[2] / "tools/slim-yosys"
-BACKEND = ["ecc", "yosys", "ecc-sizer", "kepler-formal"]
+BACKEND = ["ecc", "yosys", "ecc-placeopt", "kepler-formal"]
 AGENT = ["ecos-agent"]
 FRONTEND = [
     "ecc-fe",
@@ -30,6 +30,7 @@ FRONTEND = [
 ]
 PATTERNS = {
     "ecc": "ecc-cli-linux-x86_64.tar.gz",
+    "ecc-placeopt": "ecc-placeopt-*-linux-x86_64-*.tar.gz",
     "ecc-sizer": "ecc-sizer-*-linux-x64.tar.gz",
     "kepler-formal": "kepler-formal-*-linux-x86_64.tar.gz",
     "ecos-studio": "*.AppImage",
@@ -270,7 +271,19 @@ def compose(
     sources = {}
     yosys_source = None
     versions = {t["name"]: t["versions"][0] for t in registry["tools"]}
-    for cid in BACKEND + FRONTEND + AGENT + (["ecos-studio"] if nightly else []):
+    # Alpha may still pin a historical ECC. Nightlies select the engine from
+    # their own build plan, independently of the alpha registry.
+    requires = versions["ecc"].get("requires", [])
+    legacy = (
+        "ecc-sizer" in tools and "ecc-placeopt" not in tools
+        if nightly
+        else "tool:ecc-sizer" in requires and "tool:ecc-placeopt" not in requires
+    )
+    backend = ["ecc-sizer" if legacy and cid == "ecc-placeopt" else cid for cid in BACKEND]
+    for cid in backend:
+        if not licenses.get(cid):
+            raise ValueError(f"missing audited license for {cid}")
+    for cid in backend + FRONTEND + AGENT + (["ecos-studio"] if nightly else []):
         if nightly and cid in PATTERNS:
             info = tools[cid]
             if info["fresh"]:
@@ -390,8 +403,8 @@ def compose(
         },
         "suites": {
             "ecc_only": ["ecc"],
-            "backend_default": BACKEND + ["pdk:" + default],
-            "studio_agent": BACKEND + ["pdk:" + default, "ecc-fe", "slang", "verilator"] + AGENT,
+            "backend_default": backend + ["pdk:" + default],
+            "studio_agent": backend + ["pdk:" + default, "ecc-fe", "slang", "verilator"] + AGENT,
             "frontend_cpu_sim": [
                 "ecc-fe-cpu-rtl",
                 "ecc-fe-soc-ysyx-am",

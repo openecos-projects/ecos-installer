@@ -51,7 +51,7 @@ Release: ${tag}
 | tool | version | source commit |
 |---|---|---|
 | ecc | ${tool_version[ecc]} | ${tool_commit[ecc]} |
-| ecc-sizer | ${tool_version["ecc-sizer"]} | ${tool_commit["ecc-sizer"]} |
+| ecc-placeopt | ${tool_version["ecc-placeopt"]} | ${tool_commit["ecc-placeopt"]} |
 | kepler-formal | ${tool_version["kepler-formal"]} | ${tool_commit["kepler-formal"]} |
 | pdk (ics55) | ${tool_version["pdk"]} | ${tool_commit["pdk"]} |
 | ecos-studio | ${tool_version["ecos-studio"]} | ${tool_commit["ecos-studio"]} |
@@ -61,7 +61,7 @@ This ECC build uses OSS CAD Suite ${oss_date}.
 $(nightly_install_notes "$tag")
 
 Layout: \`ecc/\` — ECC CLI (PyInstaller onedir, run \`ecc/ecc\`),
-\`ecc-sizer/\` — portable Sizer runtime (run \`ecc-sizer/bin/Sizer\`),
+\`ecc-placeopt/\` — portable PlaceOpt runtime (run \`ecc-placeopt/bin/ecc-placeopt\`),
 \`kepler-formal/\` — Kepler formal verification (run \`kepler-formal/kepler-formal\`),
 \`pdk/\` — the assembled ICS55 PDK (point ECC_PDK_ROOT here),
 \`studio/\` — the ECOS Studio AppImage (run it after extraction).

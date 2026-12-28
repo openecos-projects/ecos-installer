@@ -12,7 +12,7 @@ on:
         options:
           - all
           - ecc
-          - ecc-sizer
+          - ecc-placeopt
           - kepler-formal
           - ecos-studio
           - pdk
@@ -42,7 +42,7 @@ jobs:
       contents: read
       actions: read # Studio fallback to the publish-ecosup workflow artifact
     # ubuntu-22.04 matches the ecos-studio release build; the ecc and
-    # ecc-sizer recipes only aggregate upstream CI artifacts (ecc still uses
+    # ecc-placeopt recipes only aggregate upstream CI artifacts (ecc still uses
     # docker for its clean-distro smoke test).
     runs-on: ubuntu-22.04
     concurrency:

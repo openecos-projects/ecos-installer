@@ -32,7 +32,16 @@ SCIENTIFIC = (
     "nvidia",
     "triton",
 )
-NATIVE = ("ecc_tools", "ecc-tools", "dreamplace", "ecc_dreamplace", "klayout", "thirdparty")
+NATIVE = (
+    "ecc_tools",
+    "ecc-tools",
+    "ecc_placeopt",
+    "ecc-placeopt",
+    "dreamplace",
+    "ecc_dreamplace",
+    "klayout",
+    "thirdparty",
+)
 APPLICATION = ("chipcompiler", "agent", "docs", "ecc", "worker.py")
 
 

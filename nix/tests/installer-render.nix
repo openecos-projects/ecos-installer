@@ -43,6 +43,8 @@ let
     )
   );
   badLiberty = tryModel (withSection "pdk" (p: p // { liberty_files = [ ]; }));
+  placeopt = model.toolsByName.ecc-placeopt;
+  badPlaceoptSha = tryModel (withLock "ecc-placeopt" (l: l // { sha256_hex = "not-hex"; }));
   badSizerName = tryModel (
     withLock "sizer" (
       l:
@@ -93,6 +95,16 @@ pkgs.runCommand "ecos-release-installer-render-check" { } ''
   ) "echo 'semver prerelease !< release' >&2; exit 1"}
   ${lib.optionalString badPlatform.success "echo 'darwin platform should fail' >&2; exit 1"}
   ${lib.optionalString badLiberty.success "echo 'empty liberty_files should fail' >&2; exit 1"}
+  ${lib.optionalString badPlaceoptSha.success "echo 'bad PlaceOpt sha256 should fail' >&2; exit 1"}
+  ${lib.optionalString (
+    !(builtins.all (value: lib.hasInfix value text) [
+      ''PLACEOPT_VERSION="${placeopt.version}"''
+      ''PLACEOPT_ASSET_NAME="${placeopt.assetName}"''
+      ''PLACEOPT_SHA256="${placeopt.sha256}"''
+      placeopt.url
+      placeopt.cnbUrl
+    ])
+  ) "echo 'missing PlaceOpt release references' >&2; exit 1"}
   ${lib.optionalString badSizerName.success "echo 'sizer asset name mismatch should fail' >&2; exit 1"}
   ${lib.optionalString badSizerSha.success "echo 'bad sizer sha256 should fail' >&2; exit 1"}
   ${lib.optionalString badSizerVersion.success "echo 'non-SemVer sizer version should fail' >&2; exit 1"}

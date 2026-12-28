@@ -70,6 +70,32 @@ class OnedirTests(unittest.TestCase):
         for name, data in self.files.items():
             self.assertEqual((copy / name).read_bytes(), data)
 
+    def test_placeopt_without_scientific_runtime(self):
+        root = self.root.parent / "placeopt"
+        files = {
+            "ecc": b"loader",
+            "_internal/python/lib.py": b"python",
+            "_internal/chipcompiler/worker.py": b"worker",
+            "_internal/ecc_placeopt/tool.toml": b"manifest",
+            "_internal/ecc-placeopt/bin/ecc-placeopt": b"native",
+        }
+        for name, data in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        meta = split(root, self.out)
+        self.assertEqual(
+            set(meta["components"]),
+            {"ecc-bootstrap", "ecc-application", "ecc-python-runtime", "ecc-native-tools"},
+        )
+        with tarfile.open(self.out / "ecc-native-tools.tar.gz") as tar:
+            self.assertIn("_internal/ecc_placeopt/tool.toml", tar.getnames())
+            self.assertIn("_internal/ecc-placeopt/bin/ecc-placeopt", tar.getnames())
+        with contextlib.redirect_stdout(io.StringIO()):
+            reassemble(self.out, self.dest)
+        for name, data in files.items():
+            self.assertEqual((self.dest / name).read_bytes(), data)
+
     def test_oversize_scientific_splits_by_package(self):
         (self.root / "_internal/torch/lib/c.so").write_bytes(os.urandom(3000))
         meta = split(self.root, self.out, limit=4000)

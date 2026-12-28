@@ -41,10 +41,15 @@ tag_re = 'v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}(\.[1-9][0-9]*)?'
 # registry metadata
 name = "ecc"
 display_name = "ECOS Chip Compiler"
-description = "ECOS Chip Compiler (ECC) CLI integrating Yosys, ECC-DreamPlace, ECC-Tools, and KLayout for a complete RTL-to-GDS design flow."
+description = "ECOS Chip Compiler (ECC) CLI integrating Yosys, ECC-PlaceOpt, ECC-Tools, and KLayout for a complete RTL-to-GDS design flow."
 category = "backend"
 homepage = "https://github.com/openecos-projects/ecc"
-requires = ["tool:yosys", "tool:ecc-sizer", "tool:kepler-formal", "pdk:ics55"]
+requires = [
+  "tool:yosys",
+  "tool:ecc-placeopt",
+  "tool:kepler-formal",
+  "pdk:ics55",
+]
 # rules
 src = { github = "openecos-projects/ecc", prerelease = true }
 version_map = { strip_prefix = "v" }
@@ -67,8 +72,23 @@ url_template = "https://github.com/YosysHQ/oss-cad-suite-build/releases/download
 cnb_url_template = "https://cnb.cool/ecoslab/oss-cad-suite-build/-/releases/download/{version}/oss-cad-suite-linux-x64-{registry}.tgz"
 strip_prefix = "oss-cad-suite"
 
+[ecc-placeopt]
+# Provisional offline lock (zero digest, size 1). Replace with verified
+# v0.1.0 CPU archive metadata before publishing the registry or runner.
+name = "ecc-placeopt"
+display_name = "ECC PlaceOpt"
+description = "Standalone C++20/CUDA unified placement, useful-skew CTS, timing optimization, and routing engine."
+category = "backend"
+homepage = "https://github.com/openecos-projects/ecc-placeopt"
+requires = []
+src = { github = "openecos-projects/ecc-placeopt", prerelease = true }
+version_map = { strip_prefix = "v" }
+url_template = "https://github.com/openecos-projects/ecc-placeopt/releases/download/{version}/ecc-placeopt-{version}-linux-x86_64-cpu.tar.gz"
+cnb_url_template = "https://cnb.cool/ecoslab/ecc-placeopt/-/releases/download/{version}/ecc-placeopt-{version}-linux-x86_64-cpu.tar.gz"
+strip_prefix = "ecc-placeopt-{version}-linux-x86_64-cpu"
+
 [sizer]
-# Projected as tool:ecc-sizer in the Alpha and daily Nightly channels.
+# Historical ECC releases still require tool:ecc-sizer.
 strip_prefix = "ecc-sizer-{version^}"
 src = { github = "openecos-projects/ecc-sizer", prerelease = true }
 version_map = { strip_prefix = "v" }

@@ -22,6 +22,7 @@ fn command(cfg: &Config, r: &Record, cmd: &OsStr) -> Result<Command> {
         "verilator",
         "riscv-toolchain",
         "yosys",
+        "ecc-placeopt",
         "ecc-sizer",
         "kepler-formal",
     ] {
@@ -54,6 +55,8 @@ fn command(cfg: &Config, r: &Record, cmd: &OsStr) -> Result<Command> {
         c.env("ECOS_HOME", home.canonicalize()?);
     }
     for key in [
+        "CHIPCOMPILER_ECC_PLACEOPT_ROOT",
+        "ECC_PLACEOPT_BINARY",
         "CHIPCOMPILER_ECC_SIZER_ROOT",
         "CHIPCOMPILER_OSS_CAD_DIR",
         "CHIPCOMPILER_KEPLER_FORMAL_ROOT",
@@ -225,13 +228,28 @@ pub fn self_check(cfg: &Config, r: &Record, snap: &Snapshot) -> Result<()> {
         )?;
     }
     if !r.ecc_only {
-        let sizer = r.executable(cfg, "ecc-sizer", &["bin/Sizer", "bin/ecc-sizer"])?;
-        let sizer = sizer.to_str().context("Sizer path")?;
-        // Portable Sizer builds can lack --version. Current Sizer needs an
-        // option pair before --help, while the pinned release accepts empty inputs.
-        check(cfg, r, sizer, &["--version"])
-            .or_else(|_| check(cfg, r, sizer, &["-env", "/dev/null", "--help"]))
-            .or_else(|_| check(cfg, r, sizer, &["-env", "/dev/null", "-f", "/dev/null"]))?;
+        ensure!(
+            r.trees.contains_key("ecc-placeopt") || r.trees.contains_key("ecc-sizer"),
+            "backend requires ecc-placeopt or legacy ecc-sizer"
+        );
+        if r.trees.contains_key("ecc-placeopt") {
+            let exe = r.executable(cfg, "ecc-placeopt", &["bin/ecc-placeopt", "ecc-placeopt"])?;
+            check(
+                cfg,
+                r,
+                exe.to_str().context("PlaceOpt path")?,
+                &["--version"],
+            )?;
+        }
+        if r.trees.contains_key("ecc-sizer") {
+            let sizer = r.executable(cfg, "ecc-sizer", &["bin/Sizer", "bin/ecc-sizer"])?;
+            let sizer = sizer.to_str().context("Sizer path")?;
+            // Portable Sizer builds can lack --version. Current Sizer needs an
+            // option pair before --help, while the pinned release accepts empty inputs.
+            check(cfg, r, sizer, &["--version"])
+                .or_else(|_| check(cfg, r, sizer, &["-env", "/dev/null", "--help"]))
+                .or_else(|_| check(cfg, r, sizer, &["-env", "/dev/null", "-f", "/dev/null"]))?;
+        }
         for (id, options, arg) in [
             ("yosys", &["bin/yosys"][..], "-V"),
             (

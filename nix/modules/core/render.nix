@@ -86,6 +86,9 @@
         // optionalStringField tool.stripPrefix "strip_prefix";
 
       supportedEcc = builtins.fromJSON (builtins.readFile ./ecc-supported.json);
+      # The current lock can still point at a supported, pre-PlaceOpt release.
+      # Preserve its published dependencies until the ECC lock advances.
+      pinnedEcc = lib.findFirst (v: v.version == model.ecc.version) model.ecc.tool supportedEcc;
       toolEntity = tool: {
         name = tool.name;
         display_name = tool.displayName;
@@ -190,7 +193,7 @@
               description = model.ecc.tool.description;
               category = model.ecc.tool.category;
               homepage = model.ecc.tool.homepage;
-              requires = model.ecc.tool.requires;
+              requires = pinnedEcc.requires;
               version = model.ecc.version;
               platform = "linux-x86_64";
               url = model.ecc.url;
@@ -322,6 +325,7 @@
           inherit (model.ecc) tag;
         };
         oss-cad-suite = runnerComponent model.ossCadSuite.name model.ossCadSuite;
+        ecc-placeopt = manifestTool "ecc-placeopt";
         ecc-sizer = runnerComponent model.sizer.name model.sizer;
         kepler-formal = manifestTool "kepler-formal";
       };
@@ -356,6 +360,7 @@
         toolchain_versions = {
           ecc = runnerComponents.ecc.version;
           ossCadSuite = runnerComponents.oss-cad-suite.version;
+          eccPlaceopt = runnerComponents.ecc-placeopt.version;
           eccSizer = runnerComponents.ecc-sizer.version;
           keplerFormal = runnerComponents.kepler-formal.version;
         };
