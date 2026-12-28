@@ -48,12 +48,9 @@ jobs:
     name: Publish registry to OSS
     needs: build
     runs-on: ubuntu-latest
-    # Publishes triggered by a bot/lock-bump merge wait for a required
-    # reviewer on the registry-deploy environment; everything else publishes
-    # straight away on the registry-publish environment, which must stay
-    # unprotected. The approval also gates the legacy sync PR downstream.
+    # Approval also gates the downstream legacy sync PR.
     environment:
-      name: "${{ (contains(github.event.head_commit.message, 'bot/lock-bump') || startsWith(github.event.head_commit.message, 'chore: bump toolchain version locks')) && 'registry-deploy' || 'registry-publish' }}"
+      name: registry-deploy
       url: https://release.openecos.com/tools/registry.json
     steps:
       - name: Checkout
