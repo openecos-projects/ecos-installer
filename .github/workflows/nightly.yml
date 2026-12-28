@@ -40,6 +40,7 @@ jobs:
     name: Prepare changed Nightly components
     permissions:
       contents: read
+      actions: read # Studio fallback to the publish-ecosup workflow artifact
     # ubuntu-22.04 matches the ecos-studio release build; the ecc and
     # ecc-sizer recipes only aggregate upstream CI artifacts (ecc still uses
     # docker for its clean-distro smoke test).

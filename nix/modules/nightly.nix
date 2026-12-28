@@ -201,6 +201,61 @@
             # from toolchain.toml).
             export NIGHTLY_TAG_BODY_RE=${lib.escapeShellArg nightlyModel.tagRe}
             source ${../../nightly}/lib/common.sh
+            source ${../../nightly}/scripts/ecos-studio.sh
+            # Studio must receive a verified, runnable binary without credentials.
+            (
+              cd "$(mktemp -d)"
+              unset GH_TOKEN ECOSUP_BIN NIGHTLY_SITE_DIR
+              NIGHTLY_GH_TOKEN=fixture
+              asset=ecosup-linux-x86_64
+              mkdir -p site/v1/bootstrap
+              printf '#!${pkgs.bash}/bin/bash\n[[ $1 == --version && ! -v GH_TOKEN && ! -v NIGHTLY_GH_TOKEN ]]\n' > "$asset"
+              sha256sum "$asset" > "$asset.sha256"
+              cp "$asset" "$asset.sha256" site/v1/bootstrap/
+              gh() { nightly_die "unexpected download"; }
+              (
+                nightly_studio_stage_ecosup "$PWD"
+                bash -c 'test "$ECOSUP_BIN" = "$PWD/ecosup/$1" && "$ECOSUP_BIN" --version' _ "$asset"
+              )
+              chmod +x "$asset"
+              (
+                ECOSUP_BIN="./$asset"
+                nightly_studio_stage_ecosup "$PWD"
+                test "$ECOSUP_BIN" -ef "$asset"
+              )
+              for bad in "$(sha256sum "$asset" | sed 's|  |  ../|')" "$(printf '%064d  %s' 0 "$asset")"; do
+                echo "$bad" > "site/v1/bootstrap/$asset.sha256"
+                if ( nightly_studio_stage_ecosup "$(mktemp -d)" ) 2>/dev/null; then
+                  nightly_die "accepted invalid ecosup checksum"
+                fi
+              done
+
+              # An incomplete release must be discarded before the artifact
+              # download. Ignore green PRs and pushes on other branches.
+              NIGHTLY_SITE_DIR="$PWD/empty"
+              gh() {
+                local dir="''${!#}"
+                test "$GH_TOKEN" = fixture || nightly_die "missing gh token"
+                case "$1 $2" in
+                  "release download") cp "$asset" "$dir/" ;;
+                  "api repos/$NIGHTLY_RELEASE_REPO") echo trunk ;;
+                  "api "*/publish-ecosup.yml/runs*)
+                    echo '{"workflow_runs":[
+                      {"id":1,"conclusion":"success","head_branch":"trunk","event":"pull_request"},
+                      {"id":2,"conclusion":"success","head_branch":"other","event":"push"},
+                      {"id":3,"conclusion":"failure","head_branch":"trunk","event":"push"},
+                      {"id":4,"conclusion":"success","head_branch":"trunk","event":"workflow_dispatch"}
+                    ]}' ;;
+                  "run download")
+                    test "$3" = 4 && test ! -e "$dir/$asset" || nightly_die "untrusted or mixed download"
+                    cp "$asset" "$asset.sha256" "$dir/" ;;
+                  *) nightly_die "unexpected gh call" ;;
+                esac
+              }
+              nightly_studio_stage_ecosup "$(mktemp -d)"
+              "$ECOSUP_BIN" --version
+            )
+
             source ${../../nightly}/scripts/ecc.sh
             probe='{"version":"1.2.3","pdk_schema":"ics55-v2","supported_pdk_profiles":["ics55-9t-standard"]}'
             test "$(nightly_ecc_runtime_version <<<"$probe")" = 1.2.3
