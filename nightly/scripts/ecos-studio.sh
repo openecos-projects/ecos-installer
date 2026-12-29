@@ -5,6 +5,66 @@
 # Builds land in $NIGHTLY_ASSETS_DIR; publishing happens in
 # nightly_recipe_release.
 
+nightly_studio_download_ecosup() {
+  local dir="$1" asset="$2" repo="$NIGHTLY_RELEASE_REPO"
+  local branch run_id
+  if nightly_gh release download ecosup-bootstrap --repo "$repo" \
+    --pattern "$asset" --pattern "$asset.sha256" --dir "$dir" &&
+    [[ -f "$dir/$asset" && -f "$dir/$asset.sha256" ]]; then
+    return
+  fi
+
+  # A failed or partial release download must never supply half of a pair.
+  rm -f -- "$dir/$asset" "$dir/$asset.sha256"
+  branch="$(nightly_gh api "repos/$repo" --jq '.default_branch')"
+  [[ -n $branch ]] || nightly_die "missing default branch for $repo"
+  run_id="$(nightly_gh api "repos/$repo/actions/workflows/publish-ecosup.yml/runs?branch=$branch&status=success&per_page=20" |
+    jq -r --arg branch "$branch" '
+      first(.workflow_runs[] | select(
+        .conclusion == "success" and .head_branch == $branch and
+        (.event == "push" or .event == "workflow_dispatch")
+      ) | .id) // empty')"
+  [[ $run_id =~ ^[0-9]+$ ]] || nightly_die "no trusted ecosup artifact in $repo"
+  nightly_gh run download "$run_id" --repo "$repo" --name "$asset" --dir "$dir"
+}
+
+# Resolve paths in the caller's checkout, before entering the Studio clone.
+nightly_studio_stage_ecosup() {
+  local dir="$1/ecosup" asset=ecosup-linux-x86_64
+  local bootstrap="${NIGHTLY_SITE_DIR:-$PWD/site}/v1/bootstrap"
+  local ecosup_bin="${ECOSUP_BIN:-}" checksum expected actual
+  if [[ -n $ecosup_bin ]]; then
+    [[ $ecosup_bin == /* ]] || ecosup_bin="$PWD/$ecosup_bin"
+  else
+    mkdir "$dir"
+    ecosup_bin="$dir/$asset"
+    if [[ -f "$bootstrap/$asset" && -f "$bootstrap/$asset.sha256" ]]; then
+      cp -- "$bootstrap/$asset" "$bootstrap/$asset.sha256" "$dir/"
+    else
+      nightly_studio_download_ecosup "$dir" "$asset"
+    fi
+
+    [[ -f $ecosup_bin && -f $ecosup_bin.sha256 && ! -L $ecosup_bin && ! -L $ecosup_bin.sha256 ]] ||
+      nightly_die "missing or invalid ecosup bootstrap pair"
+    # Read the whole sidecar, rejecting embedded NULs, extra records and
+    # paths. Only hash the fixed staging path, never a name from the file.
+    if IFS= read -r -d '' checksum <"$ecosup_bin.sha256"; then
+      nightly_die "invalid ecosup checksum"
+    fi
+    [[ ${checksum%$'\n'} =~ ^([[:xdigit:]]{64})[[:blank:]]+[*]?"$asset"$ ]] ||
+      nightly_die "invalid ecosup checksum"
+    expected="${BASH_REMATCH[1],,}"
+    actual="$(sha256sum <"$ecosup_bin")"
+    [[ ${actual%% *} == "$expected" ]] || nightly_die "ecosup SHA-256 mismatch"
+    chmod 755 "$ecosup_bin"
+  fi
+
+  if [[ ! -f $ecosup_bin || ! -x $ecosup_bin ]] || ! "$ecosup_bin" --version >/dev/null; then
+    nightly_die "missing or unusable ecosup: $ecosup_bin"
+  fi
+  export ECOSUP_BIN="$ecosup_bin"
+}
+
 nightly_recipe_ecos_studio() (
   tool=ecos-studio
   repo="$(nightly_tool_repo ecos-studio)"
@@ -20,6 +80,7 @@ nightly_recipe_ecos_studio() (
   # Cleanup is best-effort: a leftover workdir must not fail a green run.
   trap 'rm -rf "$workdir" 2>/dev/null || nightly_log "warning: could not clean $workdir"' EXIT
 
+  nightly_studio_stage_ecosup "$workdir"
   nightly_clone "$repo" "$workdir/src"
   cd "$workdir/src" || exit 1
 
@@ -51,10 +112,13 @@ nightly_recipe_ecos_studio() (
   shopt -s nullglob
   sizer_tarballs=("$NIGHTLY_ASSETS_DIR"/ecc-sizer-*-linux-x64.tar.gz)
   if [ ${#sizer_tarballs[@]} -eq 0 ]; then
-    latest_tag="$(nightly_latest_release_tag)"
-    [ -n "$latest_tag" ] ||
-      nightly_die "no sizer runtime available: no fresh build and no previous nightly"
-    nightly_carry_forward "$latest_tag" ecc-sizer
+    previous="${NIGHTLY_PREVIOUS:?}"
+    name="$(jq -er '.components["ecc-sizer"].archive_name' "$previous")"
+    digest="$(jq -er '.components["ecc-sizer"].archive_sha256' "$previous")"
+    url="$(jq -er '.components["ecc-sizer"].mirrors[] | select(.mirror_id=="cn-oss").url' "$previous")"
+    [[ $name == ecc-sizer-*-linux-x64.tar.gz && $name != */* ]] || nightly_die "invalid Sizer name"
+    curl -fsSL --retry 3 "$url" -o "$NIGHTLY_ASSETS_DIR/$name"
+    echo "$digest  $NIGHTLY_ASSETS_DIR/$name" | sha256sum -c -
     sizer_tarballs=("$NIGHTLY_ASSETS_DIR"/ecc-sizer-*-linux-x64.tar.gz)
   fi
   [ ${#sizer_tarballs[@]} -ge 1 ] || nightly_die "no sizer tarball in $NIGHTLY_ASSETS_DIR"

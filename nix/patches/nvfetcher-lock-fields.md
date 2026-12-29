@@ -26,7 +26,7 @@ Each generated.json entry gains three fields at entry top level (siblings of
   failure fails the build; `null` is unrepresentable for this field.
 - `cnb_sha256` — lowercase hex sha256 of an additional CNB url prefetched for
   the package, for the rare cases where the CNB mirror's bytes differ from the
-  GitHub bytes (in practice the ICS55 PDK base package). `null` when the
+  GitHub bytes. `null` when the
   package does not declare a CNB url.
 
 Example entry (fetch.url package with a CNB url declared):
@@ -34,16 +34,16 @@ Example entry (fetch.url package with a CNB url declared):
 ```json
 {
     "cnb_sha256": "9bd412ce…",
-    "name": "icsprout55-base",
+    "name": "example-base",
     "sha256_hex": "68f81ab6…",
     "size": 49757561,
     "src": {
         "name": null,
         "sha256": "sha256-…",
         "type": "url",
-        "url": "https://github.com/openecos-projects/icsprout55-pdk/archive/refs/tags/v1.10.102.tar.gz"
+        "url": "https://github.com/example/project/archive/0123456789abcdef0123456789abcdef01234567.tar.gz"
     },
-    "version": "v1.10.102"
+    "version": "0123456789abcdef0123456789abcdef01234567"
 }
 ```
 
@@ -54,10 +54,10 @@ The CNB url is declared per package with the new `fetchCnb` combinator; like
 
 ```haskell
 define $
-  package "icsprout55-base"
-    `sourceManual` "v1.10.102"
-    `fetchUrl` (\v -> "https://github.com/openecos-projects/icsprout55-pdk/archive/refs/tags/" <> coerce v <> ".tar.gz")
-    `fetchCnb` (\v -> "https://cnb.cool/ecoslab/icsprout55-pdk/-/git/archive/" <> coerce v <> ".tar.gz")
+  package "example-base"
+    `sourceManual` "0123456789abcdef0123456789abcdef01234567"
+    `fetchUrl` (\v -> "https://github.com/example/project/archive/" <> coerce v <> ".tar.gz")
+    `fetchCnb` (\v -> "https://cnb.cool/example/project/-/git/archive/" <> coerce v <> ".tar.gz")
 ```
 
 The CNB prefetch goes through the same cached `RunFetch` shake rule as the

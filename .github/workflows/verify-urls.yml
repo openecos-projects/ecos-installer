@@ -2,6 +2,11 @@ name: Verify registry URL parity
 on:
   schedule:
     - cron: "23 4 * * *"
+  workflow_call:
+    inputs:
+      expected_sha:
+        required: true
+        type: string
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Compare URL checksums
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           fetch_sha() {
             # Hash bytes fetched to disk, not a `curl | sha256sum` pipe: the
@@ -53,6 +60,10 @@ jobs:
           fi
           echo "oss=$oss"
           echo "old=$old"
+          if [ -n "$EXPECTED_SHA" ] && [ "$oss" != "$EXPECTED_SHA" ]; then
+            echo "::error::official registry differs from the published artifact"
+            exit 1
+          fi
           if [ "$oss" != "$old" ]; then
             echo "::error::registry URLs diverge (oss=$oss old=$old)"
             exit 1

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Offline unit tests for nix/registry-url-checker.py (no network).
+"""Offline unit tests for nix/tools/registry-url-checker.py (no network).
 
 Run directly, or from a Nix store checkout by pointing
 REGISTRY_URL_CHECKER at the checker module path.
@@ -22,7 +22,7 @@ import unittest
 
 
 def load_checker():
-    default = Path(__file__).resolve().parents[1] / "registry-url-checker.py"
+    default = Path(__file__).resolve().parents[1] / "tools" / "registry-url-checker.py"
     module_path = Path(os.environ.get("REGISTRY_URL_CHECKER", default))
     spec = importlib.util.spec_from_file_location("registry_url_checker", module_path)
     assert spec is not None
@@ -34,6 +34,7 @@ def load_checker():
 
 
 registry_url_checker = load_checker()
+PDK_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 class FakeResponse:
@@ -95,14 +96,14 @@ def sample_registry() -> dict[str, Any]:
                 "id": "ics55",
                 "versions": [
                     {
-                        "version": "1.10.102",
+                        "version": PDK_COMMIT,
                         "platforms": {
                             "all-platform": {
                                 "url": "https://example.com/pdk.tar.gz",
                                 "cnb_url": "https://cnb.example.com/pdk.tar.gz",
                                 "sha256": "0" * 64,
                                 "size": 3,
-                                "strip_prefix": "pdk-1.10.102",
+                                "strip_prefix": f"icsprout55-pdk-{PDK_COMMIT}",
                                 "packages": [
                                     {
                                         "path": "a.tar.bz2",
@@ -265,7 +266,7 @@ class RegistryUrlCheckerTests(unittest.TestCase):
             return FakeResponse(206)
 
         error = registry_url_checker.check_url_reachable(
-            "https://cnb.cool/ecoslab/icsprout55-pdk/-/git/archive/v1.0.0.tar.gz",
+            f"https://cnb.cool/example/project/-/git/archive/{PDK_COMMIT}.tar.gz",
             opener=opener,
         )
 

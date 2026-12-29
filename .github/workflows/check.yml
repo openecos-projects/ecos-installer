@@ -13,9 +13,21 @@ jobs:
         uses: actions/checkout@v7
       - name: Setup Nix
         uses: ./.github/actions/setup-nix
+      - name: Verify OSS CAD Suite against the selected ECC tag
+        run: python3 nix/tools/ecc-oss-lock.py verify nix/toolchain.toml nix/_sources/generated.json
+      - name: Offline signed publication and increment tests
+        run: python3 -m unittest discover -s nix/tests -p 'test_*.py'
+      - name: Bootstrapper e2e check
+        run: python3 nix/tests/bootstrap-e2e.py --template templates/ecc-installer.sh.in
+      - name: Packaging slim and 9T tiering tests
+        run: python3 -m unittest discover -s tools/tests
+      - name: Run ecosup Rust checks and tests
+        run: |
+          cargo fmt --manifest-path ecosup/Cargo.toml -- --check
+          cargo test --manifest-path ecosup/Cargo.toml
       - name: Run flake checks
         run: nix flake check
       - name: Check registry URLs
         run: |
-          nix build .#tool-registry
+          nix build .#upstream-registry
           nix run .#check-registry-urls -- result

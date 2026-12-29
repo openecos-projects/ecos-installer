@@ -1,45 +1,127 @@
-# ecos-release
+# ECOS installer
 
-Generates and publishes the POSIX ECC installer. End users still install with `curl | sh`; they do not need Nix.
+ECOS is in **Alpha testing** on Linux x86_64 (ECC requires glibc ≥ 2.34). The ECC CLI and ECOS Studio use [ecosup](ecosup/README.md), the Rust installer for signed toolchain snapshots. End users do not need Nix. The v1 installer service supports the ICS55 main PDK (`ics55-v2`, 9T) only. Public installation requires a release build with production trust keys, published bootstrap files and a signed snapshot whose ECC runtime reports this schema.
 
-Supported platform: Linux x86_64, glibc ≥ 2.34.
+The published ECC `v0.1.0-alpha.12` binary cannot activate a 9T snapshot. Check `ecc version --json` for `pdk_schema` set to `ics55-v2` and `ics55-9t-standard` in `supported_pdk_profiles` when selecting a build.
 
 ## Install ECC
 
-```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
-```
+**Do not run the public `latest/ecc-installer.sh` script for ICS55 9T.** The copy checked on 2026-12-23 installs an obsolete PDK directly. Obtain a trusted release of `ecosup` from your deployment administrator and verify its signature or SHA-256 through an independent channel. Use a service that has published a signed 9T snapshot. If none is available, stop before installation.
 
-With OSS CAD Suite, the ICS55 PDK, and ecc-sizer:
+The following commands use `jq` to select the standard 9T profile and pin the exact snapshot resolved by `ecosup`. If you use a private mirror or Nightly, pass the same `--mirror` and `--channel` options to both `resolve` and `install`.
 
 ```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+(
+  set -eu
+  plan=$(ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard)
+  digest=$(printf '%s\n' "$plan" | jq -er '
+    select(.event == "plan" and .pdk_profile == "ics55-9t-standard" and .disk_ok)
+    | .snapshot_digest')
+  ecosup install --profile cli --with-toolchain --pdk-profile standard --expected-snapshot "$digest"
+  ecosup exec --profile cli -- ecc version --json
+  ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+  ecosup doctor --verify-integrity
+)
 ```
 
-`--download-source auto|github|cnb` selects the mirror (`auto` tries GitHub, then CNB). The PDK base's CNB mirror is a distinct git archive with its own SHA-256.
-
-Nightly toolchain (ecc, ecc-sizer, kepler-formal, ICS55 PDK from the dated nightly bundle; repoints the `ecc` wrapper — rerun without `--nightly` to switch back):
+Direct installation activates the CLI profile. Run `ecosup exec --profile cli -- ecc <args>` to use that profile even if an older `ecc` is on your PATH. For a shorthand in a POSIX shell, define the following function in your session.
 
 ```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
 ```
 
-`--nightly-tag vX.Y.Z-nightly.YYYYMMDD[.N]` pins a specific nightly and skips the releases API lookup. The nightly bundle carries no OSS CAD Suite: `--nightly --with-toolchain` installs the stable one alongside, and a bare `--nightly` reuses the stable OSS CAD Suite if it is already installed. Only the newest nightly is mirrored to CNB, so `--download-source cnb` with an older tag falls back to GitHub. Installed nightly trees live in `<data>/nightly/<tag>/`; installing a new tag removes the older trees.
+The default installation includes ECC, Yosys, ECC Sizer, Kepler Formal and the **standard ICS55 9T** PDK. `--ecc-only` selects a minimal install. Upgrades carry forward the selected suite and PDK tier. Use `--with-toolchain` to expand a minimal installation. The plan reports download, reuse and peak disk bytes, available space and destination. Allow at least 6 GiB for standard and 15 GiB for full on a cold install. The estimate grows with archive sizes and copy requirements.
 
-If GitHub is unreachable, set a prefix that replaces `https://github.com`:
+A fresh CLI install uses `backend_default` and skips Agent and frontend tools. Use the same options for `resolve`, `fetch` and `install`.
+
+- `ecosup install --with-agent` selects `studio_agent`, adding ECOS Agent, ECC FE, Slang and Verilator (about 44 MiB). Run `ecosup exec -- ecos-agent probe --json` to check backend and frontend availability.
+- `--with-cpu-sim` independently adds `frontend_cpu_sim` (about 537 MiB), including the RISC-V toolchain. Combine both flags for Agent with CPU simulation.
+
+## Choose a region or work offline
+
+| Option | Signed control files | Component data |
+| --- | --- | --- |
+| `--mirror cn` | Aliyun OSS/CDN | CNB Release, then OSS/CDN. GitHub redirects are blocked. |
+| `--mirror global` | GitHub Pages, then OSS/CDN | GitHub Releases, then OSS/CDN |
+| `--mirror auto` | Regional defaults and signed fallback policy | Remembers recent successes and failure cooldowns |
+| `--mirror https://mirror.example.org` | Private static v1 site | Same origin, content-addressed objects |
+| `--offline` | Locally verified metadata | Verified local objects, trees and seeds only |
+
+No Cloudflare account or GitHub API token is needed. A signed `v1/mirrors.json` can add endpoints and change priority without a new client. Use the same profile options when preparing and consuming an offline installation.
 
 ```sh
-export ECC_GITHUB_BASE_URL=https://ghfast.top/https://github.com
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+ecosup fetch --mirror cn --pdk-profile lite
+ecosup install --offline --pdk-profile lite
+ecosup exec --offline --profile cli -- ecc pdk verify --profile lite
 ```
 
-CNB URLs are not rewritten. Direct OSS URLs skip Cloudflare and are not counted in Google Analytics.
+A new offline install needs a current signed channel and its exact snapshot. Running an already installed snapshot is independent of channel freshness. For a completely disconnected shell use the installed binary directly.
 
-Data lands in `$XDG_DATA_HOME/ecc` (or `~/.local/share/ecc`). The wrapper goes to `$XDG_BIN_HOME` or `~/.local/bin`. `ECC_INSTALL_DIR` overrides the data root and must be an absolute path.
+## ICS55 9T tiers
 
-The installer also enables shell completion for the login shell reported by
-`$SHELL` (`bash`, `zsh`, or `fish`) by running `ecc --install-completion`.
-Pass `--no-completion` to skip it, or run `ecc --install-completion` later.
+| CLI selection | Contents |
+| --- | --- |
+| `--pdk-profile lite` | Base, GDS, 9 NLDM files across MAX/TYP/MIN |
+| `--pdk-profile standard` | Adds WCL and ML for all five PVT corners in the 13 default STA scenarios, 15 NLDM files |
+| `--pdk-profile full` | Adds 33 extended files for 48 NLDM files across 16 corners |
+| `pdk add ccs` | Optional CCS overlay on any NLDM selection |
+
+Run `ecosup resolve --pdk-profile standard` with the desired tier to see download sizes for the selected snapshot and local cache.
+
+```sh
+ecosup pdk status
+ecosup pdk add standard
+ecosup pdk add extra
+ecosup pdk add ccs --corner ss
+ecosup pdk import /opt/eda/ics55 --shared-readonly
+ecosup install --shared-pdk /opt/eda/ics55
+```
+
+`extra` completes the full NLDM set. Additions use the active snapshot and keep existing layers. Older snapshots with the seven upstream GDS/NLDM packages map to full. Managed, imported and shared PDKs must contain `VERSION` set to `ics55-v2`. The installer checks standard-cell Liberty and GDS supplements against `sha256/release-files.sha256` (NLDM/GDS) and `sha256/release-ccs-lib-files.sha256` (CCS, required when CCS files are present). IO Liberty and device model files ship in the base archive. Earlier 9T snapshots can use a single root `release-files.sha256`. Mixing the two layouts fails verification. Imported and team directories remain external and untouched.
+
+Recursive external checkouts may include the optional `IP/PLL/ics55_ecos_pll/` submodule. Release checksums take precedence there. Elsewhere, unlisted `.lib` and `.gds` files must match the [ICS55 base checksums](ecosup/ics55-v2-base-libs.sha256) for IO Liberty and device models.
+
+For imported and shared PDKs, installing any analog files under `virtuoso/`, `pv/XRC/` or `techfile/nxtgrd/` requires the complete file set listed in `sha256/release-analog-files.sha256`. Digital-only installations work with or without this manifest.
+
+### EMIR technology file
+
+Since ECC #702, CLI runs that include `emir` require an explicit absolute path to an existing process technology file. For ICS55, an example is `<pdk_root>/techfile/tech/ICsprout55_TYP.tech`. ECOS Studio and the Web GUI configure this file automatically when they detect it on ICS55.
+
+```sh
+ecc param set emir.technology_file_path /absolute/path/to/process.tech
+```
+
+Append `--workspace NAME` to configure an existing workspace.
+
+## Alpha, Nightly and recovery
+
+`alpha` is the default channel and `stable` is its compatibility alias. The daily Nightly schedule uses `v<base>-nightly.<yyyymmdd>[.N]` and skips unchanged releases. Each signed snapshot binds the exact ECC build, tools and PDK. An ECC-only change reuses unchanged components. Use a tag from the signed channel history to restore a dated release. The tag below is an example.
+
+```sh
+ecosup install --channel nightly --mirror global
+ecosup install --channel nightly --version v0.1.0-nightly.20261215
+ecosup list --all
+ecosup install --channel alpha
+ecosup doctor --repair
+```
+
+An upgrade must pass signature, content, protocol, dependency and PDK checks before activation. A failed check leaves the old active pointer in place. For an earlier installed environment, run `ecosup exec --snapshot <digest> -- ecc version --json`. Keep the last known good release until the new one has passed a real workload. The installer only discovers legacy receipts and directories.
+
+## Shared CLI and Studio storage
+
+Both products must use the same `ECOS_HOME` or XDG roots. Installing CLI first lets Studio reuse verified trees. Installing Studio first gives CLI the same benefit, including a verified Sizer seed copied out of the AppImage mount. The two active pointers remain independent. The terminal entry points correspond to `ecosup exec --profile cli -- ecc` and `ecosup exec --profile studio -- ecc`. Workspaces can pin a snapshot digest for an entire job. See the [ecosup guide](ecosup/README.md) for paths, trust configuration, repair and NDJSON.
+
+### Reclaim local storage
+
+Preview with `ecosup gc --dry-run --json`, then run `ecosup gc` to reclaim unused trees, managed PDK views, archives and partial downloads older than an hour. Active installations, live or recent leases and the two most recent distinct bindings per product are protected. Use `--keep-recent N` to adjust that history. GC keeps binding and snapshot metadata. Older versions and archives staged only by `fetch` may need downloading again before offline use. Integrity checks cover historical bindings, so `doctor --repair` can restore data that GC removed.
+
+## Develop and test
+
+```sh
+cargo fmt --manifest-path ecosup/Cargo.toml -- --check
+cargo test --offline --manifest-path ecosup/Cargo.toml
+sh -n templates/ecc-installer.sh.in
+```
 
 ## Generate and publish
 
@@ -56,37 +138,15 @@ nix run .#publish-oss -- v<tag>  # PUT the immutable versioned object; advance l
 nix run .#publish-registry-oss   # PUT the registry as the mutable tools/registry.json object; verify the anonymous read
 ```
 
-`bump` rewrites only `nix/_sources/generated.json`; rules and metadata stay hand-edited in `nix/toolchain.toml`. The 6 mutable `-latest` entries are re-prefetched whenever they are inside the selection; entries outside it are carried over untouched. `pin` overrides one component's version source for the run (the publish-installer workflow still uses the older `nix run .#update-ecc` bridge for now). A full bump of the prerelease components (ecc, sizer) needs `GITHUB_TOKEN` (or `GH_TOKEN`) in the environment for nvchecker's GitHub API calls. A scheduled workflow (`auto-bump.yml`) runs a full bump daily and opens or updates the `bot/lock-bump` PR when locks drift; the bump run itself gates on `nix flake check` and registry URL checks.
+`bump` rewrites only `nix/_sources/generated.json`; rules and metadata stay hand-edited in `nix/toolchain.toml`. The 6 mutable `-latest` entries are re-prefetched whenever they are inside the selection; entries outside it are carried over, with one coupled update: selecting ECC also resolves OSS CAD Suite from the selected ECC tag’s `.github/revision.toml`. The supported stable tags alpha.11 and alpha.12 predate that file and retain the verified 2026-08-27 archive. `pin` overrides one component's version source for the run. Pin ECC to select its suite. The release command `nix run .#update-ecc -- <tag>` uses the same atomic update. A full bump of the prerelease components (ecc, sizer) needs `GITHUB_TOKEN` (or `GH_TOKEN`) in the environment for nvchecker's GitHub API calls. A scheduled workflow (`auto-bump.yml`) runs a full bump daily and opens or updates the `bot/lock-bump` PR when locks drift; the bump run itself gates on `nix flake check` and registry URL checks.
 
 Publishing needs `OSS_ACCESS_KEY_ID` and `OSS_ACCESS_KEY_SECRET` plus the bucket coordinates `OSS_BUCKET`, `OSS_ENDPOINT`, and `OSS_PUBLIC_BASE`; CI reads all five from repository secrets. A versioned object cannot be overwritten with different bytes. `latest` never moves to an older SemVer.
 
 ## Nightly builds
 
-`nightly.yml` builds ecos-studio and aggregates ecc, ecc-sizer, kepler-formal, and the ICS55 PDK every night, publishing **one dated prerelease on this repository** (oss-cad-suite-build style): `v0.1.0-nightly.<yyyymmdd>[.N]`, where `.N` is the same-day rerun suffix (auto-incremented past any colliding tag; `NIGHTLY_SUFFIX` overrides it). Aggregation over rebuilding: ecc ships the PyInstaller bundle artifact of the newest main commit with a green nightly CI check (the existing `ci.yml` schedule at 18:17 UTC — when no green run exists yet, ecc is skipped for the night and its content carries forward), ecc-sizer ships its repository's newest green CI artifact, kepler-formal ships its own repository's latest nightly prerelease (verified against its `.sha256` sidecar), and the PDK is assembled from its newest complete release. Only the ecos-studio AppImage is built from source (no upstream CI artifact exists for it), tracked to its default-branch HEAD. Published dated tags are never overwritten; the newest 14 dated nightlies are kept. Two assets per nightly (plus their sidecars):
+The v1 release unit is a signed component snapshot. Scheduled CI gathers successful upstream builds, records commit and ABI information, and publishes only after regional verification and combination tests. Release testing requires a clean HOME/XDG, the actual signed registry and packages, and a full GCD RTL-to-GDS run. Legacy aggregate bundles may still be published during migration. The v1 client reads static channels and immutable objects.
 
-- `ecc-cli-nightly-linux-x86_64.tar.gz` — the CLI toolchain bundle: `ecc/` PyInstaller onedir, `ecc-sizer/` and `kepler-formal/` portable runtimes, `pdk/` assembled ICS55 PDK. This is what `ecc-installer.sh --nightly` downloads
-- `ecos-nightly-linux-x86_64.tar.gz` — the same plus `studio/`, the ECOS Studio AppImage, for manual one-stop downloads
-
-The rolling `latest` prerelease provides fixed download URLs:
-
-- [Full bundle](https://github.com/openecos-projects/ecos-installer/releases/download/latest/ecos-nightly-linux-x86_64.tar.gz)
-- [CLI bundle](https://github.com/openecos-projects/ecos-installer/releases/download/latest/ecc-cli-nightly-linux-x86_64.tar.gz)
-
-Each URL also has a `.sha256` sidecar. The `latest` assets are byte-identical to the newest dated nightly, selected by tag version; an older backfill cannot replace a newer bundle. The dated tag inside `ecos-manifest.toml` stays unchanged. This uses an explicit `latest` tag because GitHub's `/releases/latest/download/` redirect excludes prereleases. The rolling release is excluded from dated-nightly retention.
-
-Every nightly publish updates this alias. Runs without new builds also repair a missing or incomplete alias. To bootstrap or repair it without rebuilding tools, dispatch `nightly.yml` with `tool: latest`, or run `nix run .#nightly-build -- latest` with the release token. This also supports older dated releases that have only the full bundle; their CLI URL becomes available once a nightly containing the CLI bundle is published.
-
-The PDK recipe reads its package set and validation file list from a projection of `toolchain.toml`, so the assembled layout can never drift from what the installer produces. OSS CAD Suite stays with the installer's `--with-toolchain` path. Each bundle also carries an `ecos-manifest.toml` at its root — the machine interface for `ecc-installer.sh --nightly`: the tag, every tool's version and commit, and the PDK validation file list (the same `toolchain.toml` projection), rendered by `nix/modules/nightly.nix` and substituted at publish time.
-
-The release body records each tool's full version (`<toolbase>-nightly.<date>.g<sha>`, with the base being the tool's next planned release; kepler-formal's version comes from its own nightly tag) and source commit, plus compare links against the previous nightly. A tool is rebuilt only when its HEAD moved or the recipe (`nightly/` tree hash, recorded in the body) changed; unchanged tools carry their content forward from the previous nightly's bundle, and when nothing moved at all no dated release is created.
-
-The nightly release is a separate download channel: the registry keeps tracking the tools' stable releases and Studio's runtime downloads are unaffected, while the installer can consume the bundle directly via `--nightly` (validated against the bundle's `ecos-manifest.toml`, so the checks cannot drift from the nightly assembly). The CNB mirror of this repository retains only the latest nightly, which matches the rolling semantics.
-
-The builds are driven by `nix run .#nightly-build -- <all|ecc|ecc-sizer|kepler-formal|ecos-studio|pdk|release|latest>`, but nix only wraps the orchestration — aggregation downloads upstream artifacts and the one source build (ecos-studio) runs the repository's own Makefile, so published artifacts never reference `/nix/store`. Every artifact passes a smoke test before the release is created (the ecc tarball additionally runs on a clean ubuntu:24.04 container). The workflow runs as one serial job: ecc-sizer aggregates before ecos-studio because the AppImage bundles the sizer runtime, preferring that run's fresh artifact over the carried-forward one.
-
-Manual triggers: `nightly.yml`'s `workflow_dispatch` takes `tool` (all, one tool, or `latest` to sync the rolling release), `force` (build even when HEAD is already covered), and `suffix` (same-day rerun). Tokens: the release itself uses the workflow's `GITHUB_TOKEN` (`contents: write` on this repository, injected only into the build step); the ecc and ecc-sizer recipes additionally need a `NIGHTLY_READ_TOKEN` repository secret — a read-only fine-grained PAT with Actions: read on `ecc` and `ecc-sizer` — to read ecc's nightly CI gate and download the two CI artifacts. kepler-formal reads a public repository and falls back to `GITHUB_TOKEN` when the read token is absent. Third-party build code (make, pnpm) never sees either token. For local runs, ecc needs docker for its clean-distro smoke test and ecos-studio expects an Ubuntu 22.04 host.
-
-`publish-installer.yml` also runs automatically on every push to main that changes the ecc lock version (which is exactly what a merged `bot/lock-bump` PR does when ecc drifted): it re-runs the flake checks, builds the installer from the locked versions, and publishes the locked tag. Pushes that touch the lock file without changing the ecc version are skipped. The auto-publish job runs on the `installer-deploy` environment — configure a required reviewer on it in the repository settings so every installer release gets an explicit human approval. The built script is uploaded as the `ecc-installer` workflow artifact before the gate, so the reviewer can download the exact bytes that will be published; the publish job re-checks that the artifact's `ECC_VERSION` matches the lock tag. Manual dispatches run on the unprotected `installer-manual` environment; the dispatch itself is the approval.
+Changes to installer templates, rules, locks or rendering inputs on main trigger `publish-installer.yml`. The generated script carries an independent numeric `INSTALLER_REVISION` from the source commit timestamp. Each immutable revision is stored at `installers/ecc/v<ECC version>/r<revision>/ecc-installer.sh`. The stable latest URL advances by ECC SemVer and then by revision. Scripts published before revisions compare as revision zero. Previously published tag URLs remain available. Reverting a template change on main creates a newer revision for the same ECC. The auto-publish job runs on the `installer-deploy` environment — configure a required reviewer on it in the repository settings so every installer release gets an explicit human approval. The built script is uploaded as the `ecc-installer` workflow artifact before the gate, so the reviewer can download the exact bytes that will be published; the publish job re-checks that the artifact's `ECC_VERSION` matches the lock tag. Manual dispatches run on the unprotected `installer-manual` environment; the dispatch itself is the approval.
 
 
 ## `nix flake check`
@@ -97,32 +157,35 @@ Default checks do not download the real ECC, OSS CAD Suite, or PDK archives.
 |---|---|
 | `semver` | SemVer 2.0.0 order: `0.1.0-alpha.10` < `alpha.11` < `0.1.0`; numeric ident `0`; build metadata ignored |
 | `installer-render` | Render the installer from the current TOML; reject darwin / empty Liberty lists; no leftover placeholders |
-| `publish` | `latest` policy: missing → advance, older → keep, same version + same bytes → keep, same version + different bytes → reject, malformed `ECC_VERSION` → reject |
+| `publish` | `latest` policy: missing → advance, older → keep, same ECC version → compare installer revisions, equal revision + differing bytes → reject, malformed `ECC_VERSION` → reject |
 | `nightly-syntax` | `bash -n` and `shellcheck` on the nightly driver and recipes, plus unit assertions for the bash SemVer compare and decimal increment |
 | `nightly-latest` | Offline rolling-release publication: legacy bootstrap, cached assets, version ordering, repeat runs, partial-upload recovery, and download/checksum failures |
 | `actionlint` | `actionlint` over `.github/workflows` (expression validity, context availability) |
 | `archive` | `tarfile` safety on synthetic tars: traversal, absolute paths, control characters, escaping links, FIFOs, empty Liberty inventories |
 | `installer-syntax` | `dash -n`, `bash -n`, and `shellcheck -s dash -S error` on the generated script |
-| `installer-e2e` | Fake archives over local HTTP: GitHub success, GitHub failure then CNB, checksum mismatch, unsupported platform, wrapper env, lock, receipt, toolchain fallback, plus the `--nightly` channel (latest-tag resolution, pinned tags, sidecar and manifest validation, OSS CAD reuse, old-tree pruning) |
-| `registry-render` | Build `tool-registry.json` from the manifest: entity counts, single version per entity, PDK package shape, CNB mirror fields (`cnb_url` presence against the model, base `cnb_sha256`, absence elsewhere), dependency closure, retired-field rejection, plus negative eval cases for the closed field sets |
+| `installer-e2e` | Installer fixtures and rendering integration. Run the Rust tests above for the v1 download and activation protocol. |
+| `runner-manifest-render` | Validate the separate `nix build .#runner-manifest` output for `ecc_web` against schema v1, including ICS55 2.0.0, seven supplements and both MPC contracts |
+| `registry-render` | Build `tool-registry.json` from the manifest: entity counts, supported ECC versions and a single version for the other tools, PDK package shape, CNB mirror fields (only for available mirrors), dependency closure, retired-field rejection, plus negative eval cases for the closed field sets |
 | `registry-url-tests` | Offline unit tests for the URL checker (HEAD with ranged GET fallback, redirect handling, traversal and empty-URL coverage) |
 | `lock-edit` | `lock-edit` updates one lock entry atomically without touching decoy entries or the canonical formatting; missing entries fail without touching the file |
 | `treefmt` | `treefmt` dry-run: nixfmt, ruff, taplo, yamlfmt, shfmt, ormolu |
 
 `nix develop` provides `treefmt`, `dash`, and `shellcheck`. `nix fmt` runs the same formatters as the `treefmt` check.
 
-## Tool registry publishing
+## Compatibility registry publishing
 
-`nix/toolchain.toml` (rules) and `nix/_sources/generated.json` (locks) define the installer and the shared tool entries. `nix build .#tool-registry` projects the merged model to `tool-registry.json` (`schema_version` 2). Studio's two additional ICS55 releases are pinned in `nix/modules/core/pdk-registry-releases.toml`. Each PDK version has a base archive and a `packages` array. Sizer is installer-only.
+`nix/toolchain.toml` (rules) and `nix/_sources/generated.json` (locks) define the installer and the shared tool entries. `nix build .#tool-registry` projects the merged model to `tool-registry.json` (`schema_version` 2). The ICS55 entry identifies the installed main revision by its complete Git SHA. The seven upstream supplementary archives supply the 9T tiers. The signed backend suite includes Sizer and Kepler Formal. The current ECC lock is first; `nix/modules/core/ecc-supported.json` retains exact release assets for older Studio clients. The automatic ECC bump carries forward the outgoing registry entries; for a manual bump include the outgoing entry while it is supported.
 
-Assets with a CNB mirror carry `cnb_url` next to `url` so ECOS Studio can fall back to — or explicitly switch to — the CNB mirror when GitHub is unreachable. The PDK base additionally carries `cnb_sha256` because its CNB git archive has different bytes from the GitHub tarball, and `cnb_strip_prefix` (empty: extract at root) because the git archive lacks the GitHub wrapper directory; all other mirrors serve byte-identical assets and verify against the same `sha256`. Components without a mirror simply omit `cnb_url`.
+ECC-FE discovery continues to read upstream latest tags. The published registry points to immutable archives under `tools/assets/<sha256>/`. Deploy verifies locked size and digest before uploading a missing asset and verifies the public copy before publishing the registry. Clients detect updates through changes to the registry digest. PR checks use `nix build .#upstream-registry` to probe source URLs before new snapshot objects exist.
+
+Registry assets with a CNB mirror carry `cnb_url` next to `url` so ECOS Studio can switch sources when GitHub is unreachable. The public registry uses an OSS copy of the pinned PDK main archive and includes the original GitHub URL in `mirrors` as a fallback. The upstream Git mirror can lag behind main. The seven GDS and NLDM release archives retain their byte-identical CNB mirrors. Components without a CNB mirror omit `cnb_url`.
 
 Two URLs serve the same bytes:
 
-- Canonical: `https://release.openecos.com/tools/registry.json` (OSS bucket; new Studio builds should use this)
+- Canonical: `https://release.openecos.com/tools/registry.json` (OSS bucket for compatibility clients)
 - Legacy: `https://emin017.github.io/ecos-registry/tool-registry.json` (still hardcoded in released Studio builds)
 
-`publish-registry.yml` runs on every push to main that touches `nix/**`, `lib/**`, `flake.nix`, or the workflow itself: it builds the JSON, publishes it to the OSS bucket (`nix run .#publish-registry-oss`, a mutable `tools/registry.json` object verified by anonymous read-back, like `installers/ecc/latest`), polls the canonical URL until it serves the built sha256, then force-pushes the fixed branch `bot/tool-registry-sync` in `Emin017/ecos-registry` and opens or updates a pull request whose body carries the artifact sha256. Runs without changes do nothing. The OSS publish reads the same five `OSS_*` repository secrets as the installer publish. The workflow also needs the repository secret `REGISTRY_SYNC_TOKEN`: a fine-grained PAT scoped to `Emin017/ecos-registry` only, with Contents: read and write plus Pull requests: read and write.
+`publish-registry.yml` runs on every push to main that touches `nix/**`, `lib/**`, `flake.nix`, or the workflow itself: it builds the JSON, publishes it to the OSS bucket (`nix run .#publish-registry-oss`, a mutable `tools/registry.json` object verified by anonymous read-back, like `installers/ecc/latest`), polls the canonical URL until it serves the built sha256, then force-pushes the fixed branch `bot/tool-registry-sync` in `Emin017/ecos-registry` and opens or updates a pull request whose body carries the artifact sha256. The final verification checks both public endpoints against the built checksum. A pending legacy sync PR can leave this check red; merge the sync and rerun the verification job after Pages deploys. The OSS publish reads the same five `OSS_*` repository secrets as the installer publish. The workflow also needs the repository secret `REGISTRY_SYNC_TOKEN`: a fine-grained PAT scoped to `Emin017/ecos-registry` only, with Contents: read and write plus Pull requests: read and write.
 
 Publishes triggered by a merged `bot/lock-bump` PR publish on the `registry-deploy` environment instead of the `registry-publish` one — configure a required reviewer on `registry-deploy` and leave `registry-publish` unprotected, so an auto-bump merge pauses for approval before anything is published; the single approval covers both the OSS publish and the legacy sync PR. The built JSON is uploaded as the `tool-registry` workflow artifact in the ungated build job, so the exact bytes are downloadable from the run page before approving.
 

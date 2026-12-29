@@ -42,7 +42,7 @@
         set -euo pipefail
         export HOME="$PWD/home"
         mkdir -p "$HOME"
-        python3 ${./installer-e2e.py} --template ${template}
+        python3 ${./bootstrap-e2e.py} --template ${template}
         echo ok > "$out"
       '';
 }

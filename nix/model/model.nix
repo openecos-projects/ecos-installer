@@ -55,6 +55,7 @@ let
   ];
 
   toolSections = [
+    "ecos-agent"
     "ecc-fe"
     "ecc-fe-cpu-rtl"
     "ecc-fe-soc-ysyx-am"
@@ -67,12 +68,16 @@ let
     "surfer"
   ];
 
+  mpcSections = [
+    "mpc-frame"
+    "mpc-user-kit"
+  ];
+
   platformRaw = requireSection "platform";
   ecc = requireSection "ecc";
   oss = requireSection "oss_cad_suite";
   sizer = requireSection "sizer";
   pdkRaw = requireSection "pdk";
-  mpcRaw = requireSection "mpc-frame";
   nightlyRaw = requireSection "nightly";
 
   pdkPkgsRaw =
@@ -142,6 +147,7 @@ let
   ];
 
   sizerFields = [
+    "strip_prefix"
     "github_repo"
     "asset_name"
     "version"
@@ -154,6 +160,7 @@ let
 
   toolFields = [
     "name"
+    "asset_name"
     "display_name"
     "description"
     "category"
@@ -262,7 +269,7 @@ let
         cliBundleName = safeBundleName "cli_bundle_name" (
           requireNonEmpty "nightly.cli_bundle_name" (section.cli_bundle_name or "")
         );
-        apiUrl = "https://api.github.com/repos/${repo}/releases";
+        apiUrl = "https://release.openecos.com/v1/compat/nightly-releases.json";
         githubUrl = "https://github.com/${repo}/releases/download";
         cnbUrl = "https://cnb.cool/${cnbRepo}/-/releases/download";
       };
@@ -270,6 +277,7 @@ let
   sizerCheck = checkFields "sizer" sizerFields sizer;
 
   sizerModel = {
+    stripPrefix = requireRelative "sizer.strip_prefix" sizer.strip_prefix;
     version = sizer.version or "";
     name = sizer.asset_name or "";
     url = requireHttpsUrl "sizer.url" (sizer.url or "");
@@ -295,7 +303,8 @@ let
         inherit id kind;
         name = requireNonEmpty "${label}.name" (checked.name or "");
         url = requireHttpsUrl "${label}.url" (checked.url or "");
-        cnbUrl = requireCnb id (checked.cnb_url or "");
+        cnbUrl =
+          if kind == "base" && !(checked ? cnb_url) then "" else requireCnb id (checked.cnb_url or "");
         sha256 = requireHex id (checked.sha256 or "");
         size = requireSize label (requireInt "${label}.size" (checked.size or 0));
       };
@@ -303,12 +312,16 @@ let
     if kind == "base" then
       if checked ? dest then
         throwUn "${label} is the base package and must not carry dest"
+      else if common.cnbUrl == "" && (checked ? cnb_sha256 || checked ? cnb_strip_prefix) then
+        throwUn "${label} CNB overrides require a CNB mirror"
       else
         common
         // {
-          cnbSha256 = requireHex "${label} cnb mirror" (
-            requireNonEmpty "${label}.cnb_sha256" (checked.cnb_sha256 or "")
-          );
+          cnbSha256 =
+            if common.cnbUrl == "" then
+              ""
+            else
+              requireHex "${label} cnb mirror" (requireNonEmpty "${label}.cnb_sha256" (checked.cnb_sha256 or ""));
           stripPrefix = requireNonEmpty "${label}.strip_prefix" (checked.strip_prefix or "");
         }
         // (
@@ -447,6 +460,22 @@ let
     techLef = requireRelative "tech lef" (pdkSection.tech_lef or "");
     cellLefs = cellLefs;
     libertyFiles = libertyFiles;
+    rcxFiles = [
+      "techfile/itf/ICsprout55_lefdef.map"
+    ]
+    ++
+      lib.concatMap
+        (corner: [
+          "techfile/itf/ICsprout55_${corner}.itf"
+          "techfile/signoff/ICsprout55_${corner}.captab"
+        ])
+        [
+          "TYP"
+          "Cbest"
+          "Cworst"
+          "RCbest"
+          "RCworst"
+        ];
     assets = assets;
   };
 
@@ -504,6 +533,7 @@ let
       category = requireCategory "${key}.category" (section.category or "");
       homepage = requireHttpsUrl "${key}.homepage" (section.homepage or "");
       version = toolVersion;
+      assetName = requireNonEmpty "${key}.asset_name" (section.asset_name or "");
       platform = platformKey;
       url = requireSuffix "${key}.url" archiveSuffixes (requireHttpsUrl "${key}.url" (section.url or ""));
       # Optional CNB mirror (only kepler-formal carries one today); like
@@ -530,53 +560,47 @@ let
 
   toolModels = map parseTool toolSections;
 
-  mpcSection = checkFields "mpc-frame" mpcFields mpcRaw;
-
-  updateSource =
+  parseMpc =
+    key:
     let
-      src = checkFields "mpc-frame.update_source" [
+      section = checkFields key mpcFields (requireSection key);
+      id = requireId "${key}.id" (section.id or "");
+      homepage = requireHttpsUrl "${key}.homepage" (section.homepage or "");
+      src = checkFields "${key}.update_source" [
         "type"
         "branch"
-      ] (mpcSection.update_source or { });
-      branch =
-        let
-          b = src.branch or "";
-        in
-        if b != "" && !hasControl b && builtins.match ".*[[:space:]].*" b == null then
-          b
+      ] (section.update_source or { });
+      branch = src.branch or "";
+      updateSource =
+        if key == "mpc-user-kit" then
+          if src == { } then null else throwUn "mpc-user-kit: mpc66_v1 cannot track a registry branch"
+        else if (src.type or "") != "github_branch" then
+          throwUn "${key}.update_source.type must be github_branch: ${src.type or ""}"
+        else if branch == "" || hasControl branch || builtins.match ".*[[:space:]].*" branch != null then
+          throwUn "${key}.update_source.branch must be a non-empty branch name without whitespace"
+        else if githubRepo homepage == "" then
+          throwUn "${key}.update_source requires the homepage to be a canonical https://github.com/<owner>/<repo> URL"
         else
-          throwUn "mpc-frame.update_source.branch must be a non-empty branch name without whitespace";
+          {
+            type = "github_branch";
+            inherit branch;
+          };
     in
-    if (src.type or "") == "github_branch" then
-      {
-        type = "github_branch";
-        inherit branch;
-      }
-    else
-      throwUn "mpc-frame.update_source.type must be github_branch: ${src.type or ""}";
+    {
+      id = if id == key then id else throwUn "${key}.id must match the section name, got ${id}";
+      inherit homepage updateSource;
+      displayName = requireNonEmpty "${key}.display_name" (section.display_name or "");
+      description = requireNonEmpty "${key}.description" (section.description or "");
+      category = requireCategory "${key}.category" (section.category or "");
+      version = requireNonEmpty "${key}.version" (section.version or "");
+      platform = requirePlatformKey "${key}.platform" (section.platform or "all-platform");
+      url = requireSuffix "${key}.url" archiveSuffixes (requireHttpsUrl "${key}.url" (section.url or ""));
+      sha256 = requireHex key (section.sha256 or "");
+      size = requireSize key (requireInt "${key}.size" (section.size or 0));
+      stripPrefix = requireNonEmpty "${key}.strip_prefix" (section.strip_prefix or "");
+    };
 
-  mpcHomepageCheck =
-    if githubRepo (requireHttpsUrl "mpc-frame.homepage" (mpcSection.homepage or "")) == "" then
-      throwUn "mpc-frame.update_source requires the homepage to be a canonical https://github.com/<owner>/<repo> URL"
-    else
-      null;
-
-  mpcModel = {
-    id = requireId "mpc-frame.id" (mpcSection.id or "");
-    displayName = requireNonEmpty "mpc-frame.display_name" (mpcSection.display_name or "");
-    description = requireNonEmpty "mpc-frame.description" (mpcSection.description or "");
-    category = requireCategory "mpc-frame.category" (mpcSection.category or "");
-    homepage = requireHttpsUrl "mpc-frame.homepage" (mpcSection.homepage or "");
-    version = requireNonEmpty "mpc-frame.version" (mpcSection.version or "");
-    platform = requirePlatformKey "mpc-frame.platform" (mpcSection.platform or "all-platform");
-    url = requireSuffix "mpc-frame.url" archiveSuffixes (
-      requireHttpsUrl "mpc-frame.url" (mpcSection.url or "")
-    );
-    sha256 = requireHex "mpc-frame" (mpcSection.sha256 or "");
-    size = requireSize "mpc-frame" (requireInt "mpc-frame.size" (mpcSection.size or 0));
-    stripPrefix = requireNonEmpty "mpc-frame.strip_prefix" (mpcSection.strip_prefix or "");
-    updateSource = updateSource;
-  };
+  mpcs = map parseMpc mpcSections;
 
   # Registry dependency targets: tool entity names plus the PDK entity id.
   toolNames = map (t: t.name) toolModels;
@@ -586,6 +610,7 @@ let
       ++ [
         "ecc"
         "yosys"
+        "ecc-sizer"
       ]
     )
     ++ [ "pdk:${pdkId}" ];
@@ -683,10 +708,16 @@ let
     }
   ) toolModels;
 
+  gdsNames = [
+    "ICsprout55_SC9T_BASIC_HVT_gds.tar.bz2"
+    "ICsprout55_SC9T_BASIC_LVT_gds.tar.bz2"
+    "ICsprout55_SC9T_BASIC_SVT_gds.tar.bz2"
+    "ICsprout_55LLULP1225_IO_0901_gds.tar.bz2"
+  ];
   libertyNames = [
-    "ics55_LLSC_H7CH_liberty.tar.bz2"
-    "ics55_LLSC_H7CL_liberty.tar.bz2"
-    "ics55_LLSC_H7CR_liberty.tar.bz2"
+    "ICsprout55_SC9T_BASIC_HVT_liberty_nldm.tar.bz2"
+    "ICsprout55_SC9T_BASIC_LVT_liberty_nldm.tar.bz2"
+    "ICsprout55_SC9T_BASIC_SVT_liberty_nldm.tar.bz2"
   ];
 
   model = {
@@ -700,7 +731,9 @@ let
     # (nix/modules/core/placeholders.toml) can reference one tool by a
     # dot-separated path.
     toolsByName = builtins.listToAttrs (map (t: lib.nameValuePair t.name t) tools);
-    mpc = mpcModel;
+    inherit mpcs;
+    mpcsById = builtins.listToAttrs (map (m: lib.nameValuePair m.id m) mpcs);
+    mpc = builtins.head mpcs;
     platform = platform;
   };
 
@@ -712,8 +745,8 @@ let
     nonBaseCountCheck
     orphanCheck
     ossAssetNameCheck
-    mpcHomepageCheck
   ]
+  ++ map (m: m.updateSource) mpcs
   ++ orderedPkgsCheck
   ++ destKindCheck
   ++ map (t: t.latestCheck) toolModels
@@ -725,6 +758,15 @@ else if minGlibc.major != 2 || minGlibc.minor != 34 then
   throwUn "unsupported minimum glibc ${platformRaw.min_glibc}"
 else if model.ecc.name != "ecc-cli-linux-x86_64.tar.gz" then
   throwUn "ECC asset must be named ecc-cli-linux-x86_64.tar.gz"
+else if
+  !(builtins.all (dep: builtins.elem dep model.ecc.tool.requires) [
+    "tool:yosys"
+    "tool:ecc-sizer"
+    "tool:kepler-formal"
+    "pdk:ics55"
+  ])
+then
+  throwUn "ECC requires the complete ICS55 9T backend"
 else if model.ecc.url == "" then
   throwUn "missing ECC url"
 else if (requireCnb "ECC" model.ecc.cnbUrl) == "" then
@@ -741,11 +783,19 @@ else if model.sizer.cnbSha256 != "" && !(hexSha model.sizer.cnbSha256) then
   throwUn "invalid SHA-256 for sizer cnb mirror: ${model.sizer.cnbSha256}"
 else if model.sizer.cnbUrl == "" && model.sizer.cnbSha256 != "" then
   throwUn "sizer cnb_sha256 set without cnb_url"
-else if model.pdk.version == "" then
-  throwUn "missing ICS55 PDK version"
+else if builtins.match "[0-9a-f]{40}" model.pdk.version == null then
+  throwUn "ICS55 PDK version must be an exact main commit"
 else if model.pdk.libertyFiles == [ ] then
   throwUn "PDK liberty_files is empty"
-else if !(builtins.all (n: builtins.any (a: a.name == n) model.pdk.assets) libertyNames) then
+else if
+  !(builtins.all (n: builtins.any (a: a.name == n && a.kind == "gds") model.pdk.assets) gdsNames)
+then
+  throwUn "missing ICS55 9T GDS archive"
+else if
+  !(builtins.all (
+    n: builtins.any (a: a.name == n && a.kind == "liberty") model.pdk.assets
+  ) libertyNames)
+then
   throwUn "missing Liberty archive"
 else if builtins.length model.pdk.cellLefs < 2 then
   throwUn "PDK standard-cell LEF list is incomplete"

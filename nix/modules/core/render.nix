@@ -1,8 +1,5 @@
-# Render layer: turn the merged model into the two published artifacts
-# (the installer text and the registry attrset). Absorbs the former
-# nix/release/{installer,registry}.nix functions; with everything inside
-# the module system, lib comes from the module arguments.
-{ ... }:
+# Render the installer, registry, and runner manifest from the merged model.
+{ self, ... }:
 
 {
   perSystem =
@@ -47,13 +44,17 @@
         else
           throw "unknown format for placeholder ${name}: ${format}";
 
-      mapping = lib.mapAttrs' (
-        name: spec: lib.nameValuePair "@${name}@" (renderValue name spec)
-      ) declared;
+      mapping =
+        lib.mapAttrs' (name: spec: lib.nameValuePair "@${name}@" (renderValue name spec)) declared
+        // {
+          "@LEGACY_OSS_LOCK@" = builtins.readFile ../../tools/legacy-oss.toml;
+        };
 
       from = builtins.attrNames mapping;
       to = builtins.attrValues mapping;
-      rendered = builtins.replaceStrings from to ecos.template;
+      rendered = builtins.replaceStrings (from ++ [ "@INSTALLER_REVISION@" ]) (
+        to ++ [ (toString self.lastModified) ]
+      ) ecos.template;
       leftover = builtins.filter (k: lib.hasInfix k rendered) from;
       leftoverAny = builtins.any (line: builtins.match ".*@[A-Z][A-Z0-9_]*@.*" line != null) (
         lib.splitString "\n" rendered
@@ -84,6 +85,7 @@
         // optionalStringField tool.metadataUrl "metadata_url"
         // optionalStringField tool.stripPrefix "strip_prefix";
 
+      supportedEcc = builtins.fromJSON (builtins.readFile ./ecc-supported.json);
       toolEntity = tool: {
         name = tool.name;
         display_name = tool.displayName;
@@ -96,16 +98,14 @@
             platforms.${tool.platform} = platformEntry tool;
             requires = tool.requires;
           }
-        ];
+        ]
+        ++ lib.optionals (tool.name == "ecc") (builtins.filter (v: v.version != tool.version) supportedEcc);
       };
 
-      # The installer model keeps the PDK version's leading "v" (it is part of
-      # the on-disk install path); the registry publishes the bare number so
-      # client version comparisons stay unchanged.
+      # CLI and Studio identify the same PDK by its complete upstream commit.
       pdkEntity =
         let
           pdk = model.pdk;
-          releases = builtins.fromTOML (builtins.readFile ./pdk-registry-releases.toml);
         in
         {
           id = pdk.id;
@@ -113,21 +113,17 @@
           description = pdk.description;
           category = pdk.category;
           homepage = pdk.homepage;
-          versions = releases.versions ++ [
+          versions = [
             {
-              version = lib.removePrefix "v" pdk.version;
+              version = pdk.version;
               platforms.all-platform = {
                 url = pdk.base.url;
-                # The CNB base archive is a git archive with different bytes
-                # from the GitHub tarball, so it carries its own cnb_sha256.
-                cnb_url = pdk.base.cnbUrl;
-                cnb_sha256 = pdk.base.cnbSha256;
                 sha256 = pdk.base.sha256;
                 size = pdk.base.size;
                 strip_prefix = pdk.base.stripPrefix;
               }
-              # The CNB git archive also lacks the GitHub wrapper directory,
-              # so the mirror extracts with its own (empty) strip prefix.
+              // optionalStringField pdk.base.cnbUrl "cnb_url"
+              // optionalStringField pdk.base.cnbSha256 "cnb_sha256"
               // lib.optionalAttrs (pdk.base ? cnbStripPrefix) {
                 cnb_strip_prefix = pdk.base.cnbStripPrefix;
               }
@@ -145,36 +141,49 @@
           ];
         };
 
-      mpcEntity =
-        let
-          mpc = model.mpc;
-        in
-        {
-          id = mpc.id;
-          display_name = mpc.displayName;
-          description = mpc.description;
-          category = mpc.category;
-          homepage = mpc.homepage;
-          versions = [
-            {
-              version = mpc.version;
-              platforms.${mpc.platform} = {
-                url = mpc.url;
-                sha256 = mpc.sha256;
-                size = mpc.size;
-                strip_prefix = mpc.stripPrefix;
-                update_source = {
-                  type = mpc.updateSource.type;
-                  branch = mpc.updateSource.branch;
-                };
-              };
+      mpcEntity = mpc: {
+        id = mpc.id;
+        display_name = mpc.displayName;
+        description = mpc.description;
+        category = mpc.category;
+        homepage = mpc.homepage;
+        versions = [
+          {
+            version = mpc.version;
+            platforms.${mpc.platform} = {
+              url = mpc.url;
+              sha256 = mpc.sha256;
+              size = mpc.size;
+              strip_prefix = mpc.stripPrefix;
             }
-          ];
-        };
+            // lib.optionalAttrs (mpc.updateSource != null) {
+              update_source = mpc.updateSource;
+            };
+          }
+        ];
+      };
 
       tools = builtins.sort (a: b: a.name < b.name) (
         map toolEntity (
           [
+            {
+              name = "ecc-sizer";
+              displayName = "ECC Sizer";
+              description = "Portable preplacement and timing optimization runtime.";
+              category = "backend";
+              homepage = "https://github.com/${model.sizer.githubRepo}";
+              requires = [ ];
+              inherit (model.sizer)
+                version
+                url
+                cnbUrl
+                sha256
+                size
+                stripPrefix
+                ;
+              platform = "linux-x86_64";
+              metadataUrl = "";
+            }
             {
               name = model.ecc.tool.name;
               displayName = model.ecc.tool.displayName;
@@ -201,7 +210,9 @@
               version = model.ossCadSuite.version;
               platform = "linux-x86_64";
               url = model.ossCadSuite.url;
-              cnbUrl = model.ossCadSuite.cnbUrl;
+              # The upstream CNB repository is missing locked dates.
+              # Use the verified OSS copy in the public registry.
+              cnbUrl = "";
               sha256 = model.ossCadSuite.sha256;
               size = model.ossCadSuite.size;
               metadataUrl = "";
@@ -212,16 +223,189 @@
         )
       );
 
-      registry = {
+      freezeTool =
+        tool:
+        lib.hasPrefix "ecc-fe" tool.name
+        || builtins.elem tool.name [
+          "ecos-agent"
+          "riscv-toolchain"
+          "slang"
+          "verilator"
+          "surfer"
+          "yosys"
+        ];
+      assetKey = asset: "v1/objects/sha256/${asset.sha256}/${builtins.baseNameOf asset.url}";
+      frontendAssets =
+        map
+          (tool: {
+            inherit (tool) url sha256 size;
+            key = assetKey tool;
+          })
+          (
+            [
+              model.pdk.base
+              model.ossCadSuite
+            ]
+            ++ builtins.filter freezeTool model.tools
+          );
+      freezeEntity =
+        entity:
+        if !(freezeTool entity) then
+          entity
+        else
+          let
+            freeze =
+              v:
+              v
+              // {
+                platforms = lib.mapAttrs (
+                  _: asset:
+                  (removeAttrs asset [ "metadata_url" ])
+                  // {
+                    url = "https://release.openecos.com/${assetKey asset}";
+                  }
+                ) v.platforms;
+              };
+          in
+          entity // { versions = map freeze entity.versions; };
+      # Retain the original GitHub archive as a byte-identical fallback to
+      # the public OSS copy. Both sources share the digest and archive prefix.
+      frozenPdk = pdkEntity // {
+        versions = map (
+          v:
+          v
+          // {
+            platforms.all-platform =
+              (removeAttrs v.platforms.all-platform [
+                "cnb_url"
+                "cnb_sha256"
+                "cnb_strip_prefix"
+              ])
+              // {
+                url = "https://release.openecos.com/${assetKey model.pdk.base}";
+                mirrors = [ { inherit (model.pdk.base) url; } ];
+              };
+          }
+        ) pdkEntity.versions;
+      };
+      registry = (builtins.fromJSON (builtins.readFile ./profiles.json)) // {
+        channels = {
+          default = "alpha";
+          stable = "alpha";
+          nightly = "nightly";
+        };
+        upstream_pdk_profile = "ics55-9t-full";
         schema_version = 2;
-        tools = tools;
-        pdks = [ pdkEntity ];
-        mpcs = [ mpcEntity ];
+        tools = map freezeEntity tools;
+        pdks = [ frozenPdk ];
+        mpcs = map mpcEntity (builtins.sort (a: b: a.id < b.id) model.mpcs);
+      };
+      runnerAsset =
+        assetName: asset:
+        {
+          asset_name = assetName;
+          inherit (asset) url sha256 size;
+        }
+        // optionalStringField (asset.cnbUrl or "") "cnb_url"
+        // optionalStringField (asset.stripPrefix or "") "strip_prefix";
+
+      runnerComponent =
+        assetName: component: runnerAsset assetName component // { inherit (component) version; };
+      manifestTool =
+        name:
+        let
+          tool = model.toolsByName.${name};
+        in
+        runnerComponent tool.assetName tool;
+      runnerComponents = {
+        ecc = runnerComponent model.ecc.name model.ecc // {
+          inherit (model.ecc) tag;
+        };
+        oss-cad-suite = runnerComponent model.ossCadSuite.name model.ossCadSuite;
+        ecc-sizer = runnerComponent model.sizer.name model.sizer;
+        kepler-formal = manifestTool "kepler-formal";
+      };
+
+      pdk = model.pdk;
+      pdkAsset = pkg: runnerAsset pkg.name pkg // { inherit (pkg) id kind; };
+
+      mpcContracts = {
+        mpc-frame = "legacy_spec_v0";
+        mpc-user-kit = "mpc66_v1";
+      };
+
+      # Gate each published projection, including builds that skip flake checks.
+      kit = model.mpcsById.mpc-user-kit;
+      kitArchive = pkgs.fetchurl { inherit (kit) url sha256; };
+      writeMpcJson =
+        name: text:
+        pkgs.writeTextFile {
+          inherit name text;
+          checkPhase = ''
+            ${pkgs.python3}/bin/python3 ${../../tools/mpc-kit-check.py} \
+              ${../../_sources/generated.json} --archive ${kitArchive}
+          '';
+        };
+
+      runnerManifest = {
+        schema_version = 1;
+        platform = {
+          inherit (model.platform) os cpu;
+          min_glibc = with model.platform.minGlibc; "${toString major}.${toString minor}";
+        };
+        toolchain_versions = {
+          ecc = runnerComponents.ecc.version;
+          ossCadSuite = runnerComponents.oss-cad-suite.version;
+          eccSizer = runnerComponents.ecc-sizer.version;
+          keplerFormal = runnerComponents.kepler-formal.version;
+        };
+        runner_components = runnerComponents;
+        fastcheck_tools = lib.genAttrs [ "slang" "verilator" ] manifestTool;
+        pdk = {
+          inherit (pdk) id name;
+          # The web runner identifies the 9T release independently of its pinned archive commit.
+          version = "2.0.0";
+          tag = "v2.0.0";
+          tech_lef = pdk.techLef;
+          cell_lefs = pdk.cellLefs;
+          liberty_files = pdk.libertyFiles;
+          base =
+            pdkAsset pdk.base
+            // optionalStringField pdk.base.cnbSha256 "cnb_sha256"
+            // lib.optionalAttrs (pdk.base ? cnbStripPrefix) {
+              cnb_strip_prefix = pdk.base.cnbStripPrefix;
+            };
+          packages = map (pkg: pdkAsset pkg // { inherit (pkg) dest; }) pdk.assets;
+        };
+        mpcs = lib.mapAttrs (id: mpc: {
+          inherit id;
+          inherit (mpc)
+            version
+            url
+            sha256
+            size
+            platform
+            ;
+          display_name = mpc.displayName;
+          strip_prefix = mpc.stripPrefix;
+          contract_version = mpcContracts.${id};
+        }) model.mpcsById;
       };
     in
     {
       ecos = {
-        inherit generated registry;
+        inherit generated registry runnerManifest;
+        runnerManifestFile = writeMpcJson "runner-manifest.json" (builtins.toJSON runnerManifest + "\n");
+        upstreamRegistry = writeMpcJson "upstream-registry.json" (
+          builtins.toJSON (
+            registry
+            // {
+              inherit tools;
+              pdks = [ pdkEntity ];
+            }
+          )
+        );
+        frontendAssets = pkgs.writeText "frontend-assets.json" (builtins.toJSON frontendAssets);
         eccInstaller = pkgs.writeTextFile {
           name = "ecc-installer.sh";
           executable = true;
@@ -235,7 +419,7 @@
         # sync PRs produce reviewable line-based diffs; consumers parse JSON
         # and are whitespace-agnostic.
         toolRegistry = pkgs.runCommand "tool-registry.json" { nativeBuildInputs = [ pkgs.jq ]; } ''
-          jq . ${pkgs.writeText "tool-registry-compact.json" (builtins.toJSON registry)} > $out
+          jq . ${writeMpcJson "tool-registry-compact.json" (builtins.toJSON registry)} > $out
         '';
       };
     };

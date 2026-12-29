@@ -105,7 +105,7 @@ rec {
         else
           src.name;
       cnbSha256 =
-        if !(e ? cnb_sha256) || e.cnb_sha256 == null then
+        if !(e ? cnb_sha256) || e.cnb_sha256 == null || e.cnb_sha256 == "" then
           null
         else if !hexSha e.cnb_sha256 then
           throwUn "lock ${id}: cnb_sha256 must be 64 lowercase hex chars"

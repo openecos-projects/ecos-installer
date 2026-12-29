@@ -1,0 +1,132 @@
+# ecosup v1
+
+Linux x86_64 的 ECC CLI 与 ECOS Studio 共用一个安装内核。当前处于 Alpha 测试期，默认通道为 `alpha`，`stable` 是兼容别名。每日 `nightly` 由独立密钥签发，所有组件无变化时跳过发版。ECC 运行仍需 glibc ≥ 2.34。
+
+## 首次安装与升级
+
+**请勿运行公开的 `latest/ecc-installer.sh`。** 2026-12-23 核对的线上脚本会直接安装已停用的 PDK。请通过部署方获取可信的 `ecosup` 发布版，通过独立渠道核验签名或 SHA-256，并确认服务端已发布签名的 9T 快照。源码默认构建仅含开发根公钥。若没有可用的签名快照，请勿回退到旧脚本。
+
+以下示例用 `jq` 检查 standard 档和磁盘空间，并固定本次解析到的快照摘要。私有镜像或 Nightly 的 `--mirror`、`--channel` 等选项需同时传给 `resolve` 和 `install`。
+
+```sh
+(
+  set -eu
+  plan=$(ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard)
+  digest=$(printf '%s\n' "$plan" | jq -er '
+    select(.event == "plan" and .pdk_profile == "ics55-9t-standard" and .disk_ok)
+    | .snapshot_digest')
+  ecosup install --profile cli --with-toolchain --pdk-profile standard --expected-snapshot "$digest"
+  ecosup exec --profile cli -- ecc version --json
+  ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+  ecosup doctor --verify-integrity
+)
+```
+
+首装默认选择 ECC、Yosys、ECC Sizer、Kepler Formal 和 ICS55 9T standard。计划列出目标目录、组件动作、下载与复用字节、数据盘峰值估计、缓存可用空间及 `disk_ok`。完整 full 冷装至少预留 15 GiB，standard 至少 6 GiB。缺少解压大小时按归档体积估算，强制复制另计视图开销。磁盘预检失败会阻止写入组件。
+
+`--ecc-only` 可最小安装。升级延续原有选择，显式传入 `--with-toolchain` 可恢复完整后端。仅支持主线 ICS55 9T PDK（`ics55-v2`）。
+
+CLI 默认的 `backend_default` 不含 Agent 和前端。以下选项适用于 `resolve`、`fetch` 和 `install`，可以组合使用，均与 `--ecc-only` 互斥。
+
+- `ecosup install --with-agent` 选择 `studio_agent`，增装 ECOS Agent、ECC FE、Slang 和 Verilator，约 44 MiB。激活前会运行 `ecos-agent probe --json`，确认前后端均可用。失败时保留当前配置。
+- `--with-cpu-sim` 另外安装 `frontend_cpu_sim`，含 RISC-V 工具链、CPU RTL、SoC、差分测试参考和示例，约 537 MiB。
+
+`ecc_web` 部署使用 `nix build .#runner-manifest` 生成的独立 v1 清单，两个选项均不影响它。
+
+直接运行 `ecosup install` 激活 CLI 环境。调用时使用 `ecosup exec --profile cli -- ecc <参数>`，避免命中 PATH 中残留的旧版 ECC。也可在当前 shell 定义简写。
+
+```sh
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
+```
+
+如果使用自定义存储，请在后续终端也导出相同的 `ECOS_HOME`。部署方发布的新引导器可额外安装命令包装器，参见[发布手册](../docs/release-and-nightly.md)。
+
+## 分区下载与离线使用
+
+- `--mirror auto` 根据语言环境选择首选区，按签名路由、最近成功记录和失败退避选源。无需 Cloudflare 账号。
+- `--mirror cn` 通过阿里云 OSS/CDN 获取索引，优先 CNB，备用 OSS/CDN。逐跳检查重定向，禁止访问 GitHub。
+- `--mirror global` 通过 GitHub Pages 静态索引、GitHub Releases 数据源与 OSS/CDN 备源下载，禁用 CNB。所有模式均禁用 GitHub API。
+- `--mirror https://mirror.example.org/ecos` 将控制面与数据面限定在指定站点，按 `v1/objects/sha256/<digest>/<name>` 获取对象。独立签名的 `v1/mirrors.json` 支持新增镜像、权重、启停和区域优先级。
+- `--offline` 禁止联网。断开网络前用 `fetch` 预取相同选择。跨主机传输时保留签名元数据、Snapshot、对象和本机可信版本下限。新安装仍需未过期的签名通道，已安装环境的 `exec` 无需通道或远端服务。
+
+```sh
+ecosup fetch --channel nightly --pdk-profile standard --mirror global
+ecosup install --nightly --pdk-profile standard --offline
+ecosup exec --offline --profile cli -- ecc pdk verify --profile standard
+```
+
+下载保留 `.part` 与 `.part.json`。重试会复核已写入的 8 MiB 块，只在同摘要、总长度、identity 编码和精确 Content-Range 下续传。200 从头写入，416 校验完整本地文件或重下。429 根据 Retry-After 冷却，403、404 和暂时性错误切源，5xx 与断流先有界退避。错误 HTML 和摘要不符的响应会被隔离。每个归档最终均核对整包 SHA-256。旧镜像的差异字节单独按其签名覆盖字段处理。
+
+## 9T PDK 与共享目录
+
+| 选择 | 组件与场景 |
+| --- | --- |
+| `lite` | base、GDS、9 个 NLDM 文件，覆盖 MAX、TYP、MIN |
+| `standard` | 默认含 WCL、ML，共 5 组 PVT 角、15 个 NLDM 文件，覆盖 13 个默认 STA 场景 |
+| `full` | 增补 33 个文件，共 16 组角、48 个 NLDM 文件 |
+| `ccs` | 叠加于任一 NLDM 档，按需补装 CCS，可用 `--corner ss` 等筛选 |
+
+```sh
+ecosup install --pdk-profile lite
+ecosup pdk add standard
+ecosup pdk add extra
+ecosup pdk add ccs --corner hvt
+ecosup pdk status --profile cli
+ecosup pdk import /srv/pdk/ics55
+ecosup install --shared-pdk /nfs/eda/ics55
+```
+
+`pdk add lite|standard|extra|full|ccs` 针对当前产品的已安装 Snapshot 补层，保留已装高档位。`extra` 补齐到 full。仅有上游三包 NLDM 和四包 GDS 的旧快照映射到 full。
+
+受管视图、共享和导入目录均须含 `VERSION`（`ics55-v2`）。`ecosup` 按 `sha256/release-files.sha256` 逐一校验标准单元 NLDM 和 GDS 补包文件，含 CCS 文件时还需 `sha256/release-ccs-lib-files.sha256`。IO 时序库和器件模型随基础包提供。较早的 9T 快照可使用根目录的单一 `release-files.sha256`。混用两种布局或重复列出同一路径会导致校验失败。
+
+外部递归检出的 PDK 可以包含可选子模块 `IP/PLL/ics55_ecos_pll/`。发布清单中列出的文件仍须通过校验。其他目录下未列入发布清单的 `.lib` 和 `.gds` 文件必须匹配 [ICS55 基础包的 IO 时序库和器件模型校验和](ics55-v2-base-libs.sha256)。
+
+`import` 默认登记 `imported`，加 `--shared-readonly` 或安装时指定 `--shared-pdk` 使用 `shared-readonly`。已有活动环境时导入会在自检成功后绑定该目录。外部目录只读引用，不向其中复制、改权、建硬链或删除文件。在外部 PDK 上执行增补会新建受管视图。团队 NFS 采用单发布者，工具链和可写状态放在用户本地可执行分区。
+
+## Studio、终端与回退
+
+```sh
+ecosup install --profile studio --seed ecc-sizer=/path/to/resources/binaries/sizer
+ecosup exec --profile studio -- ecc version --json
+ecosup pdk add extra --profile studio
+ecosup list --all
+ecosup install --channel nightly --version v0.1.0-nightly.20261215
+ecosup install --channel alpha
+```
+
+示例标签需替换为签名历史中存在的 `v<base>-nightly.<yyyymmdd>[.N]`。旧参数 `--nightly-tag <tag>` 等同于 `--channel nightly --version <tag>`。指定历史标签会解析该日完整工具链，不必回退通道版本。自检检查 `ecc version --json` 的版本、commit、CLI 协议、工作区及 PDK schema，并按所选套件运行 `ecc pdk verify` 与工具探测。任一步失败均保留旧 active。需要临时回退时用 `ecosup exec --snapshot <digest> -- ecc ...` 调用已安装环境。
+
+CLI 和 Studio 共享不可变对象、文件树与视图。任一端先安装，另一端均可复用。Studio 内嵌种子可为目录或对应归档，通过树校验后复制到持久存储。终端 `ecc`、`ecos-ecc` 分别绑定 `cli`、`studio`。作业启动后记录 lease，固定 Snapshot 和环境变量，运行中升级不会改变子进程绑定。完整后端导出 `CHIPCOMPILER_ECC_SIZER_ROOT`、`CHIPCOMPILER_OSS_CAD_DIR`、`CHIPCOMPILER_KEPLER_FORMAL_ROOT`、`ECC_PDK_ROOT`、`CHIPCOMPILER_ICS55_PDK_ROOT`、`ECOS_SNAPSHOT_DIGEST` 和 `ECOS_PROFILE`。最小安装清除宿主机残留的工具路径。持久路径禁止使用 `.mount_*`。
+
+## 存储与修复
+
+`--ecos-home` 优先于 `ECOS_HOME`。设置后使用该目录下的 `data/`、`state/`、`cache/`，否则分别使用 XDG 对应目录下的 `ecos/`。
+
+| 根目录 | 默认值与内容 |
+| --- | --- |
+| DATA | `~/.local/share/ecos`，含 `objects/sha256/`、`trees/`、`views/pdk/`、`snapshots/` 和同分区 `.staging/` |
+| STATE | `~/.local/state/ecos`，含 `installations/registry.json`、`profiles/`、历史 `bindings/`、`active/`、`locks/`、`leases/`、`trust/`、`mirrors-health.json` |
+| CACHE | `~/.cache/ecos`，含 `downloads/` 和已验签的 `metadata/` |
+
+归档摘要计算压缩原始字节，树摘要按 UTF-8 相对路径排序并编码类型、规范权限、大小或链接目标、内容 SHA-256。视图摘要只含 schema、kind、档位和有序层的 id、tree_sha256、dest。发布前写入 `.ecos-complete.json` 或 `.ecos-view.json`，通过原子 rename 提交。只读数据文件权限为 0444，目录为 0555。优先 FICLONE，受管只读补充包可降级为文件硬链，跨盘或不支持时复制。需要隔离可用 `--materialize=copy`。
+
+`doctor --verify-integrity` 检查所有历史绑定的树与视图，报告 noexec、空格与非 ASCII 路径。`doctor --repair` 用已验证归档或重新下载的对象重建，隔离损坏目录并重建关联视图。禁止对视图递归 chmod 或原地解压。默认不自动清理历史对象。先用 `ecosup gc --dry-run --json` 预览，执行 `ecosup gc` 可清理无引用的树、视图、归档和超过一小时的下载残片。活动绑定、运行中及最近一小时的租约、每个产品最近的两个绑定均受保护，可用 `--keep-recent N` 调整历史保留数量。清理后，旧版本及仅预取的归档可能需要重新下载。旧 `~/.config/ecc/ecc-receipt.json`、`~/.local/share/ecc`、`~/.local/share/ecos-studio` 只读发现，不自动迁移。
+
+## 验签、构建与 Electron 协议
+
+签名输入为规范紧凑 UTF-8 payload，v1 数值为整数。Snapshot 文件名为该 payload 的 SHA-256。根文件的 `keys` 按 key_id 索引，每项有 `role` 和 `public_key`（原始 32 字节 Ed25519 公钥的 Base64）。`revoked_key_ids` 列出撤销项。`stable` 签发 Alpha 与 stable 别名，`nightly`、`mirrors`、`root` 各用独立密钥。通道和路由表检查过期时间、单调版本及同版本内容一致性。根轮换用 `verify-manifest` 提交版本加一、由新旧根双签的 root 信封，已撤销项不得恢复。
+
+生产构建必须从独立可信的发布渠道取得根公钥集，包含上述角色。仓库内 `bootstrap-root.json` 只有开发根公钥，不信任任何发行签名。编译时通过 `ECOSUP_TRUST_ROOT_JSON` 嵌入发布公钥集。禁止把私钥置于源代码或构建环境。以下命令在 crate 目录执行，示例使用 Linux GNU 静态链接，需安装静态 C 库。使用 musl 时请预装对应目标与交叉编译工具。
+
+```sh
+cargo fmt -- --check
+cargo test --offline
+ECOSUP_TRUST_ROOT_JSON="$(cat /trusted/root.json)" RUSTFLAGS="-C target-feature=+crt-static" \
+  cargo build --offline --locked --release --target x86_64-unknown-linux-gnu
+ecosup verify-manifest /tmp/channel.json --trust-root /tmp/test-public-keys.json
+```
+
+`--trust-root` 仅用于显式测试覆写，使用隔离的 `ECOS_HOME`。Electron 加 `--json` 后按行解析 stdout，每个事件都含 `protocol_version: 1`。`resolve` 输出 `plan`，安装依次报告计划、`download_progress`、必要的 `mirror_switch`、`stage`，最终为 `complete` 或 `error`。错误包含 `code`、`message`、`recoverable`、`previous_active_preserved`。执行任意命令时默认透传输出，`exec --json` 将子进程输出送往 stderr，保留 stdout 用于协议。
+
+测试在本机传输 HTTP/1.1，优先回环 TCP，禁止监听时使用 Unix 套接字对。签名夹具、归档和工具探针均为临时测试数据。生产门禁还需在干净 HOME/XDG 下用真实签名站点、二进制与 Studio 安装包完成 GCD RTL-to-GDS。

@@ -3,7 +3,20 @@
 let
   inherit (semver) parse compare;
 
-  versionedKey = tag: "installers/ecc/${tag}/ecc-installer.sh";
+  revision =
+    text:
+    let
+      lines = builtins.filter (lib.hasPrefix "INSTALLER_REVISION=") (lib.splitString "\n" text);
+      m = builtins.match ''INSTALLER_REVISION="(0|[1-9][0-9]*)"'' (builtins.head lines);
+    in
+    if lines == [ ] then
+      0
+    else if builtins.length lines != 1 || m == null then
+      throw "invalid INSTALLER_REVISION"
+    else
+      lib.toInt (builtins.head m);
+
+  versionedKey = tag: rev: "installers/ecc/${tag}/r${toString rev}/ecc-installer.sh";
   latestKey = "installers/ecc/latest/ecc-installer.sh";
 
   versionedHeaders = {
@@ -41,9 +54,17 @@ let
       # the no-current branch instead of sailing straight to advance. seq
       # forces the parse under Nix's laziness.
       incoming = parse (extractVersion candidate);
+      schemas = builtins.filter (lib.hasPrefix "PDK_SCHEMA=") (lib.splitString "\n" candidate);
     in
-    if currentLatest == null then
-      builtins.seq incoming "advance"
+    # An existing direct installer can still be replaced. Only new
+    # candidates must delegate to ecosup for signed ICS55 9T snapshots.
+    if
+      schemas != [ ''PDK_SCHEMA="ics55-v2"'' ]
+      || !(lib.hasInfix "/v1/bootstrap/ecosup-linux-x86_64" candidate)
+    then
+      throw "expected an ecosup bootstrapper for a signed ics55-v2 snapshot"
+    else if currentLatest == null then
+      builtins.seq incoming (builtins.seq (revision candidate) "advance")
     else
       let
         currentVersion =
@@ -51,7 +72,9 @@ let
             v = extractVersion currentLatest;
           in
           parse v;
-        cmp = compare incoming currentVersion;
+        versionCmp = compare incoming currentVersion;
+        cmp =
+          if versionCmp == 0 then lib.compare (revision candidate) (revision currentLatest) else versionCmp;
       in
       if cmp < 0 then
         "keep"

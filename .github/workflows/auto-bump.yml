@@ -31,7 +31,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail
+          previous="$(nix build .#tool-registry --no-link --print-out-paths)"
           nix run .#bump 2>&1 | tee bump.log
+          old_tag="$(jq -r '.tools[] | select(.name == "ecc") | .versions[0].version' "$previous")"
+          if [[ "v$old_tag" != "$(jq -r .ecc.version nix/_sources/generated.json)" ]]; then
+            jq '.tools[] | select(.name == "ecc") | .versions' "$previous" > nix/modules/core/ecc-supported.json
+          fi
       - name: Detect changes
         id: diff
         run: |
@@ -49,7 +54,7 @@ jobs:
       - name: Check registry URLs
         if: steps.diff.outputs.changed == 'true'
         run: |
-          nix build .#tool-registry
+          nix build .#upstream-registry
           nix run .#check-registry-urls -- result
       - name: Push bump branch
         if: steps.diff.outputs.changed == 'true'
@@ -80,8 +85,8 @@ jobs:
             echo "nix flake check and registry URL checks passed in the bump run."
             echo
             echo "Merging triggers publish-registry, whose OSS publication waits for"
-            echo "approval on the registry-deploy environment. When the ecc lock version"
-            echo "changed, it also triggers publish-installer, which waits for approval"
+            echo "approval on the registry-deploy environment. The lock update also triggers"
+            echo "publish-installer, which waits for approval"
             echo "on the installer-deploy environment before pushing to OSS. Both runs"
             echo "upload the exact bytes to be published as workflow artifacts"
             echo "(tool-registry, ecc-installer) before the approval gate."

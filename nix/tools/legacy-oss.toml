@@ -1,0 +1,4 @@
+# Shipped with ECC stable alpha.11/alpha.12 and nightlies before revision.toml.
+[oss_cad_suite]
+version = "2026-08-27"
+sha256 = "c3ffafe1549d5bf321b85e6ac30b3bc6af0af72093d5f45117380bcc0645a8e2"

@@ -9,6 +9,14 @@
 # container plus native-wheel CI downloads, and any deviation from upstream's
 # pipeline is a drift risk. The artifact's existence implies a green CI run.
 
+# A runtime that cannot activate the default profile must not enter a snapshot.
+nightly_ecc_runtime_version() {
+  jq -er '
+    select(.pdk_schema == "ics55-v2" and
+           (.supported_pdk_profiles | arrays | index("ics55-9t-standard"))) |
+    .version | strings | select(length > 0)'
+}
+
 nightly_recipe_ecc() (
   tool=ecc
   repo="$(nightly_tool_repo ecc)"
@@ -54,7 +62,9 @@ nightly_recipe_ecc() (
   tar -xzf "$tarball" -C "$smoke"
   "$smoke/ecc" --help >/dev/null
   "$smoke/ecc" --version
-  "$smoke/ecc" version --json >/dev/null
+  # Record the shipped CLI version for Snapshot compatibility. Keep the
+  # generated nightly label in the transition manifest and legacy notes.
+  "$smoke/ecc" version --json | nightly_ecc_runtime_version >"$NIGHTLY_ASSETS_DIR/ecc.runtime-version"
   "$smoke/ecc" doc config --plain >/dev/null
 
   # Clean-distro check: newer glibc than the build image, no development
@@ -63,6 +73,7 @@ nightly_recipe_ecc() (
 
   cp "$tarball" "$NIGHTLY_ASSETS_DIR/"
   nightly_sha256_sidecar "$NIGHTLY_ASSETS_DIR/ecc-cli-linux-x86_64.tar.gz"
+  printf '%s\n' "$run_id" >"$NIGHTLY_ASSETS_DIR/ecc.run"
   nightly_record_built "$tool" "$head" "$version"
   nightly_log "$tool: staged"
 )

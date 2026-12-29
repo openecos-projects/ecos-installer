@@ -165,9 +165,11 @@ let
         size
         ;
       cnb_url = lock.cnbUrl;
+      strip_prefix = lock.stripPrefix;
     };
 
   toolSections = [
+    "ecos-agent"
     "ecc-fe"
     "ecc-fe-cpu-rtl"
     "ecc-fe-soc-ysyx-am"
@@ -180,6 +182,11 @@ let
     "surfer"
   ];
 
+  mpcSections = [
+    "mpc-frame"
+    "mpc-user-kit"
+  ];
+
   toolSection =
     key:
     let
@@ -189,6 +196,7 @@ let
     in
     metadataOf section
     // {
+      asset_name = lock.assetName;
       inherit (lock)
         version
         url
@@ -230,10 +238,10 @@ let
           inherit id kind;
           name = lock.assetName;
           inherit (lock) url sha256 size;
-          cnb_url = lock.cnbUrl;
         }
+        // lib.optionalAttrs (lock.cnbUrl != null) { cnb_url = lock.cnbUrl; }
+        // lib.optionalAttrs (lock.cnbSha256 != null) { cnb_sha256 = lock.cnbSha256; }
         // lib.optionalAttrs (kind == "base") {
-          cnb_sha256 = lock.cnbSha256;
           strip_prefix = lock.stripPrefix;
         }
         // lib.optionalAttrs (kind == "base" && checked ? cnb_strip_prefix) {
@@ -258,27 +266,41 @@ let
       section = checkFields "pdk" pdkRuleFields (requireSection "pdk");
       src = checkSrc "pdk" section;
     in
-    builtins.deepSeq src {
-      id = section.id or "";
-      name = section.name or "";
-      display_name = section.display_name or "";
-      description = section.description or "";
-      category = section.category or "";
-      homepage = section.homepage or "";
-      version = pdkVersion;
-      requires = section.requires or [ ];
-      tech_lef = section.tech_lef or "";
-      cell_lefs = section.cell_lefs or [ ];
-      liberty_files = section.liberty_files or [ ];
-    };
+    if (src.branch or "") != "main" then
+      throwUn "ICS55 PDK must track main"
+    else
+      {
+        id = section.id or "";
+        name = section.name or "";
+        display_name = section.display_name or "";
+        description = section.description or "";
+        category = section.category or "";
+        homepage = section.homepage or "";
+        version = pdkVersion;
+        requires = section.requires or [ ];
+        tech_lef = section.tech_lef or "";
+        cell_lefs = section.cell_lefs or [ ];
+        liberty_files = section.liberty_files or [ ];
+      };
 
   mpcSection =
+    key:
     let
-      section = checkFields "mpc-frame" mpcRuleFields (requireSection "mpc-frame");
-      src = checkSrc "mpc-frame" section;
-      lock = builtins.deepSeq src (mergeLock "mpc-frame" section);
+      section = checkFields key mpcRuleFields (requireSection key);
+      src = checkSrc key section;
+      lock = builtins.deepSeq src (mergeLock key section);
+      pin = src.manual or "";
+      checkKit =
+        if key != "mpc-user-kit" then
+          null
+        else if builtins.match "[0-9a-f]{40}" pin == null || pin != lock.version then
+          throwUn "mpc-user-kit: mpc66_v1 requires a manual commit pin matching the lock"
+        else if lock.stripPrefix != "mpc-user-kit-${pin}" then
+          throwUn "mpc-user-kit: strip_prefix must match the verified archive root"
+        else
+          null;
     in
-    {
+    builtins.deepSeq checkKit {
       id = section.id or "";
       display_name = section.display_name or "";
       description = section.description or "";
@@ -295,16 +317,16 @@ let
       update_source = section.update_source or { };
     };
 
-  # Lock-set closure: the lock file must contain exactly the 13 components
+  # Lock-set closure: the lock file must contain exactly the components
   # plus the [[pdk_pkg]] ids, no orphans and no gaps. [platform] and [pdk]
   # are not lock entries.
   componentIds = [
     "ecc"
     "oss_cad_suite"
     "sizer"
-    "mpc-frame"
   ]
-  ++ toolSections;
+  ++ toolSections
+  ++ mpcSections;
 
   expectedLockIds = componentIds ++ map (pkg: pkg.id) pkgSections;
 
@@ -326,11 +348,11 @@ let
     "oss_cad_suite"
     "sizer"
     "pdk"
-    "mpc-frame"
     # Not a locked component; passed through to the model verbatim.
     "nightly"
   ]
-  ++ toolSections;
+  ++ toolSections
+  ++ mpcSections;
 
   topCheck =
     let
@@ -351,13 +373,8 @@ builtins.deepSeq [ topCheck closureCheck pdkVersion ] (
     sizer = sizerSection;
     pdk = pdkSection;
     pdk_pkg = pkgSections;
-    mpc-frame = mpcSection;
     nightly = rules.nightly;
   }
-  // builtins.listToAttrs (
-    map (key: {
-      name = key;
-      value = toolSection key;
-    }) toolSections
-  )
+  // lib.genAttrs toolSections toolSection
+  // lib.genAttrs mpcSections mpcSection
 )

@@ -139,7 +139,8 @@ ruleFields = ["src", "version_map", "url_template", "cnb_url_template", "name_te
 
 toolSections :: [Text]
 toolSections =
-  [ "ecc-fe",
+  [ "ecos-agent",
+    "ecc-fe",
     "ecc-fe-cpu-rtl",
     "ecc-fe-soc-ysyx-am",
     "ecc-fe-difftest-ref",
@@ -151,10 +152,13 @@ toolSections =
     "surfer"
   ]
 
+mpcSections :: [Text]
+mpcSections = ["mpc-frame", "mpc-user-kit"]
+
 knownSections :: [Text]
 -- "nightly" carries no lock data (the installer reads it verbatim); bump
 -- only tolerates it, model.nix validates its fields.
-knownSections = ["platform", "ecc", "oss_cad_suite", "sizer", "pdk", "mpc-frame", "nightly"] ++ toolSections
+knownSections = ["platform", "ecc", "oss_cad_suite", "sizer", "pdk", "nightly"] ++ toolSections ++ mpcSections
 
 -- | Decode one component section into an Entry.
 componentEntry :: [Text] -> Text -> Map.Map Text Value -> Decode Entry
@@ -162,6 +166,12 @@ componentEntry allowed label doc = do
   section <- reqTable label doc label
   closedSet label allowed section
   src <- decodeSrc label section
+  case (label, src) of
+    ("mpc-user-kit", SrcManual rev) -> do
+      check label "mpc66_v1 requires a full commit SHA" (T.length rev == 40 && T.all (\c -> Char.isHexDigit c && not (Char.isUpper c)) rev)
+      check label "mpc66_v1 cannot track a registry branch" (Map.notMember "update_source" section)
+    ("mpc-user-kit", _) -> err label "mpc66_v1 requires a manual commit pin"
+    _ -> pure ()
   vm <- decodeVersionMap label section
   urlT <- reqStr label section "url_template" >>= checkTemplate (label <> ".url_template")
   cnbT <- optStr label section "cnb_url_template" >>= maybe (Right Nothing) (fmap Just . checkTemplate (label <> ".cnb_url_template"))
@@ -177,7 +187,7 @@ componentEntry allowed label doc = do
         eCnbUrlTemplate = cnbT,
         eNameTemplate = nameT,
         eNeedsCnb = needsCnb,
-        ePinned = False
+        ePdkPackage = False
       }
 
 pkgRuleFields :: [Text]
@@ -186,8 +196,8 @@ pkgRuleFields = ["id", "kind", "url_template", "cnb_url_template", "name_templat
 pkgKinds :: [Text]
 pkgKinds = ["base", "liberty", "gds"]
 
-pkgEntry :: Text -> Map.Map Text Value -> Decode Entry
-pkgEntry pdkManual pkg = do
+pkgEntry :: SrcRule -> Map.Map Text Value -> Decode Entry
+pkgEntry pdkSrc pkg = do
   pkgId <- reqStr "pdk_pkg" pkg "id"
   let label = "pdk_pkg:" <> pkgId
   closedSet label pkgRuleFields pkg
@@ -203,13 +213,13 @@ pkgEntry pdkManual pkg = do
   pure
     Entry
       { eId = ComponentId pkgId,
-        eSrc = SrcManual pdkManual,
+        eSrc = pdkSrc,
         eVersionMap = VmIdentity,
         eUrlTemplate = urlT,
         eCnbUrlTemplate = cnbT,
         eNameTemplate = nameT,
         eNeedsCnb = needsCnb,
-        ePinned = True
+        ePdkPackage = True
       }
 
 pdkRuleFields :: [Text]
@@ -235,9 +245,6 @@ loadRules path = do
     pdk <- reqTable "pdk" doc "pdk"
     closedSet "pdk" pdkRuleFields pdk
     pdkSrc <- decodeSrc "pdk" pdk
-    pdkManual <- case pdkSrc of
-      SrcManual v -> Right v
-      _ -> err "[pdk].src" "must be manual (the PDK collection pins one version for all packages)"
     let eccLike = metadataFields ++ ruleFields
         toolLike = eccLike ++ ["metadata_url", "platform"]
         mpcFields = ["id", "display_name", "description", "category", "homepage", "platform", "src", "version_map", "url_template", "strip_prefix", "update_source"]
@@ -245,16 +252,17 @@ loadRules path = do
     oss <- componentEntry eccLike "oss_cad_suite" doc
     sizer <- componentEntry ruleFields "sizer" doc
     tools <- mapM (\k -> componentEntry toolLike k doc) toolSections
-    mpc <- componentEntry mpcFields "mpc-frame" doc
+    mpcs <- mapM (\k -> componentEntry mpcFields k doc) mpcSections
     pkgs <- case Map.lookup "pdk_pkg" doc of
-      Just (Array xs) -> mapM (\case Table t -> pkgEntry pdkManual t; _ -> err "pdk_pkg" "entries must be tables") xs
+      Just (Array xs) -> mapM (\case Table t -> pkgEntry pdkSrc t; _ -> err "pdk_pkg" "entries must be tables") xs
       Just _ -> err "pdk_pkg" "must be an array of tables"
       Nothing -> err "pdk_pkg" "missing [[pdk_pkg]] tables"
-    let allEntries = [ecc, oss, sizer] ++ tools ++ [mpc] ++ pkgs
+    let allEntries = [ecc, oss, sizer] ++ tools ++ mpcs ++ pkgs
+        expectedCount = 3 + length toolSections + length mpcSections + 8
         ids = map (unComponentId . eId) allEntries
         dupes = [x | x <- ids, length (filter (== x) ids) > 1]
     check "pdk_pkg" ("duplicate lock entry id(s): " <> intercalate ", " (map T.unpack dupes)) (null dupes)
-    check "toolchain.toml" ("expected 22 lock entries, got " <> show (length allEntries)) (length allEntries == 22)
+    check "toolchain.toml" ("expected " <> show expectedCount <> " lock entries, got " <> show (length allEntries)) (length allEntries == expectedCount)
     pure allEntries
   pure (Rules entries)
   where

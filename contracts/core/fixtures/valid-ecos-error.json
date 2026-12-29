@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "occurrence_id": "err_01JH8M1QABCDEF12",
+  "code": "operation.compilation_failed",
+  "category": "domain_gate",
+  "request_id": "req_01JH8M1Q999",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "retryable": true,
+  "retry_mode": "with_changes",
+  "message": "Chip compilation failed at placement: utilization 103.44% exceeds 99.00%.",
+  "message_key": "operation.compilation_failed",
+  "diagnostic": {
+    "occurrence_id": "diag_01JH8M1QABCDEF12",
+    "fingerprint": "v2:a81c4f920e317b4d91c04ef283b71a62",
+    "code": "placement.area_or_density_infeasible",
+    "category": "domain_gate",
+    "severity": "blocker",
+    "confidence": "confirmed",
+    "origin": "native",
+    "step_id": "timing_optimization",
+    "tool": "sizer",
+    "rule_id": "physical.utilization_overflow",
+    "rule_maturity": "canonical",
+    "summary": "布局合法化面积不足：实测利用率 103.44%，超过工具上限 99.00%。",
+    "outcome": {
+      "execution": "failed",
+      "domain": "infeasible",
+      "gate": "not_evaluated",
+      "integrity": "partial"
+    }
+  }
+}

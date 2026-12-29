@@ -74,7 +74,7 @@ data Entry = Entry
     eCnbUrlTemplate :: Maybe Text,
     eNameTemplate :: Maybe Text,
     eNeedsCnb :: Bool,
-    ePinned :: Bool
+    ePdkPackage :: Bool
   }
   deriving (Eq, Show)
 

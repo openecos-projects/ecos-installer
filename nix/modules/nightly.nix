@@ -25,32 +25,32 @@
       # eval time in model.nix); injecting the raw toolchain.nightly values
       # would bypass that check.
       nightlyModel = config.ecos.model.nightly;
-      pdkPkgs = toolchain.pdk_pkg;
-      basePkg = lib.findFirst (p: p.kind == "base") null pdkPkgs;
+      pdk = config.ecos.model.pdk;
       pdkManifest = pkgs.writeText "nightly-pdk-manifest.json" (
         builtins.toJSON {
-          repo = "openecos-projects/icsprout55-pdk";
-          base = {
-            urlTemplate = basePkg.url_template;
-            stripPrefix = basePkg.strip_prefix;
-          };
+          inherit (pdk) version;
+          base = { inherit (pdk.base) url sha256 stripPrefix; };
           packages = map (p: {
-            id = p.id;
-            urlTemplate = p.url_template;
-            dest = p.dest or "";
-          }) (builtins.filter (p: p.kind != "base") pdkPkgs);
-          assetNames = map (p: builtins.baseNameOf p.url_template) (
-            builtins.filter (p: p.kind != "base") pdkPkgs
-          );
-          verifyPaths = [ toolchain.pdk.tech_lef ] ++ toolchain.pdk.cell_lefs ++ toolchain.pdk.liberty_files;
+            inherit (p)
+              name
+              url
+              dest
+              sha256
+              ;
+          }) pdk.assets;
+          verifyPaths = [
+            pdk.techLef
+            "VERSION"
+          ]
+          ++ pdk.cellLefs
+          ++ pdk.libertyFiles
+          ++ pdk.rcxFiles;
         }
       );
 
       # Bundle manifest template (ecos-manifest.toml) shipped inside the
-      # nightly bundle: the installer's --nightly mode validates the
-      # extracted trees against this file, so the validation data travels
-      # with the artifacts and cannot drift from the nightly assembly the
-      # way the installer's stable pins could. The PDK lists are the same
+      # nightly bundle describes its extracted trees. Managed installations
+      # use the signed snapshot for the same tag. The PDK lists are the same
       # toolchain.toml projection the pdk recipe consumes; the runtime
       # values (tag, per-tool version/commit) stay as @NIGHTLY_*@
       # placeholders for release.sh to substitute. Arrays stay on one line
@@ -79,8 +79,8 @@
           '';
         in
         ''
-          # Machine-readable manifest of this ECOS nightly bundle, consumed by
-          # ecc-installer.sh --nightly. Generated at publish time; do not edit.
+          # Machine-readable manifest of this ECOS nightly bundle.
+          # Generated at publish time. Do not edit.
           tag = "@NIGHTLY_TAG@"
         ''
         + lib.concatMapStringsSep "\n" toolSection [
@@ -136,6 +136,7 @@
           NIGHTLY_PDK_MANIFEST=${pdkManifest}
           # The bundle manifest template; release.sh substitutes the
           # @NIGHTLY_*@ placeholders and ships it as ecos-manifest.toml.
+          ECC_OSS_LOCK=${pkgs.writeShellScript "ecc-oss-lock" ''exec ${pkgs.python3}/bin/python3 ${../tools}/ecc-oss-lock.py "$@"''}
           NIGHTLY_BUNDLE_MANIFEST_TEMPLATE=${bundleManifestTemplate}
           # The CLI bundle (no Studio AppImage) published alongside the full
           # one; release.sh tars it under this name.
@@ -181,6 +182,7 @@
           {
             nativeBuildInputs = [
               pkgs.bash
+              pkgs.jq
               pkgs.shellcheck
             ];
           }
@@ -199,6 +201,70 @@
             # from toolchain.toml).
             export NIGHTLY_TAG_BODY_RE=${lib.escapeShellArg nightlyModel.tagRe}
             source ${../../nightly}/lib/common.sh
+            source ${../../nightly}/scripts/ecos-studio.sh
+            # Studio must receive a verified, runnable binary without credentials.
+            (
+              cd "$(mktemp -d)"
+              unset GH_TOKEN ECOSUP_BIN NIGHTLY_SITE_DIR
+              NIGHTLY_GH_TOKEN=fixture
+              asset=ecosup-linux-x86_64
+              mkdir -p site/v1/bootstrap
+              printf '#!${pkgs.bash}/bin/bash\n[[ $1 == --version && ! -v GH_TOKEN && ! -v NIGHTLY_GH_TOKEN ]]\n' > "$asset"
+              sha256sum "$asset" > "$asset.sha256"
+              cp "$asset" "$asset.sha256" site/v1/bootstrap/
+              gh() { nightly_die "unexpected download"; }
+              (
+                nightly_studio_stage_ecosup "$PWD"
+                bash -c 'test "$ECOSUP_BIN" = "$PWD/ecosup/$1" && "$ECOSUP_BIN" --version' _ "$asset"
+              )
+              chmod +x "$asset"
+              (
+                ECOSUP_BIN="./$asset"
+                nightly_studio_stage_ecosup "$PWD"
+                test "$ECOSUP_BIN" -ef "$asset"
+              )
+              for bad in "$(sha256sum "$asset" | sed 's|  |  ../|')" "$(printf '%064d  %s' 0 "$asset")"; do
+                echo "$bad" > "site/v1/bootstrap/$asset.sha256"
+                if ( nightly_studio_stage_ecosup "$(mktemp -d)" ) 2>/dev/null; then
+                  nightly_die "accepted invalid ecosup checksum"
+                fi
+              done
+
+              # An incomplete release must be discarded before the artifact
+              # download. Ignore green PRs and pushes on other branches.
+              NIGHTLY_SITE_DIR="$PWD/empty"
+              gh() {
+                local dir="''${!#}"
+                test "$GH_TOKEN" = fixture || nightly_die "missing gh token"
+                case "$1 $2" in
+                  "release download") cp "$asset" "$dir/" ;;
+                  "api repos/$NIGHTLY_RELEASE_REPO") echo trunk ;;
+                  "api "*/publish-ecosup.yml/runs*)
+                    echo '{"workflow_runs":[
+                      {"id":1,"conclusion":"success","head_branch":"trunk","event":"pull_request"},
+                      {"id":2,"conclusion":"success","head_branch":"other","event":"push"},
+                      {"id":3,"conclusion":"failure","head_branch":"trunk","event":"push"},
+                      {"id":4,"conclusion":"success","head_branch":"trunk","event":"workflow_dispatch"}
+                    ]}' ;;
+                  "run download")
+                    test "$3" = 4 && test ! -e "$dir/$asset" || nightly_die "untrusted or mixed download"
+                    cp "$asset" "$asset.sha256" "$dir/" ;;
+                  *) nightly_die "unexpected gh call" ;;
+                esac
+              }
+              nightly_studio_stage_ecosup "$(mktemp -d)"
+              "$ECOSUP_BIN" --version
+            )
+
+            source ${../../nightly}/scripts/ecc.sh
+            probe='{"version":"1.2.3","pdk_schema":"ics55-v2","supported_pdk_profiles":["ics55-9t-standard"]}'
+            test "$(nightly_ecc_runtime_version <<<"$probe")" = 1.2.3
+            for field in pdk_schema supported_pdk_profiles; do
+              if jq "del(.$field)" <<<"$probe" | nightly_ecc_runtime_version; then
+                echo "accepted ECC without $field" >&2
+                exit 1
+              fi
+            done
             # The pipeline's default publish repo is the installer's [nightly]
             # repo: both name the same GitHub repository.
             test "$NIGHTLY_RELEASE_REPO" = ${lib.escapeShellArg nightlyModel.repo}
@@ -275,15 +341,17 @@
             # subdirectory with the top directory stripped (the PDK is
             # inside the bundle too), and the studio AppImage in studio/.
             tmpd="$(mktemp -d)"
-            mkdir -p "$tmpd/assets" "$tmpd/src/eccroot" "$tmpd/src/sizer-top/bin" "$tmpd/src/kepler-top" "$tmpd/src/icsprout55-pdk-1.0.0/prtech"
+            pdk_dir="icsprout55-pdk-${pdk.version}"
+            mkdir -p "$tmpd/assets" "$tmpd/src/eccroot" "$tmpd/src/sizer-top/bin" "$tmpd/src/kepler-top" "$tmpd/src/$pdk_dir/prtech"
             echo x >"$tmpd/src/eccroot/ecc"
             echo x >"$tmpd/src/sizer-top/bin/Sizer"
             echo x >"$tmpd/src/kepler-top/kepler-formal"
-            echo x >"$tmpd/src/icsprout55-pdk-1.0.0/prtech/tech.lef"
+            echo x >"$tmpd/src/$pdk_dir/prtech/tech.lef"
+            echo ics55-v2 >"$tmpd/src/$pdk_dir/VERSION"
             tar -czf "$tmpd/assets/ecc-cli-linux-x86_64.tar.gz" -C "$tmpd/src/eccroot" .
             tar -czf "$tmpd/assets/ecc-sizer-1.0.0-nightly.20261012.gabcdef0-linux-x64.tar.gz" -C "$tmpd/src" sizer-top
             tar -czf "$tmpd/assets/kepler-formal-0.5.0-nightly.20261012.gabcdef0-linux-x86_64.tar.gz" -C "$tmpd/src" kepler-top
-            tar -czf "$tmpd/assets/icsprout55-pdk-1.0.0.tar.gz" -C "$tmpd/src" icsprout55-pdk-1.0.0
+            tar -czf "$tmpd/assets/$pdk_dir.tar.gz" -C "$tmpd/src" "$pdk_dir"
             echo x >"$tmpd/assets/ECOS-Studio_1.0.0-nightly.20261012.gabcdef0_x86_64.AppImage"
             nightly_assemble_bundle "$tmpd/assets" "$tmpd/out"
             test -f "$tmpd/out/ecc/ecc"
@@ -291,6 +359,12 @@
             test -f "$tmpd/out/kepler-formal/kepler-formal"
             test -f "$tmpd/out/pdk/prtech/tech.lef"
             test -x "$tmpd/out/studio/ECOS-Studio_1.0.0-nightly.20261012.gabcdef0_x86_64.AppImage"
+            rm "$tmpd/src/$pdk_dir/VERSION"
+            tar -czf "$tmpd/assets/$pdk_dir.tar.gz" -C "$tmpd/src" "$pdk_dir"
+            if ( nightly_assemble_bundle "$tmpd/assets" "$tmpd/unversioned" ) 2>/dev/null; then
+              echo "bundle accepted an unversioned PDK" >&2
+              exit 1
+            fi
 
             # Bundle manifest: fixture substitution fills every @NIGHTLY_*@
             # placeholder and the PDK lists come through from toolchain.toml.
@@ -333,6 +407,8 @@
             test -f "$tmpd/cli/ecos-manifest.toml"
             test ! -e "$tmpd/cli/studio"
             grep -q "CLI edition" "$tmpd/cli/README.md"
+            grep -Fq 'ecosup install --channel nightly --version v0.1.0-nightly.20261012 --with-toolchain --pdk-profile standard' "$tmpd/cli/README.md"
+            grep -Fq 'ecosup exec --profile cli -- ecc pdk verify --profile standard' "$tmpd/cli/README.md"
             # The hardlink copy shares inodes: rewriting the CLI README must
             # not truncate the full bundle's README in place.
             test "$(cat "$tmpd/out/README.md")" = "full bundle readme"

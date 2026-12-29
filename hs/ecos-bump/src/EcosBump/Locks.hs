@@ -59,9 +59,12 @@ lookup' _ _ = Nothing
 
 -- | Validate one lock entry's shape. Also the format-drift guard: a
 -- nvfetcher serialization change surfaces here with a readable error.
-validateEntry :: Bool -> A.Value -> Check
-validateEntry needsCnb v = do
-  _ <- maybe (err "missing version") Right (jNonEmptyStr =<< lookup' "version" v)
+validateEntry :: Entry -> A.Value -> Check
+validateEntry entry v = do
+  version <- maybe (err "missing version") Right (jNonEmptyStr =<< lookup' "version" v)
+  if eId entry == ComponentId "mpc-user-kit" && eSrc entry /= SrcManual version
+    then err "mpc66_v1 lock must match the manual commit pin"
+    else Right ()
   _ <- case lookup' "src" v of
     Just (A.Object _) -> Right ()
     _ -> err "missing src"
@@ -80,9 +83,10 @@ validateEntry needsCnb v = do
     Nothing -> Right Nothing
     Just A.Null -> Right Nothing
     Just x -> case jStr x of
+      Just "" -> Right Nothing
       Just s | hexOk s -> Right (Just s)
       _ -> err "cnb_sha256 must be 64 lowercase hex chars"
-  if needsCnb
+  if eNeedsCnb entry
     then maybe (err "needs_cnb_sha256 but the lock has no cnb_sha256") (const (Right ())) cnb
     else maybe (Right ()) (const (err "lock carries cnb_sha256 but needs_cnb_sha256 is not set")) cnb
 
@@ -110,14 +114,14 @@ validateLockFile (Rules entries) path = do
     mapM_
       ( \e ->
           mapLeft (\m -> "lock " <> T.unpack (unComponentId (eId e)) <> ": " <> m) $
-            maybe (Right ()) (validateEntry (eNeedsCnb e)) (KM.lookup (K.fromText (unComponentId (eId e))) obj)
+            maybe (Right ()) (validateEntry e) (KM.lookup (K.fromText (unComponentId (eId e))) obj)
       )
       entries
     -- every pdk_pkg lock must agree on one version (the collection version)
     let pkgVersions =
           [ ver
           | e <- entries,
-            ePinned e,
+            ePdkPackage e,
             Just ev <- [KM.lookup (K.fromText (unComponentId (eId e))) obj],
             Just ver <- [jStr =<< lookup' "version" ev]
           ]

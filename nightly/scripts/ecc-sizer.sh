@@ -10,6 +10,14 @@
 # clone anonymously) plus a long dependency install, for zero gain over the
 # bytes the upstream CI already produced.
 
+nightly_sizer_startup() {
+  local exe="$1"
+  # Current Sizer needs an option pair before --help. The pinned release
+  # has no --help and supports the empty-input startup check instead.
+  env -u LD_LIBRARY_PATH -u LD_PRELOAD timeout 10 "$exe" -env /dev/null --help ||
+    env -u LD_LIBRARY_PATH -u LD_PRELOAD timeout 10 "$exe" -env /dev/null -f /dev/null
+}
+
 nightly_recipe_ecc_sizer() (
   tool=ecc-sizer
   repo="$(nightly_tool_repo ecc-sizer)"
@@ -42,13 +50,11 @@ nightly_recipe_ecc_sizer() (
   tarball_ci="$(find "$workdir/artifact" -name 'ecc-sizer-linux-x64.tar.gz' -print -quit)"
   [ -n "$tarball_ci" ] || nightly_die "CI artifact has no ecc-sizer-linux-x64.tar.gz"
 
-  # Smoke test (ecos-studio's validate_sizer_startup equivalent): the runtime
-  # must start from its bundled libs alone.
+  # The runtime must start from its bundled libs alone.
   smoke="$workdir/smoke"
   mkdir -p "$smoke"
   tar -xzf "$tarball_ci" -C "$smoke"
-  env -u LD_LIBRARY_PATH -u LD_PRELOAD timeout 10 \
-    "$smoke/ecc-sizer/bin/Sizer" -env /dev/null -f /dev/null
+  nightly_sizer_startup "$smoke/ecc-sizer/bin/Sizer"
 
   # Re-release byte-identical content under the versioned asset name.
   archive_name="ecc-sizer-${version}-linux-x64.tar.gz"

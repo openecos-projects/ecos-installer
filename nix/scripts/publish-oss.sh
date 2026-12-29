@@ -31,7 +31,13 @@ if [[ $arg == v* && $arg != "$tag" ]]; then
   exit 1
 fi
 
-versioned="installers/ecc/${tag}/ecc-installer.sh"
+revision="$(sed -n 's/^INSTALLER_REVISION="\([0-9]*\)"/\1/p' "$installer")"
+[[ $revision =~ ^[1-9][0-9]*$ ]] || {
+  echo "invalid installer revision" >&2
+  exit 1
+}
+"$PUBLISH_DECIDE" "" "$installer" >/dev/null
+versioned="installers/ecc/${tag}/r${revision}/ecc-installer.sh"
 latest="installers/ecc/latest/ecc-installer.sh"
 
 workdir="$(mktemp -d)"
@@ -54,11 +60,15 @@ if ! cmp -s "$installer" "$workdir/anon-versioned"; then
 fi
 
 current_file="$workdir/current"
-if curl -fsS "${OSS_PUBLIC_BASE}/${latest}" -o "$current_file"; then
-  decision="$("$PUBLISH_DECIDE" "$current_file" "$installer")"
-else
-  decision="$("$PUBLISH_DECIDE" "" "$installer")"
-fi
+status="$(curl -sS -w '%{http_code}' "${OSS_PUBLIC_BASE}/${latest}" -o "$current_file")"
+case "$status" in
+200) decision="$("$PUBLISH_DECIDE" "$current_file" "$installer")" ;;
+404) decision="$("$PUBLISH_DECIDE" "" "$installer")" ;;
+*)
+  echo "reading latest failed: HTTP $status" >&2
+  exit 1
+  ;;
+esac
 
 case "$decision" in
 advance)

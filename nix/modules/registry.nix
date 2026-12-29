@@ -27,6 +27,7 @@
       publishRegistryOss = pkgs.writeShellApplication {
         name = "publish-registry-oss";
         runtimeInputs = [
+          pkgs.jq
           pkgs.curl
           pkgs.openssl
           pkgs.coreutils
@@ -34,6 +35,7 @@
           pkgs.gnused
         ];
         text = ''
+          export FRONTEND_ASSETS=${ecos.frontendAssets}
           export TOOL_REGISTRY=${lib.escapeShellArg (toString ecos.toolRegistry)}
           ${builtins.readFile ../scripts/oss-lib.sh}
           ${builtins.readFile ../scripts/publish-registry-oss.sh}
@@ -41,6 +43,7 @@
       };
     in
     {
+      packages.upstream-registry = ecos.upstreamRegistry;
       packages.tool-registry = ecos.toolRegistry;
 
       apps = {
@@ -65,6 +68,20 @@
           registry = ecos.registry;
           registryJson = ecos.toolRegistry;
         };
+        registry-publication =
+          pkgs.runCommand "registry-publication"
+            {
+              nativeBuildInputs = [
+                pkgs.python3
+                pkgs.bash
+                pkgs.jq
+                pkgs.curl
+              ];
+            }
+            ''
+              python3 ${../tests/publish-registry.py} ${../scripts/publish-registry-oss.sh}
+              touch "$out"
+            '';
         registry-url-tests =
           pkgs.runCommand "ecos-release-registry-url-tests"
             {

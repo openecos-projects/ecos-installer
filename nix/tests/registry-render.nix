@@ -32,6 +32,20 @@ let
   };
 
   negativeCases = [
+    (mustFail "incomplete-backend" (
+      tryModel (
+        withSection "ecc" (
+          s:
+          s
+          // {
+            requires = [
+              "tool:yosys"
+              "pdk:ics55"
+            ];
+          }
+        )
+      )
+    ))
     (mustFail "unknown-section" (tryModel (withRules (t: t // { not_a_component = { }; }))))
     (mustFail "unknown-field" (tryModel (withSection "slang" (s: s // { post_install = [ ]; }))))
     (mustFail "retired-sha256-url" (
@@ -149,7 +163,11 @@ let
     (mustFail "orphan-pkg" (
       tryModel (
         withSection "pdk" (
-          p: p // { requires = builtins.filter (dep: dep != "pdk_pkg:ics55_LLSC_H7CR_gds") p.requires; }
+          p:
+          p
+          // {
+            requires = builtins.filter (dep: dep != "pdk_pkg:ICsprout55_SC9T_BASIC_SVT_gds") p.requires;
+          }
         )
       )
     ))
@@ -177,16 +195,20 @@ let
       )
     ))
     (mustFail "absolute-dest" (
-      tryModel (withPkgs (mapPkg "ics55_LLSC_H7CH_liberty" (pkg: pkg // { dest = "/absolute"; })))
+      tryModel (
+        withPkgs (mapPkg "ICsprout55_SC9T_BASIC_HVT_liberty_nldm" (pkg: pkg // { dest = "/absolute"; }))
+      )
     ))
     (mustFail "traversal-dest" (
-      tryModel (withPkgs (mapPkg "ics55_LLSC_H7CH_liberty" (pkg: pkg // { dest = "../evil"; })))
+      tryModel (
+        withPkgs (mapPkg "ICsprout55_SC9T_BASIC_HVT_liberty_nldm" (pkg: pkg // { dest = "../evil"; }))
+      )
     ))
     (mustFail "same-dest-same-kind" (
       tryModel (
         withPkgs (
-          mapPkg "ics55_LLSC_H7CL_liberty" (
-            pkg: pkg // { dest = "IP/STD_cell/ics55_LLSC_H7C_V1p10C100/ics55_LLSC_H7CH"; }
+          mapPkg "ICsprout55_SC9T_BASIC_LVT_liberty_nldm" (
+            pkg: pkg // { dest = "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT"; }
           )
         )
       )
@@ -196,6 +218,29 @@ let
     ))
     (mustFail "pdk-version-disagree" (
       tryModel (withLock "icsprout55-base" (l: l // { version = "v9.9.9"; }))
+    ))
+    (mustFail "pdk-off-main" (
+      tryModel (
+        withSection "pdk" (
+          p:
+          p
+          // {
+            src = p.src // {
+              branch = "experimental";
+            };
+          }
+        )
+      )
+    ))
+    (mustFail "kit-pin-mismatch" (
+      tryModel (
+        withSection "mpc-user-kit" (m: m // { src.manual = "0000000000000000000000000000000000000000"; })
+      )
+    ))
+    (mustFail "kit-branch-update" (
+      tryModel (
+        withSection "mpc-user-kit" (m: m // { update_source = toolchain.mpc-frame.update_source; })
+      )
     ))
     (mustFail "bad-update-source-type" (
       tryModel (
@@ -238,13 +283,44 @@ let
   registryChecks = {
     schemaVersion = registry.schema_version == 2;
     counts =
-      builtins.length registry.tools == 12
+      builtins.length registry.tools == 14
       && builtins.length registry.pdks == 1
-      && builtins.length registry.mpcs == 1;
+      && builtins.length registry.mpcs == 2;
     singleVersion = builtins.all (entity: builtins.length entity.versions == 1) (
-      registry.tools ++ registry.mpcs
+      (builtins.filter (t: t.name != "ecc") registry.tools) ++ registry.mpcs
     );
-    noSizerEntity = builtins.all (t: t.name != "ecc-sizer") registry.tools;
+    supportedEcc =
+      let
+        versions = (builtins.head (builtins.filter (t: t.name == "ecc") registry.tools)).versions;
+        ids = map (v: v.version) versions;
+        supported = builtins.fromJSON (builtins.readFile ../modules/core/ecc-supported.json);
+      in
+      builtins.head ids == model.ecc.version
+      && ids == lib.unique ids
+      && builtins.all (
+        v:
+        builtins.any (
+          entry:
+          entry.version == v.version
+          && entry.platforms.linux-x86_64.sha256 == v.platforms.linux-x86_64.sha256
+          && entry.platforms.linux-x86_64.size == v.platforms.linux-x86_64.size
+        ) versions
+      ) supported;
+    frontendSnapshots = builtins.all (
+      t:
+      let
+        p = (builtins.head t.versions).platforms.linux-x86_64;
+      in
+      lib.hasPrefix "https://release.openecos.com/v1/objects/sha256/${p.sha256}/" p.url
+      && !(p ? metadata_url)
+    ) (builtins.filter (t: lib.hasPrefix "ecc-fe" t.name) registry.tools);
+    profiles =
+      registry.default_pdk_profile == "ics55-9t-standard"
+      && registry.pdk_schema == "ics55-v2"
+      && builtins.length registry.pdk_profiles.ics55-9t-ccs == 9;
+    completeBackend =
+      builtins.all (v: v.requires == toolchain.ecc.requires)
+        (builtins.head (builtins.filter (t: t.name == "ecc") registry.tools)).versions;
     allEntitiesPresent =
       builtins.sort builtins.lessThan (map (t: t.name) registry.tools) == [
         "ecc"
@@ -253,6 +329,8 @@ let
         "ecc-fe-difftest-ref"
         "ecc-fe-examples"
         "ecc-fe-soc-ysyx-am"
+        "ecc-sizer"
+        "ecos-agent"
         "kepler-formal"
         "riscv-toolchain"
         "slang"
@@ -261,17 +339,16 @@ let
         "yosys"
       ]
       && map (p: p.id) registry.pdks == [ "ics55" ]
-      && map (m: m.id) registry.mpcs == [ "mpc-frame" ];
+      &&
+        map (m: m.id) registry.mpcs == [
+          "mpc-frame"
+          "mpc-user-kit"
+        ];
     yosysProjectsFromOss = builtins.any (
       t: t.name == "yosys" && (builtins.head t.versions).version == model.ossCadSuite.version
     ) registry.tools;
-    publicPdkVersions =
-      map (entry: entry.version) pdkVersions == [
-        "2.0.0"
-        "1.10.103"
-        "1.10.102"
-      ];
-    pdkVersionStripsV = pdkVersion.version == "1.10.102" && model.pdk.version == "v1.10.102";
+    publicPdkVersions = map (entry: entry.version) pdkVersions == [ model.pdk.version ];
+    pinnedMainPdk = builtins.match "[0-9a-f]{40}" pdkVersion.version != null;
     pdkPackagesShape =
       let
         expectedKeys = [
@@ -286,18 +363,15 @@ let
       builtins.length pdkPlatform.packages == 7
       && builtins.all (pkg: builtins.attrNames pkg == expectedKeys) pdkPlatform.packages
       && pdkPlatform ? url
-      && pdkPlatform ? cnb_url
-      && pdkPlatform ? cnb_sha256
       && pdkPlatform ? sha256
       && pdkPlatform ? size
       && pdkPlatform ? strip_prefix;
-    pdkBaseCnb =
-      pdkPlatform.cnb_url == model.pdk.base.cnbUrl
-      && pdkPlatform.cnb_sha256 == model.pdk.base.cnbSha256
-      && pdkPlatform.cnb_strip_prefix == ""
-      && model.pdk.base.cnbStripPrefix == "";
-    # Only components with a cnb_url_template expose a mirror: ecc, yosys
-    # (oss-cad-suite), and kepler-formal today.
+    pdkBaseFrozen =
+      lib.hasPrefix "https://release.openecos.com/v1/objects/sha256/${pdkPlatform.sha256}/" pdkPlatform.url
+      && pdkPlatform.mirrors == [ { url = model.pdk.base.url; } ]
+      && !(pdkPlatform ? cnb_url)
+      && !(pdkPlatform ? cnb_sha256)
+      && !(pdkPlatform ? cnb_strip_prefix);
     toolCnbMirrors =
       builtins.sort builtins.lessThan (
         map (t: t.name) (
@@ -305,8 +379,8 @@ let
         )
       ) == [
         "ecc"
+        "ecc-sizer"
         "kepler-formal"
-        "yosys"
       ];
     # The emitted mirror URLs resolve exactly from the locked model.
     toolCnbUrlsMatchModel =
@@ -315,11 +389,10 @@ let
         entry = n: (builtins.head byName.${n}.versions).platforms.linux-x86_64;
       in
       (entry "ecc").cnb_url == model.ecc.cnbUrl
-      && (entry "yosys").cnb_url == model.ossCadSuite.cnbUrl
+      && (entry "ecc-sizer").cnb_url == model.sizer.cnbUrl
+      && lib.hasPrefix "https://release.openecos.com/v1/objects/sha256/" (entry "yosys").url
       && (entry "kepler-formal").cnb_url == model.toolsByName."kepler-formal".cnbUrl;
-    # Mirrors stay opt-in everywhere else: the MPC entry never carries
-    # cnb_url, cnb_sha256 appears only on the PDK base (its mirror bytes
-    # differ), and non-mirrored tools omit cnb_url entirely.
+    # Per-source overrides remain confined to the transitional upstream view.
     cnbFieldsAbsentWhereUnexpected =
       !(mpcVersion.platforms.all-platform ? cnb_url)
       && !(mpcVersion.platforms.all-platform ? cnb_sha256)
@@ -335,8 +408,8 @@ let
           t:
           !(builtins.elem t.name [
             "ecc"
+            "ecc-sizer"
             "kepler-formal"
-            "yosys"
           ])
         ) registry.tools
       );
@@ -377,29 +450,28 @@ let
     json="${registryJson}"
     test -s "$json"
     jq -e '.schema_version == 2' "$json"
-    jq -e '(.tools | length) == 12 and (.pdks | length) == 1 and (.mpcs | length) == 1' "$json"
-    jq -e 'all(.tools[], .mpcs[]; (.versions | length) == 1)' "$json"
-    jq -e '[.tools[].name] | (index("ecc") and index("yosys") and index("kepler-formal") and (index("ecc-sizer") | not))' "$json"
-    jq -e '[.tools[].name] | sort == ["ecc", "ecc-fe", "ecc-fe-cpu-rtl", "ecc-fe-difftest-ref", "ecc-fe-examples", "ecc-fe-soc-ysyx-am", "kepler-formal", "riscv-toolchain", "slang", "surfer", "verilator", "yosys"]' "$json"
+    jq -e '(.tools | length) == 14 and (.pdks | length) == 1 and (.mpcs | length) == 2' "$json"
+    jq -e 'all((.tools[] | select(.name != "ecc")), .mpcs[]; (.versions | length) == 1)' "$json"
+    jq -e '[.tools[].name] | (index("ecc") and index("yosys") and index("kepler-formal") and index("ecc-sizer"))' "$json"
+    jq -e '[.tools[].name] | sort == ["ecc", "ecc-fe", "ecc-fe-cpu-rtl", "ecc-fe-difftest-ref", "ecc-fe-examples", "ecc-fe-soc-ysyx-am", "ecc-sizer", "ecos-agent", "kepler-formal", "riscv-toolchain", "slang", "surfer", "verilator", "yosys"]' "$json"
     jq -e '[.tools[] | select(.name == "kepler-formal") | .category] == ["formal"]' "$json"
-    jq -e '[.pdks[].id] == ["ics55"] and [.mpcs[].id] == ["mpc-frame"]' "$json"
-    jq -e '[.pdks[0].versions[].version] == ["2.0.0", "1.10.103", "1.10.102"]' "$json"
-    jq -e 'all(.pdks[0].versions[:2][].platforms["all-platform"];
-      (.packages | length) == 7 and
-      (.url | startswith("https://github.com/openecos-projects/icsprout55-pdk/releases/download/")))' "$json"
+    jq -e '[.tools[] | select(.name == "ecos-agent")] | length == 1 and (.[0] |
+      .category == "agent" and .versions[0].requires == ["tool:ecc", "tool:ecc-fe", "tool:slang", "tool:verilator"] and
+      .versions[0].platforms["linux-x86_64"].strip_prefix == "ecos-agent")' "$json"
+    jq -e '[.pdks[].id] == ["ics55"] and [.mpcs[].id] == ["mpc-frame", "mpc-user-kit"]' "$json"
+    jq -e '(.pdks[0].versions | length == 1) and (.pdks[0].versions[0].version | test("^[a-f0-9]{40}$"))' "$json"
     jq -e '.pdks[0].versions[-1] | (has("requires") | not)' "$json"
     jq -e '.pdks[0].versions[-1].platforms["all-platform"] | (has("post_install") or has("supplemental_assets") | not)' "$json"
     jq -e '(.pdks[0].versions[-1].platforms["all-platform"].packages | length) == 7' "$json"
     jq -e 'all(.pdks[0].versions[-1].platforms["all-platform"].packages[]; has("path") and has("url") and has("cnb_url") and has("sha256") and has("size") and has("dest"))' "$json"
-    jq -e '.pdks[0].versions[-1].platforms["all-platform"] | has("cnb_url") and has("cnb_sha256")' "$json"
-    jq -e '.pdks[0].versions[-1].platforms["all-platform"].cnb_sha256 | test("^[0-9a-f]{64}$")' "$json"
-    jq -e '.pdks[0].versions[-1].platforms["all-platform"] | has("cnb_strip_prefix") and .cnb_strip_prefix == ""' "$json"
-    jq -e '[.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .name] | sort == ["ecc", "kepler-formal", "yosys"]' "$json"
+    jq -e '.pdks[0].versions[-1].platforms["all-platform"] | .url | contains("/v1/objects/sha256/")' "$json"
+    jq -e '[.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .name] | sort == ["ecc", "ecc-sizer", "kepler-formal"]' "$json"
     jq -e 'all(.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .versions[0].platforms["linux-x86_64"].cnb_url; startswith("https://cnb.cool/"))' "$json"
     jq -e '[.tools[] | .versions[0].platforms["linux-x86_64"] | select(has("cnb_sha256"))] | length == 0' "$json"
     jq -e 'all(.pdks[0].versions[-1].platforms["all-platform"].packages[]; has("cnb_sha256") | not)' "$json"
-    jq -e '.mpcs[0].versions[0].platforms["all-platform"] | (has("cnb_url") or has("cnb_sha256")) | not' "$json"
+    jq -e 'all(.mpcs[].versions[0].platforms["all-platform"]; (has("cnb_url") or has("cnb_sha256") or has("cnb_strip_prefix")) | not)' "$json"
     jq -e '.mpcs[0].versions[0].platforms["all-platform"].update_source == {"type": "github_branch", "branch": "main"}' "$json"
+    jq -e '.mpcs[1].versions[0].platforms["all-platform"] | has("update_source") | not' "$json"
     jq -e '([.tools[] | select(.name == "yosys") | .versions[0].version] | length) == 1' "$json"
     jq -e '([.tools[].name] + [.pdks[].id]) as $ids
       | [.tools[].versions[].requires[]] as $deps
