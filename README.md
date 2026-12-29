@@ -77,6 +77,36 @@ ecosup pdk import /opt/eda/ics55 --shared-readonly
 ecosup install --shared-pdk /opt/eda/ics55
 ```
 
+### Reuse an existing local PDK without re-downloading
+
+If you already have a verified `ics55-v2` checkout on disk (for example a `git clone` with its required release `.lib`/`.gds` archives extracted, or a team NFS mirror), you do not need to re-download the managed PDK archives or reserve the 6–15 GiB cold-install managed PDK disk space:
+
+```sh
+# Option 1: bind directly on install
+ecosup install --shared-pdk /opt/eda/ics55
+
+# Option 2: register once, then run plain install (0 B PDK download, no 6 GiB cold PDK floor)
+ecosup pdk import /opt/eda/ics55
+ecosup install
+
+# Option 3: automatic reuse from ECC_PDK_ROOT (or CHIPCOMPILER_ICS55_PDK_ROOT) on fresh install
+ECC_PDK_ROOT=/opt/eda/ics55 ecosup install
+
+# Override auto-reuse or switch an external binding to a managed PDK download
+ecosup install --managed-pdk
+ecosup install --pdk-profile standard --managed-pdk
+```
+
+PDK resolution order when `--ecc-only` is not set:
+
+1. `--shared-pdk <dir>`: fail-closed external read-only mount (`pdk_source: "flag"`).
+2. `--managed-pdk`: force managed PDK view (`pdk_source: "managed"`, mutually exclusive with `--shared-pdk` and `--ecc-only`).
+3. Active profile binding: upgrades preserve an existing external PDK binding (`pdk_source: "active"`). Passing `--pdk-profile` on an active external binding without `--managed-pdk` fails safely instead of silently downloading a managed PDK.
+4. Fresh install without `--pdk-profile` / `--managed-pdk`: reuses the latest valid external PDK from `state/installations/registry.json` (`pdk import` or the sibling `cli`/`studio` active profile under the same `ECOS_HOME`, `pdk_source: "registry"`), then checks `ECC_PDK_ROOT` → `CHIPCOMPILER_ICS55_PDK_ROOT` (`pdk_source: "env"`, disable with `ECOSUP_IGNORE_ENV_PDK=1`). Invalid or legacy environment paths emit a warning and fall back to managed `standard`.
+5. Default fallback: managed `ics55-9t-standard` (`pdk_source: "managed"`).
+
+The `plan` event includes `pdk_ownership`, `pdk_root`, and `pdk_source` so you can verify PDK reuse before downloading, and external PDK installs only require disk space for the tools actually downloaded/extracted (skipping the 6 GiB / 15 GiB managed PDK cold floor). Top-level `.git` metadata in an external `git clone` checkout is skipped during layout scanning while keeping all `VERSION` and SHA-256 manifest checks strictly enforced.
+
 `extra` completes the full NLDM set. Additions use the active snapshot and keep existing layers. Older snapshots with the seven upstream GDS/NLDM packages map to full. Managed, imported and shared PDKs must contain `VERSION` set to `ics55-v2`. The installer checks standard-cell Liberty and GDS supplements against `sha256/release-files.sha256` (NLDM/GDS) and `sha256/release-ccs-lib-files.sha256` (CCS, required when CCS files are present). IO Liberty and device model files ship in the base archive. Earlier 9T snapshots can use a single root `release-files.sha256`. Mixing the two layouts fails verification. Imported and team directories remain external and untouched.
 
 Recursive external checkouts may include the optional `IP/PLL/ics55_ecos_pll/` submodule. Release checksums take precedence there. Elsewhere, unlisted `.lib` and `.gds` files must match the [ICS55 base checksums](ecosup/ics55-v2-base-libs.sha256) for IO Liberty and device models.

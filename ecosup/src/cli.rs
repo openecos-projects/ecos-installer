@@ -105,7 +105,7 @@ pub struct Target {
     pub profile: Product,
     #[arg(long,value_parser=["lite","standard","full"],conflicts_with="ecc_only")]
     pub pdk_profile: Option<String>,
-    #[arg(long,conflicts_with_all=["with_toolchain","shared_pdk"])]
+    #[arg(long,conflicts_with_all=["with_toolchain","shared_pdk","managed_pdk"])]
     pub ecc_only: bool,
     #[arg(long)]
     pub with_toolchain: bool,
@@ -119,6 +119,9 @@ pub struct Target {
     pub seed: Vec<String>,
     #[arg(long)]
     pub shared_pdk: Option<PathBuf>,
+    /// Force installing a managed PDK instead of reusing an external PDK
+    #[arg(long, conflicts_with_all = ["shared_pdk", "ecc_only"])]
+    pub managed_pdk: bool,
 }
 impl Target {
     pub fn channel(&self) -> &'static str {

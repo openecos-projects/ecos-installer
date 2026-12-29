@@ -53,6 +53,7 @@ impl Home {
     }
     pub fn cmd(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_ecosup"));
+        // env_clear() isolates offline tests from host ECC_PDK_ROOT / CHIPCOMPILER_ICS55_PDK_ROOT.
         cmd.env_clear()
             .env("HOME", self.0.path())
             .env("ECOS_HOME", self.0.path())
@@ -62,14 +63,23 @@ impl Home {
         cmd
     }
     pub fn run(&self, args: &[&str], success: bool) -> Vec<Value> {
-        let out = self.cmd().arg("--json").args(args).output().unwrap();
+        self.run_with_env(args, &[], success).0
+    }
+    pub fn run_with_env(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &str)],
+        success: bool,
+    ) -> (Vec<Value>, String) {
+        let mut cmd = self.cmd();
+        cmd.arg("--json").args(args);
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let out = cmd.output().unwrap();
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert_eq!(
-            out.status.success(),
-            success,
-            "{args:?}: {stdout} {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), success, "{args:?}: {stdout} {stderr}");
         let events: Vec<Value> = stdout
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -79,7 +89,7 @@ impl Home {
             assert_eq!(v["protocol_version"], 1);
             assert!(v["event"].is_string());
         }
-        events
+        (events, stderr)
     }
     pub fn verify(&self, v: Value, success: bool) {
         save(&self.path("file"), &v);

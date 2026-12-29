@@ -99,6 +99,7 @@ fn check_bindings(cfg: &Config, verify: bool, repair: bool) -> Result<()> {
         }
     }
     let mut views = BTreeSet::new();
+    let mut external = BTreeSet::new();
     let mut rebuilt = vec![];
     for r in &records {
         if verify || repair {
@@ -116,7 +117,9 @@ fn check_bindings(cfg: &Config, verify: bool, repair: bool) -> Result<()> {
                     }
                 }
             } else if let Some(root) = &r.pdk_root {
-                materialize::verify_external(root)?;
+                if external.insert(root.clone()) {
+                    materialize::verify_external(root)?;
+                }
             }
         }
     }

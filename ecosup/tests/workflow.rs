@@ -1667,3 +1667,753 @@ fn gc_prunes_stale_records_and_scratch_without_breaking_doctor() {
     assert_eq!(report["profiles_checked"], 3);
     assert_eq!(h.run(&["gc"], true)[0]["removed_bindings"], 0);
 }
+
+fn remove_cached_pdk_archives(h: &Home, snap: &serde_json::Value) {
+    for (id, comp) in snap["components"].as_object().unwrap() {
+        if id.starts_with("pdk_pkg:") {
+            let sha = comp["archive_sha256"].as_str().unwrap();
+            let dir = h.path(&format!("data/objects/sha256/{sha}"));
+            if dir.exists() {
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+}
+
+fn create_external_pdk_at(h: &Home, name: &str) -> PathBuf {
+    let root = h.path(name);
+    fs::create_dir_all(root.join("IP/IO/liberty")).unwrap();
+    fs::create_dir_all(root.join("model/spectre")).unwrap();
+    fs::create_dir_all(root.join("sha256")).unwrap();
+    fs::write(root.join("VERSION"), "ics55-v2\n").unwrap();
+    fs::write(root.join("IP/a.lib"), "a").unwrap();
+    fs::write(root.join("IP/IO/liberty/io.lib"), "io").unwrap();
+    fs::write(root.join("model/spectre/model.lib"), "model").unwrap();
+    fs::write(
+        root.join("sha256/release-files.sha256"),
+        format!(
+            "{}  IP/a.lib\n{}  IP/IO/liberty/io.lib\n{}  model/spectre/model.lib\n",
+            hash("a"),
+            hash("io"),
+            hash("model")
+        ),
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn pdk_import_before_install_reuses_external_pdk() {
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    remove_cached_pdk_archives(&h, &snap);
+
+    // Without an external PDK, managed resolve must report missing PDK archives to download.
+    let managed_plan = h.run(&["resolve", "--managed-pdk"], true).pop().unwrap();
+    assert_eq!(managed_plan["pdk_source"], "managed");
+    assert_eq!(managed_plan["pdk_ownership"], "managed");
+    assert!(managed_plan["pdk_root"].is_null());
+    assert!(managed_plan["download_bytes"].as_u64().unwrap() > 0);
+    assert!(managed_plan["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"].as_str().unwrap().starts_with("pdk_pkg:")));
+
+    let root = create_external_pdk_at(&h, "imported-pdk");
+    let path = root.canonicalize().unwrap();
+    let path_str = path.to_str().unwrap();
+
+    // Import twice to confirm metadata and deduplication in registry.json.
+    let imported = h.run(&["pdk", "import", path_str], true).pop().unwrap();
+    assert_eq!(imported["kind"], "pdk_import");
+    assert_eq!(imported["ownership"], "imported");
+    assert_eq!(imported["pdk_root"], path_str);
+    assert!(imported["updated_at"].is_string());
+    h.run(&["pdk", "import", path_str], true);
+    let reg: serde_json::Value =
+        serde_json::from_slice(&fs::read(h.path("state/installations/registry.json")).unwrap())
+            .unwrap();
+    assert_eq!(reg["entries"].as_object().unwrap().len(), 1);
+
+    // Fresh install WITHOUT --shared-pdk must reuse the imported PDK cleanly offline.
+    let events = h.run(&["install"], true);
+    let plan = &events[0];
+    assert_eq!(plan["event"], "plan");
+    assert_eq!(plan["download_bytes"], 0);
+    assert_eq!(plan["pdk_ownership"], "imported");
+    assert_eq!(plan["pdk_root"], path_str);
+    assert_eq!(plan["pdk_source"], "registry");
+    assert!(plan["required_disk_bytes"].as_u64().unwrap() < 6 << 30);
+    assert!(plan["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| !c["id"].as_str().unwrap().starts_with("pdk_pkg:")));
+
+    let complete = events.last().unwrap();
+    assert_eq!(complete["event"], "complete");
+    assert_eq!(complete["pdk_root"], path_str);
+    assert_eq!(complete["ownership"], "imported");
+    assert!(complete["trees"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .all(|id| !id.starts_with("pdk_pkg:")));
+
+    // Legacy registry entry without kind/updated_at is still reused, and a broken newer import warns.
+    let h2 = Home::new();
+    let snap2 = h2.snapshot(1, false);
+    remove_cached_pdk_archives(&h2, &snap2);
+    let legacy_dir = create_external_pdk_at(&h2, "legacy-import")
+        .canonicalize()
+        .unwrap();
+    let broken_dir = create_external_pdk_at(&h2, "broken-import")
+        .canonicalize()
+        .unwrap();
+    save(
+        &h2.path("state/installations/registry.json"),
+        &json!({
+            "schema_version": 1,
+            "entries": {
+                "legacy": {
+                    "ok": true,
+                    "pdk_root": legacy_dir.to_str().unwrap(),
+                    "ownership": "imported"
+                }
+            }
+        }),
+    );
+    h2.run(&["pdk", "import", broken_dir.to_str().unwrap()], true);
+    fs::remove_dir_all(&broken_dir).unwrap();
+    let (events2, stderr2) = h2.run_with_env(&["install"], &[], true);
+    let plan2 = &events2[0];
+    assert_eq!(plan2["pdk_source"], "registry");
+    assert_eq!(plan2["pdk_ownership"], "imported");
+    assert_eq!(plan2["pdk_root"], legacy_dir.to_str().unwrap());
+    assert!(plan2["pdk_warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str().unwrap().contains("broken-import")));
+    assert!(stderr2.contains("broken-import"));
+}
+
+#[test]
+fn env_pdk_root_auto_reused_and_managed_pdk_overrides() {
+    // 1. Valid ECC_PDK_ROOT is auto-reused without needing PDK archives.
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    remove_cached_pdk_archives(&h, &snap);
+    let root = create_external_pdk_at(&h, "env-pdk")
+        .canonicalize()
+        .unwrap();
+    let root_str = root.to_str().unwrap();
+
+    let (events, _) = h.run_with_env(&["install"], &[("ECC_PDK_ROOT", root_str)], true);
+    let plan = &events[0];
+    assert_eq!(plan["pdk_source"], "env");
+    assert_eq!(plan["pdk_ownership"], "shared-readonly");
+    assert_eq!(plan["pdk_root"], root_str);
+    assert_eq!(plan["download_bytes"], 0);
+    assert!(plan["required_disk_bytes"].as_u64().unwrap() < 6 << 30);
+    assert!(plan["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| !c["id"].as_str().unwrap().starts_with("pdk_pkg:")));
+    let complete = events.last().unwrap();
+    assert_eq!(complete["pdk_root"], root_str);
+    assert_eq!(complete["ownership"], "shared-readonly");
+    assert!(complete["trees"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .all(|id| !id.starts_with("pdk_pkg:")));
+
+    // 2. Invalid ECC_PDK_ROOT warns and falls through to valid CHIPCOMPILER_ICS55_PDK_ROOT.
+    let h_fallback = Home::new();
+    let snap_fb = h_fallback.snapshot(1, false);
+    remove_cached_pdk_archives(&h_fallback, &snap_fb);
+    let valid_secondary = create_external_pdk_at(&h_fallback, "secondary-pdk")
+        .canonicalize()
+        .unwrap();
+    let bad_primary = h_fallback.path("missing-pdk");
+    let (events_fb, stderr_fb) = h_fallback.run_with_env(
+        &["install"],
+        &[
+            ("ECC_PDK_ROOT", bad_primary.to_str().unwrap()),
+            (
+                "CHIPCOMPILER_ICS55_PDK_ROOT",
+                valid_secondary.to_str().unwrap(),
+            ),
+        ],
+        true,
+    );
+    assert_eq!(events_fb[0]["pdk_source"], "env");
+    assert_eq!(events_fb[0]["pdk_root"], valid_secondary.to_str().unwrap());
+    assert!(stderr_fb.contains("ECC_PDK_ROOT"));
+
+    // 3. --managed-pdk overrides ECC_PDK_ROOT and installs managed PDK.
+    let h_managed = Home::new();
+    h_managed.snapshot(1, false);
+    let root_m = create_external_pdk_at(&h_managed, "env-pdk")
+        .canonicalize()
+        .unwrap();
+    let (events_m, _) = h_managed.run_with_env(
+        &["install", "--managed-pdk"],
+        &[("ECC_PDK_ROOT", root_m.to_str().unwrap())],
+        true,
+    );
+    assert_eq!(events_m[0]["pdk_source"], "managed");
+    assert_eq!(events_m[0]["pdk_ownership"], "managed");
+    assert!(events_m[0]["pdk_root"].is_null());
+    assert_eq!(events_m.last().unwrap()["ownership"], "managed");
+    assert!(events_m.last().unwrap()["trees"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .any(|id| id.starts_with("pdk_pkg:")));
+
+    // 4. ECOSUP_IGNORE_ENV_PDK=1 disables env auto-discovery and installs managed PDK.
+    let h_ignore = Home::new();
+    h_ignore.snapshot(1, false);
+    let root_i = create_external_pdk_at(&h_ignore, "env-pdk")
+        .canonicalize()
+        .unwrap();
+    let (events_i, _) = h_ignore.run_with_env(
+        &["install"],
+        &[
+            ("ECC_PDK_ROOT", root_i.to_str().unwrap()),
+            ("ECOSUP_IGNORE_ENV_PDK", "1"),
+        ],
+        true,
+    );
+    assert_eq!(events_i[0]["pdk_source"], "managed");
+    assert_eq!(events_i[0]["pdk_ownership"], "managed");
+    assert!(events_i[0]["pdk_root"].is_null());
+
+    // 5. Corrupted/legacy ECC_PDK_ROOT never crashes; warns and falls back to managed standard.
+    let h_bad = Home::new();
+    h_bad.snapshot(1, false);
+    let legacy_pdk = h_bad.path("old-pdk");
+    fs::create_dir_all(&legacy_pdk).unwrap();
+    fs::write(legacy_pdk.join("VERSION"), "ics55-v1\n").unwrap();
+    let (events_b, stderr_b) = h_bad.run_with_env(
+        &["install"],
+        &[("ECC_PDK_ROOT", legacy_pdk.to_str().unwrap())],
+        true,
+    );
+    assert_eq!(events_b[0]["pdk_source"], "managed");
+    assert_eq!(events_b[0]["pdk_ownership"], "managed");
+    assert_eq!(events_b[0]["pdk_profile"], "ics55-9t-standard");
+    assert!(events_b[0]["pdk_warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str().unwrap().contains("ECC_PDK_ROOT")));
+    assert!(stderr_b.contains("ECC_PDK_ROOT") && stderr_b.contains("ics55-v2"));
+    assert_eq!(events_b.last().unwrap()["ownership"], "managed");
+}
+
+#[test]
+fn shared_pdk_does_not_require_6gib_cold_floor() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let root = create_external_pdk_at(&h, "shared-pdk")
+        .canonicalize()
+        .unwrap();
+    let path = root.to_str().unwrap();
+
+    let managed = h.run(&["resolve", "--managed-pdk"], true).pop().unwrap();
+    assert!(managed["required_disk_bytes"].as_u64().unwrap() >= 6 << 30);
+    assert_eq!(managed["pdk_source"], "managed");
+    assert_eq!(managed["pdk_ownership"], "managed");
+    assert!(managed["pdk_root"].is_null());
+
+    let shared = h
+        .run(&["resolve", "--shared-pdk", path], true)
+        .pop()
+        .unwrap();
+    assert!(shared["required_disk_bytes"].as_u64().unwrap() < 6 << 30);
+    assert_eq!(shared["pdk_ownership"], "shared-readonly");
+    assert_eq!(shared["pdk_root"], path);
+    assert_eq!(shared["pdk_source"], "flag");
+    assert!(shared["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| !c["id"].as_str().unwrap().starts_with("pdk_pkg:")));
+
+    let ecc_only = h.run(&["resolve", "--ecc-only"], true).pop().unwrap();
+    assert!(ecc_only["required_disk_bytes"].as_u64().unwrap() < 6 << 30);
+    assert!(ecc_only["pdk_ownership"].is_null());
+    assert!(ecc_only["pdk_root"].is_null());
+    assert_eq!(ecc_only["pdk_source"], "none");
+
+    // Explicit --shared-pdk must fail closed and never silently fall back to managed download.
+    let bad = h.path("bad-shared");
+    fs::create_dir_all(&bad).unwrap();
+    let err = h
+        .run(&["install", "--shared-pdk", bad.to_str().unwrap()], false)
+        .pop()
+        .unwrap();
+    assert!(err["message"].as_str().unwrap().contains("--managed-pdk"));
+    assert!(!h.path("state/active/cli.json").exists());
+}
+
+#[test]
+fn upgrade_with_pdk_profile_protects_external_pdk_without_managed_flag() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let root = create_external_pdk_at(&h, "shared-pdk")
+        .canonicalize()
+        .unwrap();
+    let path = root.to_str().unwrap();
+
+    h.run(&["install", "--shared-pdk", path], true);
+    let active = h.path("state/active/cli.json");
+    h.snapshot(2, false);
+
+    // Plain upgrade without --pdk-profile preserves the external PDK binding.
+    let upgraded = h.run(&["install"], true);
+    assert_eq!(upgraded[0]["pdk_source"], "active");
+    assert_eq!(upgraded[0]["pdk_ownership"], "shared-readonly");
+    assert_eq!(upgraded[0]["pdk_root"], path);
+    assert!(upgraded[0]["required_disk_bytes"].as_u64().unwrap() < 6 << 30);
+    assert_eq!(upgraded.last().unwrap()["pdk_root"], path);
+    assert_eq!(upgraded.last().unwrap()["ownership"], "shared-readonly");
+
+    let before = fs::read(&active).unwrap();
+
+    // Passing --pdk-profile standard WITHOUT --managed-pdk must be blocked to prevent surprise downloads.
+    let blocked = h
+        .run(&["install", "--pdk-profile", "standard"], false)
+        .pop()
+        .unwrap();
+    let msg = blocked["message"].as_str().unwrap();
+    assert!(msg.contains(path), "{msg}");
+    assert!(msg.contains("--managed-pdk"), "{msg}");
+    assert_eq!(blocked["previous_active_preserved"], true);
+    assert_eq!(blocked["previous_active_state"], "preserved");
+    assert_eq!(fs::read(&active).unwrap(), before);
+
+    // Passing --pdk-profile standard WITH --managed-pdk switches cleanly to managed PDK.
+    let switched = h.run(
+        &["install", "--pdk-profile", "standard", "--managed-pdk"],
+        true,
+    );
+    assert_eq!(switched[0]["pdk_source"], "managed");
+    assert_eq!(switched[0]["pdk_ownership"], "managed");
+    assert!(switched[0]["pdk_root"].is_null());
+    let complete = switched.last().unwrap();
+    assert_eq!(complete["ownership"], "managed");
+    assert_eq!(complete["pdk_profile"], "ics55-9t-standard");
+    assert!(complete["trees"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .any(|id| id.starts_with("pdk_pkg:")));
+
+    // CLI conflicts: --managed-pdk cannot combine with --shared-pdk or --ecc-only.
+    h.run(&["resolve", "--managed-pdk", "--shared-pdk", path], false);
+    h.run(&["resolve", "--managed-pdk", "--ecc-only"], false);
+}
+
+#[test]
+fn external_pdk_with_git_dir_verifies_cleanly() {
+    let h = Home::new();
+    h.snapshot(1, false);
+    let root = create_external_pdk_at(&h, "git-pdk");
+    let git_dir = root.join(".git");
+    fs::create_dir_all(git_dir.join("objects/pack")).unwrap();
+    fs::create_dir_all(git_dir.join("hooks")).unwrap();
+    fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(git_dir.join("objects/pack/test.pack"), "packdata").unwrap();
+    fs::write(git_dir.join("scratch.lib"), "not-a-pdk-file").unwrap();
+    symlink("/nonexistent/git/hook", git_dir.join("hooks/post-checkout")).unwrap();
+
+    let path = root.canonicalize().unwrap();
+    let path_str = path.to_str().unwrap();
+
+    h.run(&["pdk", "import", path_str], true);
+    h.run(&["install", "--shared-pdk", path_str], true);
+    h.run(&["doctor", "--verify-integrity"], true);
+
+    // Top-level .git worktree pointer file is also skipped cleanly.
+    fs::remove_dir_all(&git_dir).unwrap();
+    fs::write(&git_dir, "gitdir: /tmp/worktree/.git/worktrees/pdk\n").unwrap();
+    h.run(&["pdk", "import", path_str], true);
+    h.run(&["doctor", "--verify-integrity"], true);
+
+    // Top-level .git symlink and nested .git symlinks must still be rejected.
+    fs::remove_file(&git_dir).unwrap();
+    symlink("/tmp/some-git-dir", &git_dir).unwrap();
+    let sym_err = h.run(&["pdk", "import", path_str], false).pop().unwrap();
+    assert!(sym_err["message"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported external PDK entry .git"));
+    fs::remove_file(&git_dir).unwrap();
+
+    fs::create_dir_all(root.join("IP/.git")).unwrap();
+    symlink("/tmp/bad", root.join("IP/.git/link")).unwrap();
+    let nested_err = h.run(&["pdk", "import", path_str], false).pop().unwrap();
+    assert!(nested_err["message"]
+        .as_str()
+        .unwrap()
+        .contains("IP/.git/link"));
+    fs::remove_dir_all(root.join("IP/.git")).unwrap();
+
+    // Restore valid .git dir, then tamper a real PDK payload: must still report SHA_MISMATCH.
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(root.join("IP/a.lib"), "tampered").unwrap();
+    for args in [
+        &["pdk", "import", path_str][..],
+        &["install", "--shared-pdk", path_str],
+        &["doctor", "--verify-integrity"],
+    ] {
+        let err = h.run(args, false).pop().unwrap();
+        assert_eq!(err["code"], "SHA_MISMATCH", "{args:?}: {err}");
+        assert!(err["message"].as_str().unwrap().contains("IP/a.lib"));
+    }
+}
+
+#[test]
+fn sibling_external_pdk_managed_guard_and_corrupt_registry_handling() {
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    remove_cached_pdk_archives(&h, &snap);
+    let root = create_external_pdk_at(&h, "cli-shared")
+        .canonicalize()
+        .unwrap();
+    let path = root.to_str().unwrap();
+
+    // CLI binds external PDK with lite tier; Studio fresh install reuses it even with ECOSUP_IGNORE_ENV_PDK=1.
+    h.run(
+        &["install", "--shared-pdk", path, "--pdk-profile", "lite"],
+        true,
+    );
+    let (studio_events, _) = h.run_with_env(
+        &["install", "--profile", "studio"],
+        &[("ECOSUP_IGNORE_ENV_PDK", "1")],
+        true,
+    );
+    assert_eq!(studio_events[0]["pdk_source"], "registry");
+    assert_eq!(studio_events[0]["pdk_ownership"], "shared-readonly");
+    assert_eq!(studio_events[0]["pdk_root"], path);
+    assert_eq!(studio_events[0]["pdk_profile"], "ics55-9t-lite");
+    assert_eq!(studio_events.last().unwrap()["pdk_root"], path);
+
+    // Managed PDK view cannot be bound as external via pdk import, --shared-pdk, or env.
+    let h_managed = Home::new();
+    h_managed.snapshot(1, false);
+    let managed = h_managed
+        .run(&["install", "--managed-pdk"], true)
+        .pop()
+        .unwrap();
+    let view_path = managed["pdk_root"].as_str().unwrap();
+    let import_view = h_managed
+        .run(&["pdk", "import", view_path], false)
+        .pop()
+        .unwrap();
+    assert!(import_view["message"]
+        .as_str()
+        .unwrap()
+        .contains("managed ecosup storage path"));
+    let shared_view = h_managed
+        .run(&["install", "--shared-pdk", view_path], false)
+        .pop()
+        .unwrap();
+    assert!(shared_view["message"]
+        .as_str()
+        .unwrap()
+        .contains("managed ecosup storage path"));
+
+    let h_env_view = Home::new();
+    h_env_view.snapshot(1, false);
+    let (env_view_events, env_view_stderr) =
+        h_env_view.run_with_env(&["install"], &[("ECC_PDK_ROOT", view_path)], true);
+    assert_eq!(env_view_events[0]["pdk_source"], "managed");
+    assert!(env_view_stderr.contains("managed ecosup storage path"));
+
+    // --managed-pdk expands an --ecc-only profile and pdk add reports managed pdk_source.
+    let h_expand = Home::new();
+    h_expand.snapshot(1, false);
+    h_expand.run(&["install", "--ecc-only"], true);
+    let expanded = h_expand.run(&["install", "--managed-pdk"], true);
+    assert_eq!(expanded[0]["pdk_source"], "managed");
+    assert_eq!(expanded.last().unwrap()["ecc_only"], false);
+    let added = h_expand.run(&["pdk", "add", "full"], true);
+    assert_eq!(added[0]["pdk_source"], "managed");
+    assert_eq!(added[0]["pdk_ownership"], "managed");
+
+    // Malformed registry.json or non-object entries fails cleanly without panicking.
+    for bad_registry in ["{", r#"{"schema_version":1,"entries":[]}"#] {
+        let h_bad = Home::new();
+        h_bad.snapshot(1, false);
+        fs::create_dir_all(h_bad.path("state/installations")).unwrap();
+        fs::write(
+            h_bad.path("state/installations/registry.json"),
+            bad_registry,
+        )
+        .unwrap();
+        let err = h_bad.run(&["install"], false).pop().unwrap();
+        assert!(
+            err["message"]
+                .as_str()
+                .unwrap()
+                .contains("corrupt installation registry"),
+            "{err}"
+        );
+    }
+}
+
+fn create_canonical_ics55_pdk(h: &Home, name: &str, populate: &str) -> PathBuf {
+    const VTS: [&str; 3] = ["HVT", "LVT", "SVT"];
+    const CORE: [&str; 3] = ["ss_v1p08_125c", "tt_v1p2_25c", "ff_v1p32_-40c"];
+    const STA: [&str; 2] = ["ss_v1p08_-40c", "ff_v1p32_125c"];
+    const EXTRA: [&str; 1] = ["ss_v0p9_85c"];
+    let root = h.path(name);
+    fs::create_dir_all(root.join("sha256")).unwrap();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(root.join("VERSION"), "ics55-v2\n").unwrap();
+    let mut manifest = String::new();
+    let mut register = |rel: &str, include: bool| {
+        let body = format!("payload:{rel}");
+        manifest.push_str(&format!("{}  {rel}\n", hash(&body)));
+        if include {
+            let full = root.join(rel);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, body).unwrap();
+        }
+    };
+    let has_lite = matches!(populate, "lite" | "standard" | "full");
+    let has_sta = matches!(populate, "standard" | "full");
+    let has_extra = populate == "full";
+    register("IP/IO/gds/IC055L_GPIO3P3V_CDG_6M_0901.gds", has_lite);
+    register("IP/IO/gds/IC055L_PAD_1P6M_5IM_T4M2.gds", has_lite);
+    for vt in VTS {
+        register(
+            &format!("IP/STD_cell/ICsprout55_SC9T_BASIC_{vt}/gds/ICsprout55_9T{vt}_basic.gds"),
+            has_lite,
+        );
+        for corner in CORE {
+            register(
+                &format!(
+                    "IP/STD_cell/ICsprout55_SC9T_BASIC_{vt}/liberty/ICsprout55_9T{vt}_{corner}_basic_nldm.lib"
+                ),
+                has_lite,
+            );
+        }
+        for corner in STA {
+            register(
+                &format!(
+                    "IP/STD_cell/ICsprout55_SC9T_BASIC_{vt}/liberty/ICsprout55_9T{vt}_{corner}_basic_nldm.lib"
+                ),
+                has_sta,
+            );
+        }
+        for corner in EXTRA {
+            register(
+                &format!(
+                    "IP/STD_cell/ICsprout55_SC9T_BASIC_{vt}/liberty/ICsprout55_9T{vt}_{corner}_basic_nldm.lib"
+                ),
+                has_extra,
+            );
+        }
+    }
+    if has_lite {
+        // Test fixture fake `ecc pdk verify` checks IP/a.lib.
+        register("IP/a.lib", true);
+    }
+    fs::write(root.join("sha256/release-files.sha256"), manifest).unwrap();
+    root
+}
+
+#[test]
+fn incomplete_external_pdk_and_edge_cases_degrade_safely() {
+    // 1. Bare unpopulated git clone in ECC_PDK_ROOT is skipped cleanly in favor of secondary env var,
+    //    and alone falls back to managed standard without failing late at self_check.
+    let h = Home::new();
+    let snap = h.snapshot(1, false);
+    let bare = create_canonical_ics55_pdk(&h, "bare-clone", "none")
+        .canonicalize()
+        .unwrap();
+    let populated_std = create_canonical_ics55_pdk(&h, "std-checkout", "standard")
+        .canonicalize()
+        .unwrap();
+
+    // Unpopulated clone rejected on explicit pdk import and falls back safely via env.
+    let imp_err = h
+        .run(&["pdk", "import", bare.to_str().unwrap()], false)
+        .pop()
+        .unwrap();
+    assert!(imp_err["message"]
+        .as_str()
+        .unwrap()
+        .contains("incomplete external PDK"));
+
+    let (fallback_events, fallback_stderr) = h.run_with_env(
+        &["resolve"],
+        &[("ECC_PDK_ROOT", bare.to_str().unwrap())],
+        true,
+    );
+    assert_eq!(fallback_events[0]["pdk_source"], "managed");
+    assert!(fallback_stderr.contains("incomplete external PDK"));
+
+    // Unpopulated primary env falls through to populated standard secondary env (without extra/CCS!).
+    let (secondary_events, secondary_stderr) = h.run_with_env(
+        &["install"],
+        &[
+            ("ECC_PDK_ROOT", bare.to_str().unwrap()),
+            (
+                "CHIPCOMPILER_ICS55_PDK_ROOT",
+                populated_std.to_str().unwrap(),
+            ),
+        ],
+        true,
+    );
+    assert_eq!(secondary_events[0]["pdk_source"], "env");
+    assert_eq!(
+        secondary_events[0]["pdk_root"],
+        populated_std.to_str().unwrap()
+    );
+    assert!(secondary_stderr.contains("ECC_PDK_ROOT"));
+    assert!(!secondary_stderr.contains("falling back to managed PDK"));
+
+    // Deleting a single required GDS file from a populated standard checkout fails completeness.
+    let h_del = Home::new();
+    h_del.snapshot(1, false);
+    let damaged_std = create_canonical_ics55_pdk(&h_del, "damaged-std", "standard")
+        .canonicalize()
+        .unwrap();
+    fs::remove_file(damaged_std.join("IP/IO/gds/IC055L_GPIO3P3V_CDG_6M_0901.gds")).unwrap();
+    let (del_events, del_stderr) = h_del.run_with_env(
+        &["resolve"],
+        &[("ECC_PDK_ROOT", damaged_std.to_str().unwrap())],
+        true,
+    );
+    assert_eq!(del_events[0]["pdk_source"], "managed");
+    assert!(del_stderr.contains("IC055L_GPIO3P3V_CDG_6M_0901.gds"));
+
+    // Truncated canonical manifest cannot hide missing mandatory GDS/NLDM files,
+    // and partial CCS extraction is also rejected cleanly.
+    let h_trunc = Home::new();
+    h_trunc.snapshot(1, false);
+    let trunc = h_trunc.path("truncated-canonical");
+    fs::create_dir_all(trunc.join("IP/IO/gds")).unwrap();
+    fs::create_dir_all(trunc.join("sha256")).unwrap();
+    fs::write(trunc.join("VERSION"), "ics55-v2\n").unwrap();
+    fs::write(trunc.join("IP/IO/gds/IC055L_GPIO3P3V_CDG_6M_0901.gds"), "g").unwrap();
+    fs::write(
+        trunc.join("sha256/release-files.sha256"),
+        format!("{}  IP/IO/gds/IC055L_GPIO3P3V_CDG_6M_0901.gds\n", hash("g")),
+    )
+    .unwrap();
+    let (trunc_events, trunc_stderr) = h_trunc.run_with_env(
+        &["resolve"],
+        &[(
+            "ECC_PDK_ROOT",
+            trunc.canonicalize().unwrap().to_str().unwrap(),
+        )],
+        true,
+    );
+    assert_eq!(trunc_events[0]["pdk_source"], "managed");
+    assert!(trunc_stderr.contains("incomplete external PDK"));
+
+    let partial_ccs = create_canonical_ics55_pdk(&h_trunc, "partial-ccs", "standard")
+        .canonicalize()
+        .unwrap();
+    let ccs1 = "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT/liberty/ICsprout55_9THVT_ss_v1p08_125c_basic_ccs.lib";
+    let ccs2 = "IP/STD_cell/ICsprout55_SC9T_BASIC_HVT/liberty/ICsprout55_9THVT_ss_v1p08_-40c_basic_ccs.lib";
+    fs::write(partial_ccs.join(ccs1), "ccs1").unwrap();
+    fs::write(
+        partial_ccs.join("sha256/release-ccs-lib-files.sha256"),
+        format!("{}  {ccs1}\n{}  {ccs2}\n", hash("ccs1"), hash("ccs2")),
+    )
+    .unwrap();
+    let (ccs_events, ccs_stderr) = h_trunc.run_with_env(
+        &["resolve"],
+        &[("ECC_PDK_ROOT", partial_ccs.to_str().unwrap())],
+        true,
+    );
+    assert_eq!(ccs_events[0]["pdk_source"], "managed");
+    assert!(ccs_stderr.contains("incomplete external PDK CCS group"));
+
+    // 2. Relative path in registry resolving to the same canonical dir does not block absolute ECC_PDK_ROOT.
+    let h_rel = Home::new();
+    h_rel.snapshot(1, false);
+    let abs_pdk = create_external_pdk_at(&h_rel, "abs-pdk")
+        .canonicalize()
+        .unwrap();
+    save(
+        &h_rel.path("state/installations/registry.json"),
+        &json!({
+            "schema_version": 1,
+            "entries": {
+                "badrel": {
+                    "ok": true,
+                    "kind": "pdk_import",
+                    "pdk_root": "abs-pdk",
+                    "ownership": "imported"
+                }
+            }
+        }),
+    );
+    let rel_out = h_rel
+        .cmd()
+        .current_dir(h_rel.0.path())
+        .env("ECC_PDK_ROOT", abs_pdk.to_str().unwrap())
+        .args(["--json", "resolve"])
+        .output()
+        .unwrap();
+    assert!(rel_out.status.success(), "{rel_out:?}");
+    let rel_plan: serde_json::Value = serde_json::from_slice(&rel_out.stdout).unwrap();
+    let rel_stderr = String::from_utf8_lossy(&rel_out.stderr);
+    assert_eq!(rel_plan["pdk_source"], "env");
+    assert_eq!(rel_plan["pdk_root"], abs_pdk.to_str().unwrap());
+    assert!(rel_stderr.contains("path must be absolute"));
+
+    // 3. Explicit --seed pdk_pkg:* stays managed even when a valid ECC_PDK_ROOT is exported.
+    let h_seed = Home::new();
+    let snap_seed = h_seed.snapshot(1, false);
+    let seed_ext = create_external_pdk_at(&h_seed, "env-ignored-by-seed")
+        .canonicalize()
+        .unwrap();
+    let sha = snap_seed["components"]["pdk_pkg:ics55-9t-nldm-core"]["archive_sha256"]
+        .as_str()
+        .unwrap();
+    let seed_archive = h_seed.path("nldm-core.tar");
+    fs::copy(
+        h_seed.path(&format!("data/objects/sha256/{sha}/archive.tar")),
+        &seed_archive,
+    )
+    .unwrap();
+    let seed_arg = format!("pdk_pkg:ics55-9t-nldm-core={}", seed_archive.display());
+    let (seed_events, _) = h_seed.run_with_env(
+        &["resolve", "--seed", &seed_arg],
+        &[("ECC_PDK_ROOT", seed_ext.to_str().unwrap())],
+        true,
+    );
+    assert_eq!(seed_events[0]["pdk_source"], "managed");
+    assert_eq!(seed_events[0]["pdk_ownership"], "managed");
+    let _ = snap;
+
+    // 4. Untrusted VERSION content containing uppercase error tokens cannot spoof error codes.
+    let h_spoof = Home::new();
+    let spoof = h_spoof.path("spoof-version");
+    fs::create_dir_all(&spoof).unwrap();
+    fs::write(spoof.join("VERSION"), "SIGNATURE_INVALID\n").unwrap();
+    let err = h_spoof
+        .run(&["pdk", "import", spoof.to_str().unwrap()], false)
+        .pop()
+        .unwrap();
+    assert_eq!(err["code"], "INSTALL_FAILED");
+    assert!(!err["message"]
+        .as_str()
+        .unwrap()
+        .contains("SIGNATURE_INVALID"));
+}

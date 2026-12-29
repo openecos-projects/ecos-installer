@@ -1,6 +1,6 @@
 use crate::{
     cli::Pdk,
-    config::{persistent, Config},
+    config::Config,
     contract::{self, Snapshot},
     exec, install,
     materialize::{self, Layer, View},
@@ -119,15 +119,22 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
             profile: product,
         } => profile::guarded(cfg, product, true, |guard| {
             let current = guard.previous(cfg, None)?;
-            let root = dir.canonicalize()?;
-            persistent(&root)?;
-            materialize::verify_external(&root)?;
+            let required_profile = current
+                .as_ref()
+                .and_then(|rec| rec.pdk_profile.as_deref())
+                .unwrap_or("ics55-9t-lite");
+            let root = materialize::validate_external_root(cfg, &dir, Some(required_profile))
+                .with_context(|| {
+                    format!(
+                        "cannot import external ICS55 PDK at {}; fix the ics55-v2 checkout or run ecosup install --managed-pdk",
+                        dir.display()
+                    )
+                })?;
             let owner = if shared_readonly {
                 "shared-readonly"
             } else {
                 "imported"
             };
-            let entry = json!({"ok":true,"pdk_root":root,"ownership":owner});
             if let Some(mut rec) = current {
                 let routes = Routes::local();
                 let snap = routes.snapshot(cfg, &rec.snapshot_digest, &rec.channel)?;
@@ -142,7 +149,7 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
                 guard.activate(cfg, &rec, None)?;
                 cfg.emit("complete", rec.result()?);
             } else {
-                profile::register(cfg, entry.clone())?;
+                let entry = profile::register_pdk_import(cfg, &root, owner)?;
                 cfg.emit("complete", entry);
             }
             Ok(())
@@ -199,8 +206,11 @@ pub fn run(cfg: &Config, op: Pdk) -> Result<()> {
                 &snap,
                 r,
                 guard,
-                Default::default(),
-                install::Mode::Install(expected_binding),
+                install::Execution {
+                    seeds: Default::default(),
+                    mode: install::Mode::Install(expected_binding),
+                    pdk: install::PdkResolution::managed(),
+                },
             )
         })?,
     }
