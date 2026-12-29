@@ -87,12 +87,10 @@ version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecos-agent/releases/download/{version}/ecos-agent-linux-x86_64.tar.gz"
 strip_prefix = "ecos-agent"
 
-# The ecc-fe family and surfer below are still pinned to the mutable
-# `-latest` tags of openecos-projects/ecos-resource-assets. Immutable
-# versioned releases (tar.gz + versioned .metadata.json sidecar) must be
-# published there first; until then version/metadata_url keep the imported
-# registry values verbatim. Update the lock entry and metadata_url together
-# once the versioned releases exist.
+# The ecc-fe family is pinned to immutable v0.2.0-alpha.1 releases on
+# openecos-projects/ecos-resource-assets. Update src.manual and metadata_url
+# together on each release. Surfer stays on the mutable -latest tag until
+# immutable versioned Surfer assets are available.
 
 [ecc-fe]
 name = "ecc-fe"
@@ -109,9 +107,10 @@ requires = [
   "tool:verilator",
   "tool:riscv-toolchain",
 ]
-src = { manual = "latest" }
+src = { manual = "v0.2.0-alpha.1" }
+version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-{version}/ecc-fe-{version}.tar.gz"
-metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-latest/ecc-fe-latest.metadata.json"
+metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-v0.2.0-alpha.1/ecc-fe-v0.2.0-alpha.1.metadata.json"
 strip_prefix = "ecc-fe-{version}"
 
 [ecc-fe-cpu-rtl]
@@ -121,9 +120,10 @@ description = "Installable ECC-FE third-party CPU RTL snapshots used by frontend
 category = "frontend"
 homepage = "https://github.com/openecos-projects/ecc-fe"
 requires = []
-src = { manual = "latest" }
+src = { manual = "v0.2.0-alpha.1" }
+version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-cpu-rtl-{version}/ecc-fe-cpu-rtl-{version}.tar.gz"
-metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-cpu-rtl-latest/ecc-fe-cpu-rtl-latest.metadata.json"
+metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-cpu-rtl-v0.2.0-alpha.1/ecc-fe-cpu-rtl-v0.2.0-alpha.1.metadata.json"
 strip_prefix = "ecc-fe-cpu-rtl-{version}"
 
 [ecc-fe-soc-ysyx-am]
@@ -133,9 +133,10 @@ description = "Installable SoC harness resource used by ECC-FE simulation flows 
 category = "frontend"
 homepage = "https://github.com/openecos-projects/ecc-fe"
 requires = ["tool:ecc-fe-cpu-rtl", "tool:ecc-fe-difftest-ref"]
-src = { manual = "latest" }
+src = { manual = "v0.2.0-alpha.1" }
+version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-soc-ysyx-am-{version}/ecc-fe-soc-ysyx-am-{version}.tar.gz"
-metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-soc-ysyx-am-latest/ecc-fe-soc-ysyx-am-latest.metadata.json"
+metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-soc-ysyx-am-v0.2.0-alpha.1/ecc-fe-soc-ysyx-am-v0.2.0-alpha.1.metadata.json"
 strip_prefix = "ecc-fe-soc-ysyx-am-{version}"
 
 [ecc-fe-difftest-ref]
@@ -145,9 +146,10 @@ description = "Installable ECC-FE Spike-based difftest reference shared object u
 category = "frontend"
 homepage = "https://github.com/openecos-projects/ecc-fe"
 requires = []
-src = { manual = "latest" }
+src = { manual = "v0.2.0-alpha.1" }
+version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-difftest-ref-{version}/ecc-fe-difftest-ref-{version}.tar.gz"
-metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-difftest-ref-latest/ecc-fe-difftest-ref-latest.metadata.json"
+metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-difftest-ref-v0.2.0-alpha.1/ecc-fe-difftest-ref-v0.2.0-alpha.1.metadata.json"
 strip_prefix = "ecc-fe-difftest-ref-{version}"
 
 [ecc-fe-examples]
@@ -157,9 +159,10 @@ description = "Installable ECC-FE example CPU projects and filelists used by fro
 category = "frontend"
 homepage = "https://github.com/openecos-projects/ecc-fe"
 requires = []
-src = { manual = "latest" }
+src = { manual = "v0.2.0-alpha.1" }
+version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-examples-{version}/ecc-fe-examples-{version}.tar.gz"
-metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-examples-latest/ecc-fe-examples-latest.metadata.json"
+metadata_url = "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-examples-v0.2.0-alpha.1/ecc-fe-examples-v0.2.0-alpha.1.metadata.json"
 strip_prefix = "ecc-fe-examples-{version}"
 
 [slang]

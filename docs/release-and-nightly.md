@@ -4,15 +4,93 @@
 
 ## 用户安装入口
 
-请先通过独立可信渠道核验 `ecosup` 发布版，并使用已发布签名 9T 快照的服务。按[首次安装与升级](../ecosup/README.md#首次安装与升级)解析并固定快照摘要，再运行 `ecosup exec --profile cli -- ecc pdk verify --profile standard --json`。2026-12-23 核对的公开 `latest/ecc-installer.sh` 仍会直接安装旧 PDK，请勿运行。新部署须先通过 9T 组合验收，再发布仓库中的 `ecosup` 引导器。
+**ECC `v0.2.0-alpha.1` 是首个支持 ICS55 9T（`ics55-v2`）的 Alpha 版本，也是当前安装基线。** 旧版 `v0.1.0-alpha.12` 发布时尚未支持 `ics55-v2`，无法激活 9T 快照。
+
+### 快速安装
+
+签名 Alpha 快照和 `v0.2.0-alpha.1` 引导脚本发布后再使用快速安装。以下命令只下载一次脚本，确认 ECC 版本和 PDK 架构均匹配后才执行。
+
+```sh
+(
+  set -eu
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh -o "$installer"
+  grep -Fx 'ECC_VERSION="0.2.0-alpha.1"' "$installer" >/dev/null
+  grep -Fx 'PDK_SCHEMA="ics55-v2"' "$installer" >/dev/null
+  # Choose one:
+  sh "$installer" --mirror cn
+  # sh "$installer" --mirror global
+  # sh "$installer" --mirror cn --with-agent
+)
+```
+
+`latest/` 发布 `v0.2.0-alpha.1` 后，也可使用 `curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --mirror cn`（可改用 `--mirror global`，两者均可加 `--with-agent`），但 POSIX `sh` 可能掩盖管道中 `curl` 的失败，因此先下载到临时文件更安全。
+
+`ecc-installer.sh` 是轻量引导脚本。它下载 `v1/bootstrap/ecosup-linux-x86_64`，用同目录的 `.sha256` 文件校验 SHA-256。若已导出 `ECOSUP_SHA256`，则以该可信摘要为准。脚本将 `--mirror`、`--pdk-profile`、`--with-agent`、`--with-cpu-sim`、`--shared-pdk`、`--ecc-only`、`--ecos-home` 等参数转交给 `ecosup install`。`ecosup` 验签并安装快照后，脚本将 `ecosup` 和 `ecc` 包装器放入 `${XDG_BIN_HOME:-$HOME/.local/bin}`，启用相应工具时还会安装 `ecos-agent` 和 `ecc-fe` 包装器。请将该目录加入 `PATH`。
+
+### 校验 ecosup 并固定快照
+
+快速安装会先执行脚本，再校验二进制文件。如需在安装前严格核验 SHA-256、执行审计或禁止使用 `curl | sh`，请直接下载并校验 `ecosup-linux-x86_64`，再按下文用 `ecosup resolve` 和 `ecosup install --expected-snapshot "$digest"` 固定快照。[`ecosup-bootstrap`](https://github.com/openecos-projects/ecos-installer/releases/tag/ecosup-bootstrap) 是滚动更新的 GitHub Release，每次下载都要重新获取校验文件。
+
+| 来源 | 二进制文件 | SHA-256 |
+| --- | --- | --- |
+| 中国大陆（阿里云 OSS/CDN） | [ecosup-linux-x86_64](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64.sha256) |
+| 海外（GitHub Pages） | [ecosup-linux-x86_64](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64.sha256) |
+| GitHub Release | [ecosup-linux-x86_64](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64) | [.sha256](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64.sha256) |
+
+在空目录中执行，按需将 `base` 设为 `$cn`、`$global` 或 `$github`。建议取消 `sha256sum` 前两行的注释，通过两个独立来源交叉核对校验文件，例如 OSS 和 GitHub Release 或 Pages。从 GitHub 下载时请设 `other=$cn`。若结果不一致，请停止安装。
+
+```sh
+export PATH="${XDG_BIN_HOME:-$HOME/.local/bin}:$PATH"
+(
+  set -eu
+  cn=https://release.openecos.com/v1/bootstrap
+  global=https://openecos-projects.github.io/ecos-installer/v1/bootstrap
+  github=https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap
+  base=$cn
+  other=$github
+  curl -fsSLO "$base/ecosup-linux-x86_64"
+  curl -fsSLO "$base/ecosup-linux-x86_64.sha256"
+  grep -Eq '^[0-9a-f]{64}  ecosup-linux-x86_64$' ecosup-linux-x86_64.sha256
+  # curl -fsSL "$other/ecosup-linux-x86_64.sha256" -o second.sha256
+  # cmp ecosup-linux-x86_64.sha256 second.sha256
+  sha256sum -c ecosup-linux-x86_64.sha256
+  install -Dm755 ecosup-linux-x86_64 "${XDG_BIN_HOME:-$HOME/.local/bin}/ecosup"
+)
+```
+
+校验通过且服务已发布签名的 9T 快照后，用 `jq` 检查 standard 档和可用空间。若解析失败或摘要发生变化，请停止安装并核对发布状态。更多选项见[首次安装与升级](../ecosup/README.md#首次安装与升级)。
+
+```sh
+(
+  set -eu
+  plan=$(ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard)
+  digest=$(printf '%s\n' "$plan" | jq -er '
+    select(.event == "plan" and .pdk_profile == "ics55-9t-standard" and .disk_ok)
+    | .snapshot_digest')
+  ecosup install --expected-snapshot "$digest" --profile cli --with-toolchain --pdk-profile standard
+  ecosup exec --profile cli -- ecc version --json
+  ecosup exec --profile cli -- ecc pdk verify --profile standard --json
+  ecosup doctor --verify-integrity
+)
+```
+
+### ECOS Studio
+
+[ECOS Studio `v0.2.0-alpha.1`](https://github.com/openecos-projects/ecos-studio/releases/tag/v0.2.0-alpha.1) 在 GitHub 上标为 **预发布版（prerelease）**。请直接打开该版本页，勿用 `/releases/latest`，后者仍指向旧版 `v0.1.0-alpha.9`。Linux x86_64 用户可下载 `ECOS-Studio_0.2.0-alpha.1_x86_64.AppImage` 或 `ECOS-Studio_0.2.0-alpha.1_amd64.deb`。
+
+Studio 内置 `ecosup`，默认与 CLI 共用 `~/.local/share/ecos`。自定义存储时，两端需使用相同的 XDG 目录或 `ECOS_HOME`。`cli` 和 `studio` 各自维护独立的活动指针，切换一端的版本不会改变另一端的选择。
+
+### Nightly 与组件选择
 
 以下命令仅用于查阅指定 Nightly 的安装计划。安装时给 `ecosup install` 传入同样的通道、版本和档位，以及 `--expected-snapshot` 指定的计划摘要。
 
 ```sh
-ecosup --json resolve --channel nightly --version v0.1.0-nightly.20261215.2 --with-toolchain --pdk-profile standard
+ecosup --json resolve --channel nightly --version v0.2.0-nightly.20261230.2 --with-toolchain --pdk-profile standard
 ```
 
-日期标签为示例。历史安装从已验签的 history 找到原 Snapshot，使用其中的 ECC commit、PDK commit、OSS CAD 日期和各组件摘要。离线回溯要求本地已有相应元数据和对象。旧版 `ecc check-update` 可把 Releases 地址指向 `https://release.openecos.com/v1/compat/nightly-releases.json`，数组中的 `body` 保留独立的 `ecc-version` 和 `ecc-commit` 行。该数组只用于兼容提示，不作安装信任依据。
+`v0.2.0-nightly.20261230` 和 `v0.2.0-nightly.20261230.2` 仅为示例，请从已验签的通道历史中选择实际存在的标签。历史安装从已验签的 history 找到原 Snapshot，使用其中的 ECC commit、PDK commit、OSS CAD 日期和各组件摘要。离线回溯要求本地已有相应元数据和对象。旧版 `ecc check-update` 可把 Releases 地址指向 `https://release.openecos.com/v1/compat/nightly-releases.json`，数组中的 `body` 保留独立的 `ecc-version` 和 `ecc-commit` 行。该数组只用于兼容提示，不作安装信任依据。
 
 CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选择 `studio_agent`，增加 ECOS Agent、ECC FE、Slang 和 Verilator。只有 `--with-cpu-sim` 会追加 `frontend_cpu_sim` 及 RISC-V 工具链。两项选择在升级时保留。
 
@@ -20,14 +98,14 @@ CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选
 
 ## 首次部署
 
-选取 ECC 包时运行 `ecc version --json`，确认 `pdk_schema` 为 `ics55-v2`，且 `supported_pdk_profiles` 含 `ics55-9t-standard`。已发布的 `v0.1.0-alpha.12` 二进制缺少这些字段，无法激活 9T 快照。发布时应选用满足要求的新构建。
+选取 ECC 包时运行 `ecc version --json`，确认 `pdk_schema` 为 `ics55-v2`，且 `supported_pdk_profiles` 含 `ics55-9t-standard`。从 `v0.2.0-alpha.1` 起，发布前均须核对这两项。
 
 1. 初始化并保护同仓库的 `gh-pages` 分支，保留完整历史，禁用强推，Pages 来源选择 GitHub Actions。工作流把该分支检出为 `site/`。OSS 端启用版本管理，给 CDN 配置可匿名读取、支持 Range 的 HTTPS 域名。禁止 CDN 转码或自动解压归档。可变指针使用 no-cache，快照与对象允许长期缓存，避免缓存 404。
 2. 核对 `nix/scripts/mirrors.json` 中的公开地址和路由。大陆控面为 `cn-oss`，数据依次为 `cn-cnb`、`cn-oss`。海外控面为 `global-gh-pages`、`cn-oss`，数据依次为 `global-github`、`cn-oss`。主机须与实际仓库、OSS 桶及 CNB 仓库一致。普通客户端只访问静态 URL。CI 使用 gh 查询上游绿灯、下载构建和创建 Release。
-3. 在仓库变量中设置 `ECOS_TRUST_ROOT`，包含公钥集合与撤销列表。创建 `v1-alpha`、`v1-nightly`、`v1-mirrors`、`v1-prune` 和 `github-pages` 环境，限制生产分支，Alpha 及清理环境配置审批。前三者各自设置变量 `SIGNING_KEY_ID` 和环境秘密 `SIGNING_KEY_PEM`，仅授予对应前缀的写权限。构建作业拿不到签名密钥。Nightly 构建还需只读 `NIGHTLY_READ_TOKEN` 读取上游 Actions。
-4. 发布环境配置 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_ENDPOINT`，后者只填域名。原 Registry 工作流另需 `OSS_PUBLIC_BASE`。启用 CNB 时**无需自建中转网关**：在对应发布环境配置 `CNB_TOKEN`（CNB 访问令牌，需包含 `repo-release:rw` 权限）及仓库变量 `CNB_REPO`（默认 `ecoslab/ecos-installer`），`nix/scripts/cnb_api.py` 会直连官方 OpenAPI（`https://api.cnb.cool`）执行“查询/创建 `sha256-<digest>` Release → 申请 `overwrite=false, ttl=0` 预签名上传 URL → 流式无鉴权 PUT 上传 → 带 Bearer 令牌 `POST verify_url?ttl=0` 落库确认”；仅 `v1-prune` 清理环境执行附件与空 Release 删除。（如部署方有自建写网关，仍可通过设置可选 `CNB_WRITE_BASE` 覆盖。）CNB 权限未就绪时，先将 `nix/scripts/mirrors.json` 中 `cn-cnb.enabled` 设为 `false`，由阿里云 OSS 单独承担大陆数据。
-5. 手工运行 `publish-ecosup.yml`。工作流使用 `v1-alpha` 环境，构建时嵌入 `ECOS_TRUST_ROOT`，校验静态链接与版本，生成 `ecosup-linux-x86_64` 和同名 `.sha256`。两个文件保存在 Actions 产物中，并发布到 OSS 和 Pages 的 `v1/bootstrap/`。确认两端校验通过后再分发引导脚本。
-6. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再执行 Alpha 和首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，OSS 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 OSS 指针与分支内容一致。两端无跨服务事务，若 OSS 已更新而 Pages 失败，应暂停发布，验签 OSS 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
+3. 在仓库变量中设置 `ECOS_TRUST_ROOT`，包含公钥集合与撤销列表。创建 `v1-alpha`、`v1-nightly`、`v1-mirrors`、`v1-prune`、`github-pages`、`installer-deploy` 和 `registry-deploy` 环境，限制生产分支，Alpha 及清理环境配置审批。前三者各自设置变量 `SIGNING_KEY_ID` 和环境秘密 `SIGNING_KEY_PEM`，仅授予对应前缀的写权限。构建作业拿不到签名密钥。Nightly 构建还需只读 `NIGHTLY_READ_TOKEN` 读取上游 Actions。
+4. 发布环境配置 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_ENDPOINT`，后者只填域名。引导脚本和兼容 Registry 的 OSS 发布另需 `OSS_PUBLIC_BASE`。启用 CNB 时**无需自建中转网关**：在对应发布环境配置 `CNB_TOKEN`（CNB 访问令牌，需包含 `repo-release:rw` 权限）及仓库变量 `CNB_REPO`（默认 `ecoslab/ecos-installer`），`nix/scripts/cnb_api.py` 会直连官方 OpenAPI（`https://api.cnb.cool`）执行“查询/创建 `sha256-<digest>` Release → 申请 `overwrite=false, ttl=0` 预签名上传 URL → 流式无鉴权 PUT 上传 → 带 Bearer 令牌 `POST verify_url?ttl=0` 落库确认”；仅 `v1-prune` 清理环境执行附件与空 Release 删除。（如部署方有自建写网关，仍可通过设置可选 `CNB_WRITE_BASE` 覆盖。）CNB 权限未就绪时，先将 `nix/scripts/mirrors.json` 中 `cn-cnb.enabled` 设为 `false`，由阿里云 OSS 单独承担大陆数据。
+5. 手工运行 `publish-ecosup.yml`。工作流使用 `v1-alpha` 环境，构建时嵌入 `ECOS_TRUST_ROOT`，校验静态链接与版本，生成 `ecosup-linux-x86_64` 和同名 `.sha256`。工作流保留这两个文件作为 Actions 产物，依次发布到滚动更新的 GitHub Release `ecosup-bootstrap`、阿里云 OSS 的 `v1/bootstrap/` 和 GitHub Pages 的 `v1/bootstrap/`。Pages 由 `github-pages` 环境部署。确认三处文件的 SHA-256 一致后再分发引导脚本。
+6. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再通过 `publish-installer.yml` 发布 Alpha，并通过 `nightly.yml` 执行首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，OSS 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 OSS 指针与分支内容一致。两端无跨服务事务，若 OSS 已更新而 Pages 失败，应暂停发布，验签 OSS 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
 
 ## 信任、验签与轮换
 
@@ -66,7 +144,8 @@ python3 nix/scripts/envelope.py verify snapshot nightly "site/v1/snapshots/$dige
 
 ## 双通道流水线
 
-- **Alpha** 由 `publish-installer.yml` 对指定 ECC 标签构建。先核对 ECC 对应的 OSS CAD 日期和 SHA，再从同一 checkout 构建 `upstream-registry`。共用 `publish-v1.yml` 完成验收签名，之后才发布引导脚本。一个标签只能绑定一个快照，输入改变应使用新标签。
+- **Alpha** 由 `publish-installer.yml` 发布。`main` 分支上改动安装器相关文件的 `push` 使用锁定的 ECC 标签，手动 `workflow_dispatch` 通过 `update-ecc` 固定指定标签。两种入口都先核对 OSS CAD 日期和 SHA，执行 `nix flake check`，构建 `ecc-installer.sh` 并在隔离环境中测试，再用同一份源码构建 `upstream-registry`。随后调用 `publish-v1.yml`，在 `v1-alpha` 环境完成组合验收、签名和发布。有变更时由 `github-pages` 环境部署 Pages。最后在 `installer-deploy` 环境核对脚本的 `ECC_VERSION` 与所选标签，再将脚本发布到 OSS。一个标签只能绑定一个快照，输入改变应使用新标签。
+- **兼容 Registry** 由 `publish-registry.yml` 发布。无论自动还是手动触发，`deploy` 作业都使用 `registry-deploy` 环境。可为该环境配置审批，覆盖 OSS 发布以及后续的旧版 Registry 同步 PR。
 - **Nightly** 保留 `41 18 * * *`（UTC，每日北京时间次日 02:41）。标签为 `v<base>-nightly.<yyyymmdd>[.N]`，同日冲突自动递增。先验签上一指针和快照，再依据绿灯 commit、配方和锁记录准备组件。只改变 ECC 时沿用原 PDK 和其他未变对象。所有组件一致则不创建日期 Release。手动 `force` 可重建，`bundle=true` 配合 all 可附带过渡期 CLI 与 Studio 整包，`latest` 仅同步最近一次整包。历史 GitHub 标签和 OSS 快照持续保留。
 - **Slim Yosys** 发布工作流对 Alpha 和 Nightly 启用 `--build-slim-yosys`，按锁下载并校验 OSS CAD Suite，构建精简包并运行综合、ABC 和等价性自检。仅精简包进入本次快照的镜像对象池，`provenance.yosys` 保留源 URL、版本和 SHA-256。切换已有 Alpha 的归档须使用新标签。
 - 手工运行 `nix/scripts/publish.py` 时可传 `--build-slim-yosys "$OSS_ARCHIVE"` 使用本地锁定归档，或传 `--slim-yosys "$out/yosys/slim-yosys.tar.gz"` 使用[打包工具](packaging-optimization.md#slim-yosys)的产物。预构建包必须附带同目录的可信 `provenance.json`，发布时重新校验归档和树并运行自检。自检会执行包内程序，只能使用可信构建环境的产物。省略两个选项时沿用完整套件。
@@ -79,7 +158,7 @@ python3 nix/scripts/publish.py suite --site site --trust-root root.json --date "
 
 ## 组合验收与合规
 
-发布环境变量 `COMPONENT_LICENSES` 为 JSON 对象，键是 Registry 中各工具名（含 `ecos-agent`）以及 `pdk`、`ecos-studio`，值为审核过的许可证表达式。Kepler Formal 使用 Apache-2.0。配置 `GCD_GATE_IMAGE` 为带 `@sha256:<64-hex>` 的受控验收镜像。镜像需预装发布版 ecosup、受信公钥、GCD 用例及审计材料。入口参数依次为通道、标签、候选摘要。工作流只挂载只读 `/candidate/v1` 和可写 `/report`，使用空 HOME/XDG 以及系统 PATH。
+发布环境变量 `COMPONENT_LICENSES` 为 JSON 对象，键是 Registry 中各工具名（含 `ecos-agent`）以及 `pdk`、`ecos-studio`，值为审核过的许可证表达式。Kepler Formal 使用 Apache-2.0。配置 `GCD_GATE_IMAGE` 为带 `@sha256:<64-hex>` 的受控验收镜像。镜像需预装发布版 ecosup、受信公钥、GCD 用例及审计材料。入口参数依次为通道、标签、候选摘要。工作流只挂载只读 `/candidate`（含 `v1/`）和可写 `/report`，使用空 HOME/XDG 以及系统 PATH。
 
 镜像必须用候选签名索引实际安装、核对 `ecc version --json`，运行 GCD RTL-to-GDS。向 `/report/result.json` 写入 `snapshot_digest`、由实测协议转换得到的 `compatibility`，以及全部布尔绿灯 `synthesis`、`read_slang`、`abc`、`preplace`、`timing_opt`、`rcx`、`sta`、`kepler_lec`、`harden_gds_merge`、`kepler_dependencies_audit`、`klayout_gpl_audit`。后两项需合规负责人确认 Kepler 传递依赖与 KLayout GPL-3.0-or-later 进程内集成。还需提供含 packages 的 `sbom.spdx.json`、`licenses/` 和 `sources/`，包括适用的对应源码或长期可取的来源和摘要。
 

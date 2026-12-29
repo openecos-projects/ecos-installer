@@ -41,18 +41,8 @@ let
     else
       section;
 
-  # Tool sections whose lock data is still pinned to the mutable -latest
-  # tags of ecos-resource-assets. These are the only sections allowed to
-  # carry version = "latest"; replace each entry's version/url/metadata_url
-  # with immutable versioned release data and drop it from this list.
-  mutableLatest = [
-    "ecc-fe"
-    "ecc-fe-cpu-rtl"
-    "ecc-fe-soc-ysyx-am"
-    "ecc-fe-difftest-ref"
-    "ecc-fe-examples"
-    "surfer"
-  ];
+  # Only Surfer may use a mutable -latest tag until it has versioned assets.
+  mutableLatest = [ "surfer" ];
 
   toolSections = [
     "ecos-agent"
