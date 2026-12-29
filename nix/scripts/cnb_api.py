@@ -125,6 +125,7 @@ class CnbReleaseClient:
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Accept": ACCEPT_CNB,
+            "User-Agent": "ecos-installer/1.0",
         }
         data: bytes | None = None
         if body is not None:
@@ -227,6 +228,7 @@ class CnbReleaseClient:
             )
         try:
             conn.putrequest("PUT", target)
+            conn.putheader("User-Agent", "ecos-installer/1.0")
             conn.putheader("Content-Type", "application/octet-stream")
             conn.putheader("Content-Length", str(size))
             conn.endheaders()

@@ -171,6 +171,7 @@ class RegistryUrlCheckerTests(unittest.TestCase):
 
         self.assertIsNone(error)
         self.assertEqual(["HEAD"], [request.get_method() for request in requests])
+        self.assertEqual(registry_url_checker.USER_AGENT, requests[0].get_header("User-agent"))
 
     def test_default_url_checker_passes_timeout_as_keyword(self) -> None:
         """Verify the default urlopen adapter passes timeout as a keyword argument."""
