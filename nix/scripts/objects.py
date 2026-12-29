@@ -174,21 +174,33 @@ def transfer(mid, key, file):
     subprocess.run(["bash", str(TRANSFER), mid, key, str(file)], check=True)
 
 
+def exists(mid, key):
+    proc = subprocess.run(["bash", str(TRANSFER), f"{mid}-exists", key])
+    if proc.returncode in (0, 1):
+        return proc.returncode == 0
+    raise subprocess.CalledProcessError(proc.returncode, proc.args)
+
+
 def freeze(component, config, path=None):
-    if path:
+    if path is not None:
         with path.open("rb") as f:
             check(hash_stream(f), component)
     result = []
     for mid, route in routes(config).items():
         key = object_key(route, component)
         url = route["base_url"].rstrip("/") + "/" + key
-        try:
-            fetch(url, component)
-        except HTTPError as error:
-            if error.code != 404 or not path:
-                raise
+        if mid == "cn-oss" and path is not None:
+            # An anonymous miss before the origin PUT would cache a 404 at the CDN.
             transfer(mid, key, path)
             fetch(url, component)
+        else:
+            try:
+                fetch(url, component)
+            except HTTPError as error:
+                if error.code != 404 or path is None:
+                    raise
+                transfer(mid, key, path)
+                fetch(url, component)
         result.append({"mirror_id": mid, "url": url})
     return component | {"mirrors": result}
 

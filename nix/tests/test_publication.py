@@ -10,11 +10,12 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import threading
 import unittest
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import patch
-from urllib.error import HTTPError
+from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import tomllib
@@ -160,6 +161,124 @@ class BootstrapPublication(unittest.TestCase):
         transfer.assert_not_called()
 
 
+class OssTransfer(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.log = self.work / "requests"
+        self.file = self.work / "payload"
+        self.file.write_bytes(b"payload")
+        curl = self.work / "curl"
+        curl.write_text(
+            """#!/usr/bin/env bash
+IFS=$'\\t'
+echo "$*" >> "$REQUESTS"
+if [[ $* != *$'\\tPUT\\t'* ]]; then
+  printf '%s' "$STATUS"
+  exit "$CURL_RC"
+fi
+"""
+        )
+        curl.chmod(0o755)
+
+    def run_oss(self, key, status, curl_rc=0, *, probe=False):
+        self.log.write_text("")
+        if probe:
+            cmd = ["bash", objects.TRANSFER, "cn-oss-exists", key]
+        else:
+            cmd = ["bash", objects.TRANSFER, "cn-oss", key, self.file]
+        result = subprocess.run(
+            cmd,
+            check=False,
+            env=dict(
+                os.environ,
+                PATH=f"{self.work}:{os.environ['PATH']}",
+                OSS_ACCESS_KEY_ID="test",
+                OSS_ACCESS_KEY_SECRET="secret",
+                OSS_BUCKET="bucket",
+                OSS_ENDPOINT="oss.example",
+                REQUESTS=str(self.log),
+                STATUS=status,
+                CURL_RC=str(curl_rc),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        requests = [line.split("\t") for line in self.log.read_text().splitlines()]
+        for args in requests:
+            self.assertEqual(args[-1], f"https://bucket.oss.example/{key}")
+            self.assertTrue(any(arg.startswith("Date: ") and arg.endswith(" GMT") for arg in args))
+            self.assertTrue(any(arg.startswith("Authorization: OSS test:") for arg in args))
+        return result, requests
+
+    @patch("objects.subprocess.run")
+    def test_exists_maps_probe_status(self, run):
+        key = "v1/objects/sha256/hash/tool.tar.gz"
+        cmd = ["bash", str(objects.TRANSFER), "cn-oss-exists", key]
+        run.side_effect = [subprocess.CompletedProcess(cmd, rc) for rc in (0, 1, 2)]
+        self.assertIs(objects.exists("cn-oss", key), True)
+        self.assertIs(objects.exists("cn-oss", key), False)
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            objects.exists("cn-oss", key)
+        self.assertEqual(error.exception.returncode, 2)
+        self.assertEqual(error.exception.cmd, cmd)
+        self.assertEqual(run.call_args_list, [call(cmd)] * 3)
+
+    def test_origin_head_and_conditional_put(self):
+        key = "v1/objects/sha256/hash/tool.tar.gz"
+        for status, curl_rc, expected in (
+            ("200", 0, 0),
+            ("404", 0, 1),
+            ("403", 0, 2),
+            ("500", 0, 2),
+            ("000", 0, 2),
+            ("404", 28, 2),
+        ):
+            for probe in (True, False):
+                with self.subTest(status=status, curl_rc=curl_rc, probe=probe):
+                    result, requests = self.run_oss(key, status, curl_rc, probe=probe)
+                    upload = not probe and expected == 1
+                    self.assertEqual(result.returncode, 0 if upload else expected, result.stderr)
+                    if expected == 2:
+                        self.assertIn("OSS HEAD", result.stderr)
+                    self.assertEqual(len(requests), 2 if upload else 1)
+                    head = requests[0]
+                    self.assertIn("--head", head)
+                    self.assertNotIn("-X", head)
+                    self.assertIn("%{http_code}", head)
+                    if upload:
+                        self.assertIn("PUT", requests[1])
+                        self.assertIn("Content-Type: application/octet-stream", requests[1])
+                        self.assertIn("x-oss-forbid-overwrite: true", requests[1])
+                        self.assertIn(
+                            "Cache-Control: public, max-age=31536000, immutable", requests[1]
+                        )
+
+    def test_snapshot_and_mutable_routes(self):
+        result, requests = self.run_oss("v1/snapshots/hash.json", "404")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        head, put = requests
+        self.assertIn("--head", head)
+        self.assertIn("PUT", put)
+        self.assertIn("Content-Type: application/json", put)
+        self.assertIn("x-oss-forbid-overwrite: true", put)
+        for key, content_type in (
+            ("v1/channels/alpha.json", "application/json"),
+            ("v1/bootstrap/ecosup", "application/octet-stream"),
+            ("v1/bootstrap/ecosup.sha256", "text/plain"),
+        ):
+            with self.subTest(key=key):
+                result, requests = self.run_oss(key, "403")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (put,) = requests
+                self.assertIn("PUT", put)
+                self.assertNotIn("--head", put)
+                self.assertIn(f"Content-Type: {content_type}", put)
+                self.assertIn("Cache-Control: no-cache", put)
+                self.assertNotIn("x-oss-forbid-overwrite: true", put)
+
+
 class Publication(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -199,9 +318,13 @@ class Publication(unittest.TestCase):
         return actual
 
     def transfer(self, mid, key, path):
-        self.puts.append((mid, key))
         url = self.config["mirrors"][mid]["base_url"] + "/" + key
-        self.assertNotIn(url, self.remote)
+        if mid == "cn-oss":
+            if key.startswith(("v1/objects/", "v1/snapshots/")) and url in self.remote:
+                return
+        else:
+            self.assertNotIn(url, self.remote)
+        self.puts.append((mid, key))
         self.remote[url] = path.read_bytes()
 
     def test_routes_signature_revocation_version_and_expiry(self):
@@ -296,6 +419,65 @@ class Publication(unittest.TestCase):
             tar.addfile(link)
         with self.assertRaisesRegex(ValueError, "non-regular"):
             snapshot.ecc_runtime_version(path, fallback="legacy")
+
+    def test_freeze_transfers_before_oss_readback(self):
+        path = self.work / "tool.tar.gz"
+        path.write_bytes(b"payload")
+        entry = {"archive_name": path.name, **objects.hash_stream(io.BytesIO(b"payload"))}
+        key = objects.object_key(self.config["mirrors"]["cn-oss"], entry)
+        url = f"https://release.openecos.com/{key}"
+        events = Mock()
+        events.fetch.side_effect = self.fetch
+        events.transfer.side_effect = self.transfer
+        with (
+            patch.object(objects, "fetch", events.fetch),
+            patch.object(objects, "transfer", events.transfer),
+        ):
+            frozen = objects.freeze(entry, self.config, path)
+            github = frozen["mirrors"][1]["url"]
+            self.assertEqual(
+                events.mock_calls,
+                [
+                    call.transfer("cn-oss", key, path),
+                    call.fetch(url, entry),
+                    call.fetch(github, entry),
+                    call.transfer("global-github", self.puts[1][1], path),
+                    call.fetch(github, entry),
+                ],
+            )
+            events.reset_mock()
+            self.assertEqual(objects.freeze(entry, self.config, None), frozen)
+            self.assertEqual(events.mock_calls, [call.fetch(url, entry), call.fetch(github, entry)])
+            self.remote[url] = b"corrupt"
+            with self.assertRaisesRegex(ValueError, "archive_sha256 mismatch"):
+                objects.freeze(entry, self.config, path)
+            self.assertEqual(len(self.puts), 2)
+
+    def test_promote_transfers_before_snapshot_readback(self):
+        key = "v1/snapshots/hash.json"
+        path = self.site / key
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"{}")
+        url = f"https://release.openecos.com/{key}"
+        expected = objects.hash_stream(io.BytesIO(b"{}"))
+        events = Mock()
+        events.fetch.side_effect = self.fetch
+        events.transfer.side_effect = self.transfer
+        with (
+            patch.object(publish, "transfer", events.transfer),
+            patch.object(publish, "fetch", events.fetch),
+        ):
+            for _ in range(2):
+                events.reset_mock()
+                publish.promote(self.site, [path], self.config)
+                self.assertEqual(
+                    events.mock_calls,
+                    [call.transfer("cn-oss", key, path), call.fetch(url, expected)],
+                )
+            self.remote[url] = b"[]"
+            with self.assertRaisesRegex(ValueError, "archive_sha256 mismatch"):
+                publish.promote(self.site, [path], self.config)
+            self.assertEqual(self.puts, [("cn-oss", key)])
 
     def test_freeze_readback_and_regional_gate(self):
         self.assertIs(self.config["mirrors"]["cn-cnb"]["enabled"], False)
@@ -417,7 +599,7 @@ class Publication(unittest.TestCase):
             self.assertEqual(sum(pdk.layer(f) == "nldm-sta" for f in files), 6)
         self.assertEqual(sum(bool(a.dest) for a in assets.values()), 7)
 
-    def pdk_registry(self, split=False):
+    def pdk_registry(self, split=False, edit_ccs=None):
         rules = tomllib.loads((NIX / "toolchain.toml").read_text())
         packages, files, archives = [], {}, {}
         ccs_files, ccs_archives = {}, {}
@@ -439,7 +621,7 @@ class Publication(unittest.TestCase):
                     for pv in ("ss_v0p9", "ss_v1p08", "ff_v1p1", "ff_v1p32")
                     for t in (-40, 125, 85)
                 } | {f"tt_v{v}_{t}c" for v in ("1p0", "1p2") for t in (25, 85)}
-                names = [f"liberty/ICsprout55_9T{vt}_{c}_basic_nldm.lib" for c in corners]
+                names = [f"liberty/ICsprout55_9T{vt}_{c}_basic_nldm.lib" for c in sorted(corners)]
                 for speed in ("ss", "ff", "tt"):
                     ccs = {
                         n.replace("_nldm.lib", "_ccs.lib"): n.encode()
@@ -447,6 +629,8 @@ class Publication(unittest.TestCase):
                         if f"_{speed}_" in n
                     }
                     ccs_files.update({f"{dest}/{n}": v for n, v in ccs.items()})
+                    if edit_ccs and vt == "HVT" and speed == "ff":
+                        edit_ccs(ccs)
                     ccs_archives[name.replace("nldm", "ccs_" + speed)] = archive(ccs, "w:bz2")
             content = {n: n.encode() for n in names}
             files.update({f"{dest}/{n}": v for n, v in content.items()})
@@ -487,24 +671,88 @@ class Publication(unittest.TestCase):
     def test_split_pdk_build(self):
         registry = {"pdks": self.pdk_registry(split=True)}
         emitted = {}
+        large = [f"ccs-{vt}-{speed}" for vt in ("hvt", "lvt", "svt") for speed in ("ff", "ss")]
+        medium = [f"ccs-{vt}-tt" for vt in ("hvt", "lvt", "svt")]
+        layers = sorted(large + medium + ["gds", "nldm-core", "nldm-sta", "nldm-extra"])
+        first_four = {f"input-{name}.tar.bz2" for name in large[:4]}
+        started = Mock()
+        barrier = threading.Barrier(4, action=started, timeout=10)
+
+        def fetch(url, expected, output):
+            if output.name in first_four:
+                barrier.wait()
+            return self.fetch(url, expected, output)
 
         def emit(cid, path, prefix, *_):
+            self.assertIs(threading.current_thread(), threading.main_thread())
+            self.assertNotIn(cid, emitted)
             emitted[cid] = path
 
-        with patch.object(pdk, "fetch", self.fetch):
+        with patch.object(pdk.os, "cpu_count", return_value=4), patch.object(pdk, "fetch", fetch):
             pdk.build(registry, self.work, emit)
+        started.assert_called_once()
+        self.assertEqual(list(emitted), [pdk.BASE] + [pdk.PREFIX + name for name in layers])
+        self.assertEqual(list(self.work.glob("input-*.tar.bz2")), [])
         assets, files = pdk.base_files(emitted.pop(pdk.BASE), "root")
         self.assertEqual((len(assets), sum("_ccs_" in n for n in assets)), (16, 9))
         self.assertEqual((len(files), sum(n.endswith("_ccs.lib") for n in files)), (101, 48))
-        self.assertEqual(len(emitted), 13)
         seen = {}
         for cid, path in emitted.items():
+            if path.suffix == ".bz2":
+                self.assertEqual(path.read_bytes()[:4], b"BZh1")
             with tarfile.open(path) as tar:
                 for member in tar:
                     self.assertEqual(cid, pdk.PREFIX + pdk.layer(member.name))
                     self.assertNotIn(member.name, seen)
                     seen[member.name] = sha(tar.extractfile(member).read())
         self.assertEqual(seen, files)
+
+        parallel = {cid: path.read_bytes() for cid, path in emitted.items()}
+        emitted.clear()
+        with (
+            patch.object(pdk.os, "cpu_count", return_value=1),
+            patch.object(pdk, "fetch", wraps=self.fetch) as get,
+        ):
+            pdk.build(registry, self.work, emit)
+        tasks = large + ["legacy"] * 7 + medium
+        self.assertEqual(
+            [c.args[2].name for c in get.call_args_list[1:]],
+            [f"input-{name}.tar.bz2" for name in tasks],
+        )
+        emitted.pop(pdk.BASE)
+        self.assertEqual({cid: path.read_bytes() for cid, path in emitted.items()}, parallel)
+
+    def test_pdk_rejects_bad_ccs_members_and_cleans_inputs(self):
+        def tamper(ccs):
+            ccs[next(iter(ccs))] = b"tampered"
+
+        def wrong_layer(ccs):
+            name = "liberty/ICsprout55_9THVT_ss_v1p08_125c_basic_ccs.lib"
+            ccs[name] = name.replace("_ccs.lib", "_nldm.lib").encode()
+
+        for edit, error in (
+            (tamper, "PDK file SHA mismatch"),
+            (dict.popitem, "incomplete PDK release-files coverage"),
+            (wrong_layer, "unexpected PDK layer ccs-hvt-ss"),
+        ):
+            with self.subTest(error=error), patch.object(pdk, "fetch", self.fetch):
+                registry = {"pdks": self.pdk_registry(split=True, edit_ccs=edit)}
+                emit = Mock()
+                with self.assertRaisesRegex(ValueError, error):
+                    pdk.build(registry, self.work, emit)
+                self.assertEqual([c.args[0] for c in emit.call_args_list], [pdk.BASE])
+                self.assertEqual(list(self.work.glob("input-*.tar.bz2")), [])
+
+    def test_pdk_validates_all_locks_before_package_download(self):
+        registry = {"pdks": self.pdk_registry()}
+        base = registry["pdks"][0]["versions"][0]["platforms"]["all-platform"]
+        max(base["packages"], key=lambda pkg: pkg["path"])["sha256"] = "0" * 64
+        with (
+            patch.object(pdk, "fetch", wraps=self.fetch) as get,
+            self.assertRaisesRegex(ValueError, "wrong PDK package lock"),
+        ):
+            pdk.build(registry, self.work, Mock())
+        self.assertEqual([c.args[0] for c in get.call_args_list], [base["url"]])
 
     def test_invalid_split_pdk_manifests(self):
         path = self.work / "base.tar.gz"
@@ -898,18 +1146,70 @@ class Publication(unittest.TestCase):
             with self.assertRaises(ValueError):
                 publish.point(self.site, updated, latest, self.root, key)
 
-    def test_legacy_pool_precedes_mutable_upstream(self):
+    def test_latest_probes_origin_before_fetching_frozen_bytes(self):
         path = self.work / "ecc-fe-latest.tar.gz"
         lock = {"url": "https://example.com/latest", "sha256": sha(b"old")}
-        self.remote[lock["url"]] = b"new"
-        self.remote[f"https://release.openecos.com/tools/assets/{lock['sha256']}/{path.name}"] = (
-            b"old"
-        )
-        with patch.object(snapshot, "fetch", self.fetch):
-            snapshot.fetch_locked(
-                lock, {"archive_sha256": lock["sha256"], "size": 3}, path, self.config
-            )
-            self.assertEqual(path.read_bytes(), b"old")
+        expected = {"archive_sha256": lock["sha256"], "size": 3}
+        upstream = lock["url"]
+        base = self.config["mirrors"]["cn-oss"]["base_url"].rstrip("/")
+        key = f"{lock['sha256']}/{path.name}"
+        v1_key = f"v1/objects/sha256/{key}"
+        legacy = f"{base}/tools/assets/{key}"
+        frozen = f"{base}/{v1_key}"
+
+        def fetch(url, expected, output):
+            if isinstance(self.remote.get(url), Exception):
+                raise self.remote[url]
+            return self.fetch(url, expected, output)
+
+        def check_fetch(present, remote, order, error=None):
+            self.remote = remote
+            with (
+                self.subTest(present=present, remote=remote),
+                patch.object(snapshot, "exists", return_value=present) as probe,
+                patch.object(snapshot, "fetch", wraps=fetch) as get,
+            ):
+                if error is None:
+                    snapshot.fetch_locked(lock, expected, path, self.config)
+                    self.assertEqual(path.read_bytes(), b"old")
+                elif error is ValueError:
+                    with self.assertRaisesRegex(ValueError, "archive_sha256 mismatch"):
+                        snapshot.fetch_locked(lock, expected, path, self.config)
+                else:
+                    with self.assertRaises(type(error)) as raised:
+                        snapshot.fetch_locked(lock, expected, path, self.config)
+                    self.assertIs(raised.exception, error)
+                probe.assert_called_once_with("cn-oss", v1_key)
+                self.assertEqual(get.call_args_list, [call(url, expected, path) for url in order])
+
+        check_fetch(False, {legacy: b"old"}, [legacy])
+        check_fetch(False, {upstream: b"old"}, [legacy, upstream])
+        check_fetch(True, {frozen: b"bad", upstream: b"old"}, [frozen], ValueError)
+        check_fetch(False, {legacy: b"bad", upstream: b"old"}, [legacy], ValueError)
+        unavailable = HTTPError(legacy, 503, "unavailable", {}, None)
+        check_fetch(False, {legacy: unavailable}, [legacy], unavailable)
+
+        for result in (
+            b"new",
+            HTTPError(upstream, 404, "missing", {}, None),
+            HTTPError(upstream, 503, "unavailable", {}, None),
+            URLError("offline"),
+            TimeoutError("timeout"),
+        ):
+            check_fetch(True, {frozen: b"old", legacy: b"old", upstream: result}, [frozen])
+            error = ValueError if result == b"new" else result
+            check_fetch(False, {upstream: result}, [legacy, upstream], error)
+
+        failure = subprocess.CalledProcessError(2, ["bash", "transfer.sh", "cn-oss-exists", v1_key])
+        with (
+            patch.object(snapshot, "exists", side_effect=failure) as probe,
+            patch.object(snapshot, "fetch") as get,
+            self.assertRaises(subprocess.CalledProcessError) as error,
+        ):
+            snapshot.fetch_locked(lock, expected, path, self.config)
+        self.assertIs(error.exception, failure)
+        probe.assert_called_once_with("cn-oss", v1_key)
+        get.assert_not_called()
 
     def test_publish_blocks_failure_then_promotes_verified_candidate(self):
         registry, plan, licenses = self.inputs()
