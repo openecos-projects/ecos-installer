@@ -74,7 +74,6 @@ impl Record {
             ("ecc-fe", "ECOS_FE_COMPILER_ROOT"),
             ("ecc-fe", "CHIPCOMPILER_ECC_FE_ROOT"),
             ("ecc-placeopt", "CHIPCOMPILER_ECC_PLACEOPT_ROOT"),
-            ("ecc-sizer", "CHIPCOMPILER_ECC_SIZER_ROOT"),
             ("yosys", "CHIPCOMPILER_OSS_CAD_DIR"),
             ("kepler-formal", "CHIPCOMPILER_KEPLER_FORMAL_ROOT"),
         ] {

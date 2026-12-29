@@ -4,8 +4,11 @@ nightly_unpack_placeopt() {
   local archive="$1" root="$2"
   mkdir -p "$root"
   tar -xzf "$archive" --strip-components 1 -C "$root"
-  [[ -x "$root/bin/ecc-placeopt" && -s "$root/share/ecc-placeopt/build-manifest.json" ]] ||
+  [[ -x "$root/bin/ecc-placeopt" && -s "$root/share/ecc-placeopt/build-manifest.json" && -s "$root/share/ecc-placeopt/licenses/LICENSE.opensta" ]] ||
     nightly_die "incomplete ecc-placeopt runtime"
+  jq -e '.opensta_linked == true and .profile == "cpu-opensta" and ((.timing_backend_capabilities // []) | index("opensta") != null)' \
+    "$root/share/ecc-placeopt/build-manifest.json" >/dev/null ||
+    nightly_die "ecc-placeopt build-manifest.json does not report cpu-opensta with opensta linked"
   env -u LD_LIBRARY_PATH -u LD_PRELOAD timeout 10 "$root/bin/ecc-placeopt" --version
   env -u LD_LIBRARY_PATH -u LD_PRELOAD timeout 10 "$root/bin/ecc-placeopt" --help >/dev/null
 }

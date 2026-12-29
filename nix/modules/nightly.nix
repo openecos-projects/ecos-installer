@@ -143,7 +143,6 @@
           NIGHTLY_CLI_BUNDLE_NAME=${lib.escapeShellArg nightlyModel.cliBundleName}
           ${builtins.readFile ../../nightly/scripts/ecc.sh}
           ${builtins.readFile ../../nightly/scripts/ecc-placeopt.sh}
-          ${builtins.readFile ../../nightly/scripts/ecc-sizer.sh}
           ${builtins.readFile ../../nightly/scripts/kepler-formal.sh}
           ${builtins.readFile ../../nightly/scripts/pdk.sh}
           ${builtins.readFile ../../nightly/scripts/ecos-studio.sh}

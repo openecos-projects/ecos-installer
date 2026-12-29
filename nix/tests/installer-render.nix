@@ -45,25 +45,7 @@ let
   badLiberty = tryModel (withSection "pdk" (p: p // { liberty_files = [ ]; }));
   placeopt = model.toolsByName.ecc-placeopt;
   badPlaceoptSha = tryModel (withLock "ecc-placeopt" (l: l // { sha256_hex = "not-hex"; }));
-  badSizerName = tryModel (
-    withLock "sizer" (
-      l:
-      l
-      // {
-        src = l.src // {
-          name = "ecc-sizer-linux-x64.tar.gz";
-        };
-      }
-    )
-  );
-  badSizerSha = tryModel (withLock "sizer" (l: l // { sha256_hex = "not-hex"; }));
-  badSizerVersion = tryModel (withLock "sizer" (l: l // { version = "../evil"; }));
   badEccVersion = tryModel (withLock "ecc" (l: l // { version = "1..0"; }));
-  straySizerCnbSha = tryModel (
-    withLock "sizer" (
-      l: l // { cnb_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; }
-    )
-  );
   nonBaseCnbSha = tryModel (
     withPkg "ICsprout55_SC9T_BASIC_HVT_liberty_nldm" (pkg: pkg // { needs_cnb_sha256 = true; })
   );
@@ -105,11 +87,7 @@ pkgs.runCommand "ecos-release-installer-render-check" { } ''
       placeopt.cnbUrl
     ])
   ) "echo 'missing PlaceOpt release references' >&2; exit 1"}
-  ${lib.optionalString badSizerName.success "echo 'sizer asset name mismatch should fail' >&2; exit 1"}
-  ${lib.optionalString badSizerSha.success "echo 'bad sizer sha256 should fail' >&2; exit 1"}
-  ${lib.optionalString badSizerVersion.success "echo 'non-SemVer sizer version should fail' >&2; exit 1"}
   ${lib.optionalString badEccVersion.success "echo 'non-SemVer ecc version should fail' >&2; exit 1"}
-  ${lib.optionalString straySizerCnbSha.success "echo 'sizer cnb_sha256 without needs_cnb_sha256 should fail' >&2; exit 1"}
   ${lib.optionalString nonBaseCnbSha.success "echo 'needs_cnb_sha256 on a non-base pdk_pkg should fail' >&2; exit 1"}
   ${lib.optionalString missingCnbSha.success "echo 'base mirror without cnb_sha256 should fail' >&2; exit 1"}
   ${lib.optionalString (!(lib.hasPrefix "#!/bin/sh\n" text)) "echo 'missing shebang' >&2; exit 1"}
@@ -127,9 +105,6 @@ pkgs.runCommand "ecos-release-installer-render-check" { } ''
     !(lib.hasInfix model.ossCadSuite.cnbUrl text)
   ) "echo 'missing OSS cnb_url' >&2; exit 1"}
   ${lib.optionalString (
-    !(lib.hasInfix ''SIZER_VERSION="${model.sizer.version}"'' text)
-  ) "echo 'missing sizer version' >&2; exit 1"}
-  ${lib.optionalString (
     !(lib.hasInfix ''KEPLER_VERSION="${model.toolsByName."kepler-formal".version}"'' text)
   ) "echo 'missing kepler-formal version' >&2; exit 1"}
   ${lib.optionalString (
@@ -138,10 +113,6 @@ pkgs.runCommand "ecos-release-installer-render-check" { } ''
   ${lib.optionalString (
     !(lib.hasInfix model.toolsByName."kepler-formal".cnbUrl text)
   ) "echo 'missing kepler-formal cnb_url' >&2; exit 1"}
-  ${lib.optionalString (!(lib.hasInfix model.sizer.url text)) "echo 'missing sizer url' >&2; exit 1"}
-  ${lib.optionalString (
-    !(lib.hasInfix model.sizer.cnbUrl text)
-  ) "echo 'missing sizer cnb_url' >&2; exit 1"}
   ${lib.optionalString (
     (publish.decide {
       currentLatest = null;

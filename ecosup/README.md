@@ -185,7 +185,7 @@ ecosup install --channel alpha
 
 `v0.2.0-nightly.20261230` 和 `v0.2.0-nightly.20261230.2` 仅为示例。请从已验签的通道历史中选择实际存在的 `v<base>-nightly.<yyyymmdd>[.N]` 标签。旧参数 `--nightly-tag <tag>` 等同于 `--channel nightly --version <tag>`。指定历史标签会解析该日完整工具链，不必回退通道版本。自检检查 `ecc version --json` 的版本、commit、CLI 协议、工作区及 PDK schema，并按所选套件运行 `ecc pdk verify` 与工具探测。任一步失败均保留旧 active。需要临时回退时用 `ecosup exec --snapshot <digest> -- ecc ...` 调用已安装环境。
 
-CLI 和 Studio 共享不可变对象、文件树与视图。任一端先安装，另一端均可复用。Studio 内嵌种子可为目录或对应归档，通过树校验后复制到持久存储。终端 `ecc`、`ecos-ecc` 分别绑定 `cli`、`studio`。作业启动后记录 lease，固定 Snapshot 和环境变量，运行中升级不会改变子进程绑定。完整后端导出 `CHIPCOMPILER_ECC_PLACEOPT_ROOT`、`CHIPCOMPILER_OSS_CAD_DIR`、`CHIPCOMPILER_KEPLER_FORMAL_ROOT`、`ECC_PDK_ROOT`、`CHIPCOMPILER_ICS55_PDK_ROOT`、`ECOS_SNAPSHOT_DIGEST` 和 `ECOS_PROFILE`。旧快照仍可使用 ECC Sizer，并导出 `CHIPCOMPILER_ECC_SIZER_ROOT`。完整后端至少需要其中一个引擎，同时安装时会分别检查。启动前会清除宿主机的 `ECC_PLACEOPT_BINARY` 和工具根目录变量，再按当前快照设置环境。持久路径禁止使用 `.mount_*`。
+CLI 和 Studio 共享不可变对象、文件树与视图。任一端先安装，另一端均可复用。Studio 内嵌种子可为目录或对应归档，通过树校验后复制到持久存储。终端 `ecc`、`ecos-ecc` 分别绑定 `cli`、`studio`。作业启动后记录 lease，固定 Snapshot 和环境变量，运行中升级不会改变子进程绑定。完整后端导出 `CHIPCOMPILER_ECC_PLACEOPT_ROOT`、`CHIPCOMPILER_OSS_CAD_DIR`、`CHIPCOMPILER_KEPLER_FORMAL_ROOT`、`ECC_PDK_ROOT`、`CHIPCOMPILER_ICS55_PDK_ROOT`、`ECOS_SNAPSHOT_DIGEST` 和 `ECOS_PROFILE`。启动前会清除宿主机的 `ECC_PLACEOPT_BINARY` 和工具根目录变量，再按当前快照设置环境。持久路径禁止使用 `.mount_*`。
 
 ## 存储与修复
 

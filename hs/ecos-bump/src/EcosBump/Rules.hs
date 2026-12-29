@@ -159,7 +159,7 @@ mpcSections = ["mpc-frame", "mpc-user-kit"]
 knownSections :: [Text]
 -- "nightly" carries no lock data (the installer reads it verbatim); bump
 -- only tolerates it, model.nix validates its fields.
-knownSections = ["platform", "ecc", "oss_cad_suite", "sizer", "pdk", "nightly"] ++ toolSections ++ mpcSections
+knownSections = ["platform", "ecc", "oss_cad_suite", "pdk", "nightly"] ++ toolSections ++ mpcSections
 
 -- | Decode one component section into an Entry.
 componentEntry :: [Text] -> Text -> Map.Map Text Value -> Decode Entry
@@ -251,15 +251,14 @@ loadRules path = do
         mpcFields = ["id", "display_name", "description", "category", "homepage", "platform", "src", "version_map", "url_template", "strip_prefix", "update_source"]
     ecc <- componentEntry eccLike "ecc" doc
     oss <- componentEntry eccLike "oss_cad_suite" doc
-    sizer <- componentEntry ruleFields "sizer" doc
     tools <- mapM (\k -> componentEntry toolLike k doc) toolSections
     mpcs <- mapM (\k -> componentEntry mpcFields k doc) mpcSections
     pkgs <- case Map.lookup "pdk_pkg" doc of
       Just (Array xs) -> mapM (\case Table t -> pkgEntry pdkSrc t; _ -> err "pdk_pkg" "entries must be tables") xs
       Just _ -> err "pdk_pkg" "must be an array of tables"
       Nothing -> err "pdk_pkg" "missing [[pdk_pkg]] tables"
-    let allEntries = [ecc, oss, sizer] ++ tools ++ mpcs ++ pkgs
-        expectedCount = 3 + length toolSections + length mpcSections + 8
+    let allEntries = [ecc, oss] ++ tools ++ mpcs ++ pkgs
+        expectedCount = 2 + length toolSections + length mpcSections + 8
         ids = map (unComponentId . eId) allEntries
         dupes = [x | x <- ids, length (filter (== x) ids) > 1]
     check "pdk_pkg" ("duplicate lock entry id(s): " <> intercalate ", " (map T.unpack dupes)) (null dupes)

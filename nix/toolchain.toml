@@ -87,14 +87,6 @@ url_template = "https://github.com/openecos-projects/ecc-placeopt/releases/downl
 cnb_url_template = "https://cnb.cool/ecoslab/ecc-placeopt/-/releases/download/{version}/ecc-placeopt-{version}-linux-x86_64-cpu.tar.gz"
 strip_prefix = "ecc-placeopt-{version}-linux-x86_64-cpu"
 
-[sizer]
-# Historical ECC releases still require tool:ecc-sizer.
-strip_prefix = "ecc-sizer-{version^}"
-src = { github = "openecos-projects/ecc-sizer", prerelease = true }
-version_map = { strip_prefix = "v" }
-url_template = "https://github.com/openecos-projects/ecc-sizer/releases/download/{version}/ecc-sizer-{version^}-linux-x64.tar.gz"
-cnb_url_template = "https://cnb.cool/ecoslab/ecc-sizer/-/releases/download/{version}/ecc-sizer-{version^}-linux-x64.tar.gz"
-
 [ecos-agent]
 name = "ecos-agent"
 display_name = "ECOS Agent"

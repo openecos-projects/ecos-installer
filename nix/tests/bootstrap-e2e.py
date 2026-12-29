@@ -21,12 +21,9 @@ PLACEHOLDERS = {
     "PLACEOPT_SHA256": "a" * 64,
     "PLACEOPT_URL": "https://github.com/openecos-projects/ecc-placeopt/releases/download/v0.1.0/ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz",
     "PLACEOPT_CNB_URL": "https://cnb.cool/ecoslab/ecc-placeopt/-/releases/download/v0.1.0/ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz",
-    "SIZER_VERSION": "0.1.0-alpha",
     "KEPLER_VERSION": "0.5.0-nightly.20260929",
     "ECC_CNB_URL": "https://cnb.cool/ecoslab/ecc/-/releases/download/v0.1.0-alpha.13/ecc-cli-linux-x86_64.tar.gz",
     "OSS_CAD_CNB_URL": "https://cnb.cool/ecoslab/oss-cad-suite-build/-/releases/download/2026-10-14/oss-cad-suite-linux-x64-20261014.tgz",
-    "SIZER_URL": "https://github.com/openecos-projects/ecc-sizer/releases/download/v0.1.0-alpha/ecc-sizer-0.1.0-alpha-linux-x64.tar.gz",
-    "SIZER_CNB_URL": "https://cnb.cool/ecoslab/ecc-sizer/-/releases/download/v0.1.0-alpha/ecc-sizer-0.1.0-alpha-linux-x64.tar.gz",
     "KEPLER_URL": "https://github.com/openecos-projects/kepler-formal/releases/download/v0.5.0-nightly.20260929/kepler-formal-0.5.0-nightly.20260929-linux-x86_64.tar.gz",
     "KEPLER_CNB_URL": "https://cnb.cool/ecoslab/kepler-formal/-/releases/download/v0.5.0-nightly.20260929/kepler-formal-0.5.0-nightly.20260929-linux-x86_64.tar.gz",
 }

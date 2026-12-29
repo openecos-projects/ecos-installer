@@ -11,7 +11,7 @@ export LC_ALL=C
 
 nightly_usage() {
   cat >&2 <<'EOF'
-usage: nightly-build <all|ecc|ecc-placeopt|ecc-sizer|kepler-formal|ecos-studio|pdk|release|latest>
+usage: nightly-build <all|ecc|ecc-placeopt|kepler-formal|ecos-studio|pdk|release|latest>
 
 Stage the selected tools and a dated release plan. The separate publisher
 verifies all objects, runs the combination gate and signs the channel.
@@ -22,7 +22,7 @@ environment:
   NIGHTLY_ASSETS_DIR    required for builds and release; absolute path of the
                         run's asset staging directory (not needed for latest)
   NIGHTLY_READ_TOKEN    read-only token with Actions:read on ecc and
-                        ecc-placeopt (or ecc-sizer for legacy staging)
+                        ecc-placeopt
   NIGHTLY_RECIPE_TREE   recipe tree hash for the skip check (default: the
                         caller's HEAD:nightly, else "unknown" = never skip)
   NIGHTLY_FORCE=1       build even when a nightly already covers HEAD
@@ -40,7 +40,7 @@ case "$nightly_target" in
   nightly_usage
   exit 0
   ;;
-all | ecc | ecc-placeopt | ecc-sizer | kepler-formal | ecos-studio | pdk | release | latest) ;;
+all | ecc | ecc-placeopt | kepler-formal | ecos-studio | pdk | release | latest) ;;
 *)
   nightly_usage
   exit 1
@@ -83,10 +83,6 @@ ecc)
 ecc-placeopt)
   nightly_recipe_ecc_placeopt
   nightly_recipe_release
-  ;;
-ecc-sizer)
-  # Legacy staging only. New release plans always select PlaceOpt.
-  nightly_recipe_ecc_sizer
   ;;
 kepler-formal)
   nightly_recipe_kepler_formal

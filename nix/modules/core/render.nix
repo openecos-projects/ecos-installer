@@ -86,9 +86,6 @@
         // optionalStringField tool.stripPrefix "strip_prefix";
 
       supportedEcc = builtins.fromJSON (builtins.readFile ./ecc-supported.json);
-      # The current lock can still point at a supported, pre-PlaceOpt release.
-      # Preserve its published dependencies until the ECC lock advances.
-      pinnedEcc = lib.findFirst (v: v.version == model.ecc.version) model.ecc.tool supportedEcc;
       toolEntity = tool: {
         name = tool.name;
         display_name = tool.displayName;
@@ -170,30 +167,12 @@
         map toolEntity (
           [
             {
-              name = "ecc-sizer";
-              displayName = "ECC Sizer";
-              description = "Portable preplacement and timing optimization runtime.";
-              category = "backend";
-              homepage = "https://github.com/${model.sizer.githubRepo}";
-              requires = [ ];
-              inherit (model.sizer)
-                version
-                url
-                cnbUrl
-                sha256
-                size
-                stripPrefix
-                ;
-              platform = "linux-x86_64";
-              metadataUrl = "";
-            }
-            {
               name = model.ecc.tool.name;
               displayName = model.ecc.tool.displayName;
               description = model.ecc.tool.description;
               category = model.ecc.tool.category;
               homepage = model.ecc.tool.homepage;
-              requires = pinnedEcc.requires;
+              requires = model.ecc.tool.requires;
               version = model.ecc.version;
               platform = "linux-x86_64";
               url = model.ecc.url;
@@ -326,7 +305,6 @@
         };
         oss-cad-suite = runnerComponent model.ossCadSuite.name model.ossCadSuite;
         ecc-placeopt = manifestTool "ecc-placeopt";
-        ecc-sizer = runnerComponent model.sizer.name model.sizer;
         kepler-formal = manifestTool "kepler-formal";
       };
 
@@ -361,7 +339,6 @@
           ecc = runnerComponents.ecc.version;
           ossCadSuite = runnerComponents.oss-cad-suite.version;
           eccPlaceopt = runnerComponents.ecc-placeopt.version;
-          eccSizer = runnerComponents.ecc-sizer.version;
           keplerFormal = runnerComponents.kepler-formal.version;
         };
         runner_components = runnerComponents;

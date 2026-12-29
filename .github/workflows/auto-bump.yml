@@ -27,7 +27,7 @@ jobs:
       - name: Run bump
         env:
           # nvchecker's github source needs a token for prerelease checks
-          # (ecc, sizer); the default token also covers rate limits
+          # (ecc, ecc-placeopt, kepler-formal); the default token also covers rate limits
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o pipefail

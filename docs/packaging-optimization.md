@@ -119,8 +119,8 @@ diff -qr --no-dereference "$ECC_DIR/" "$out/ecc/"
 |---|---|---:|
 | ecc-bootstrap | ecc 启动器 | 63,588,121 |
 | ecc-python-runtime | Python、基础库及未另行分类的依赖 | 24,660,622 |
-| ecc-scientific-runtime | Torch、NumPy、SciPy、llvmlite、PyArrow 等 | 354,450,635 |
-| ecc-native-tools | ECC-Tools、DreamPlace、KLayout、thirdparty | 64,701,896 |
+| ecc-scientific-runtime | NumPy、SciPy、llvmlite、PyArrow 等 | 354,450,635 |
+| ecc-native-tools | ECC-Tools、KLayout、thirdparty | 64,701,896 |
 | ecc-application | chipcompiler、agent、文档和应用资源 | 1,519,213 |
 
 科学计算层超过 450,000,000 字节时，先按子包单独归档，仍超限则按排序后的文件列表递归对半切分。不可再分的单文件或其他层超限会报错。工具按实际压缩字节判断。多层可共享父目录，普通文件只属于一层。

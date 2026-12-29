@@ -1618,8 +1618,8 @@ class Publication(unittest.TestCase):
                 objects.prune(snaps, self.config, quota=0, keep=0, apply=True)
             transfer.assert_not_called()
 
-    def test_legacy_fixture_9t_and_per_source_hashes(self):
-        fixture = runpy.run_path(str(NIX / "tests/installer-e2e.py"))
+    def test_pdk_fixture_9t_and_per_source_hashes(self):
+        fixture = runpy.run_path(str(NIX / "tests/pdk_fixtures.py"))
         rules = tomllib.loads((NIX / "toolchain.toml").read_text())
         self.assertEqual(list(fixture["CELL_LEFS"]), rules["pdk"]["cell_lefs"])
         self.assertEqual(list(fixture["liberty_paths"]()), rules["pdk"]["liberty_files"])
@@ -1908,8 +1908,6 @@ class Publication(unittest.TestCase):
     def inputs(self):
         tools = {}
         for cid, pattern in snapshot.PATTERNS.items():
-            if cid == "ecc-sizer":
-                continue
             name = pattern.replace("*", cid)
             root = "" if cid == "ecc" else "root/"
             data = archive({root + "binary": cid.encode()})
@@ -1918,7 +1916,7 @@ class Publication(unittest.TestCase):
             tools[cid] = {"commit": "a" * 40, "version": "1.0", "fresh": True}
         tools["pdk"] = {"commit": "b" * 40, "version": "b" * 40, "fresh": True}
         registry = {"pdks": self.pdk_registry(), "tools": []}
-        for cid in snapshot.BACKEND + snapshot.FRONTEND + snapshot.AGENT + ["ecc-sizer"]:
+        for cid in snapshot.BACKEND + snapshot.FRONTEND + snapshot.AGENT:
             url = "https://upstream.example/" + cid + ".tgz"
             data = self.remote[url] = archive({cid: b"x"})
             entry = {"url": url, "sha256": sha(data), "size": len(data)}
@@ -2210,7 +2208,6 @@ class Publication(unittest.TestCase):
                     "frontend": snapshot.FRONTEND,
                 },
             )
-            self.assertNotIn("ecc-sizer", snap["components"])
             self.assertEqual(snap["compatibility"]["workspace_schema_version"], 3)
             self.assertEqual(snap["compatibility"]["ecos_agent_contract_major"], 1)
             self.assertEqual(snap["compatibility"]["ecos_agent_version"], "0.1.0")
@@ -2276,41 +2273,6 @@ class Publication(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 publish.point(self.site, updated, latest, self.root, key)
-
-    def test_legacy_alpha_uses_published_sizer_requirement(self):
-        registry, plan, licenses = self.inputs()
-        historical = next(
-            v
-            for v in env.load(NIX / "modules/core/ecc-supported.json")
-            if v["version"] == "0.1.0-alpha.12"
-        )
-        ecc = next(t for t in registry["tools"] if t["name"] == "ecc")["versions"][0]
-        ecc.update(version=historical["version"], requires=historical["requires"])
-        licenses["ecc-sizer"] = licenses.pop("ecc-placeopt")
-        with (
-            patch.object(objects, "transfer", self.transfer),
-            patch.object(objects, "fetch", self.fetch),
-            patch.object(snapshot, "fetch", self.fetch),
-            patch.object(pdk, "fetch", self.fetch),
-        ):
-            snap = snapshot.compose(
-                "alpha",
-                registry,
-                {
-                    "tag": "v" + ecc["version"],
-                    "tools": {"ecc": plan["tools"]["ecc"] | {"version": ecc["version"]}},
-                    "oss": plan["oss"],
-                },
-                {},
-                self.assets,
-                self.work,
-                self.config,
-                licenses,
-            )
-        for suite in ("backend_default", "studio_agent"):
-            self.assertIn("ecc-sizer", snap["suites"][suite])
-        self.assertNotIn("ecc-placeopt", snap["components"])
-        self.assertEqual(snap["components"]["ecc-sizer"]["archive_name"], "ecc-sizer.tgz")
 
     def test_latest_probes_origin_before_fetching_frozen_bytes(self):
         path = self.work / "ecc-fe-latest.tar.gz"
@@ -2974,11 +2936,16 @@ class Publication(unittest.TestCase):
         package = self.work / prefix
         exe = package / "bin/ecc-placeopt"
         manifest = package / "share/ecc-placeopt/build-manifest.json"
+        opensta_lic = package / "share/ecc-placeopt/licenses/LICENSE.opensta"
         exe.parent.mkdir(parents=True)
         manifest.parent.mkdir(parents=True)
+        opensta_lic.parent.mkdir(parents=True)
         exe.write_text('#!/bin/sh\ntest "$*" = --version || test "$*" = --help\n')
         exe.chmod(0o755)
-        manifest.write_text("{}")
+        manifest.write_text(
+            '{"opensta_linked":true,"profile":"cpu-opensta","timing_backend_capabilities":["opensta","ista_inc"]}'
+        )
+        opensta_lic.write_text("GNU GENERAL PUBLIC LICENSE Version 3\n")
         tarball = self.work / (prefix + ".tar.gz")
         with tarfile.open(tarball, "w:gz") as tar:
             tar.add(package, arcname=prefix)

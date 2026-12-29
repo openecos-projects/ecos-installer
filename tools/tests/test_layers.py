@@ -27,7 +27,7 @@ class OnedirTests(unittest.TestCase):
             "ecc": b"loader",
             "_internal/python/lib.py": b"python",
             "_internal/chipcompiler/worker.py": b"--ecc-worker",
-            "_internal/torch/lib/a.so": os.urandom(3000),
+            "_internal/scipy/lib/a.so": os.urandom(3000),
             "_internal/pyarrow/b.so": os.urandom(3000),
             "_internal/ecc_tools_bin/bin/tool": b"binary",
         }
@@ -36,7 +36,7 @@ class OnedirTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         (self.root / "ecc").chmod(0o751)
-        (self.root / "_internal/libfoo.so").symlink_to("torch/lib/a.so")
+        (self.root / "_internal/libfoo.so").symlink_to("scipy/lib/a.so")
         (self.root / "_internal/empty").mkdir()
 
     def test_roundtrip_and_determinism(self):
@@ -65,7 +65,7 @@ class OnedirTests(unittest.TestCase):
             reassemble(self.out, self.dest / "ecc")
         copy = self.dest / "ecc"
         self.assertTrue((copy / "_internal/empty").is_dir())
-        self.assertEqual(os.readlink(copy / "_internal/libfoo.so"), "torch/lib/a.so")
+        self.assertEqual(os.readlink(copy / "_internal/libfoo.so"), "scipy/lib/a.so")
         self.assertEqual((copy / "ecc").stat().st_mode & 0o777, 0o755)
         for name, data in self.files.items():
             self.assertEqual((copy / name).read_bytes(), data)
@@ -97,9 +97,9 @@ class OnedirTests(unittest.TestCase):
             self.assertEqual((self.dest / name).read_bytes(), data)
 
     def test_oversize_scientific_splits_by_package(self):
-        (self.root / "_internal/torch/lib/c.so").write_bytes(os.urandom(3000))
+        (self.root / "_internal/scipy/lib/c.so").write_bytes(os.urandom(3000))
         meta = split(self.root, self.out, limit=4000)
-        self.assertIn("ecc-scientific-runtime-torch-1", meta["components"])
+        self.assertIn("ecc-scientific-runtime-scipy-1", meta["components"])
         self.assertIn("ecc-scientific-runtime-pyarrow", meta["components"])
         self.assertTrue(all(m["size"] <= 4000 for m in meta["components"].values()))
         with contextlib.redirect_stdout(io.StringIO()):

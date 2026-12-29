@@ -12,10 +12,9 @@ validator = runpy.run_path(
 
 
 class ToolContracts(unittest.TestCase):
-    def test_legacy_placeopt_and_transition_indexes(self):
+    def test_placeopt_tool_index(self):
         common = ["ecc", "kepler_formal", "klayout_tool", "yosys"]
-        legacy = ["ecc_dreamplace", "ecc_sizer"]
-        for engines in [["ecc_placeopt"], legacy, [*legacy, "ecc_placeopt"], ["ecc_sizer"]]:
+        for engines in [["ecc_placeopt"], []]:
             with self.subTest(engines=engines), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 tools = root / "ecos-studio/ecc/chipcompiler/tools"
@@ -33,7 +32,7 @@ class ToolContracts(unittest.TestCase):
                 digests = {}
                 check = validator["_validate_tool_manifests_and_index"]
                 errors = check(root, None, digests)
-                self.assertEqual(bool(errors), engines == ["ecc_sizer"], errors)
+                self.assertEqual(bool(errors), engines == [], errors)
                 self.assertEqual(len(digests), len(names) + 1)
                 index.write_text("[]")
                 self.assertIn("drifted", " ".join(check(root, None, {})))

@@ -332,8 +332,7 @@ def _validate_tool_manifests_and_index(
 
         manifest_validator = Draft202012Validator(manifest_schema)
     toml_files = sorted(tools_root.glob("*/tool.toml"))
-    # Replacing DreamPlace and Sizer with one adapter reduces six tools to five.
-    minimum = 5 if any(path.parent.name == "ecc_placeopt" for path in toml_files) else 6
+    minimum = 5
     if len(toml_files) < minimum:
         errs.append(
             f"Expected >= {minimum} tool.toml manifests under {tools_root}, found {len(toml_files)}"

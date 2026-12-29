@@ -81,7 +81,6 @@ nightly_tool_repo() {
   case "$1" in
   ecc) printf 'openecos-projects/ecc\n' ;;
   ecc-placeopt) printf 'openecos-projects/ecc-placeopt\n' ;;
-  ecc-sizer) printf 'openecos-projects/ecc-sizer\n' ;;
   kepler-formal) printf 'openecos-projects/kepler-formal\n' ;;
   ecos-studio) printf 'openecos-projects/ecos-studio\n' ;;
   pdk) printf 'openecos-projects/icsprout55-pdk\n' ;;
@@ -176,7 +175,7 @@ nightly_effective_head() {
   ecc)
     nightly_checked_head "$repo" ci.yml
     ;;
-  ecc-placeopt | ecc-sizer)
+  ecc-placeopt)
     # Aggregation follows the newest green CI run on main, not bare HEAD.
     local run
     run="$(nightly_latest_green_run "$repo" ci.yml)"

@@ -377,24 +377,6 @@
         },
         "version": "2026.06.06"
     },
-    "sizer": {
-        "cargoLock": null,
-        "cnb_sha256": null,
-        "date": null,
-        "extract": null,
-        "name": "sizer",
-        "passthru": null,
-        "pinned": false,
-        "sha256_hex": "592f9d1ac6759dd0027a9722a928076125ca9500a1b618190d4a290628da80d4",
-        "size": 86053242,
-        "src": {
-            "name": null,
-            "sha256": "sha256-WS+dGsZ1ndACepciqSgHYSXKlQChthgZDUopBijagNQ=",
-            "type": "url",
-            "url": "https://github.com/openecos-projects/ecc-sizer/releases/download/v0.2.0-alpha.1/ecc-sizer-0.2.0-alpha.1-linux-x64.tar.gz"
-        },
-        "version": "v0.2.0-alpha.1"
-    },
     "slang": {
         "cargoLock": null,
         "cnb_sha256": null,

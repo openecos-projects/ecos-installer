@@ -26,12 +26,6 @@ PLACEOPT_ASSET_NAME = { path = "toolsByName.ecc-placeopt.assetName" }
 PLACEOPT_SHA256 = { path = "toolsByName.ecc-placeopt.sha256" }
 PLACEOPT_URL = { path = "toolsByName.ecc-placeopt.url" }
 PLACEOPT_CNB_URL = { path = "toolsByName.ecc-placeopt.cnbUrl" }
-SIZER_VERSION = { path = "sizer.version" }
-SIZER_ASSET_NAME = { path = "sizer.name" }
-SIZER_SHA256 = { path = "sizer.sha256" }
-SIZER_URL = { path = "sizer.url" }
-SIZER_CNB_URL = { path = "sizer.cnbUrl" }
-SIZER_CNB_SHA256 = { path = "sizer.cnbSha256" }
 KEPLER_VERSION = { path = "toolsByName.kepler-formal.version" }
 KEPLER_ASSET_NAME = { path = "toolsByName.kepler-formal.url", format = "basename" }
 KEPLER_SHA256 = { path = "toolsByName.kepler-formal.sha256" }
