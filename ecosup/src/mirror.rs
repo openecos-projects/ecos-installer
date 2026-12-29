@@ -103,6 +103,12 @@ impl Routes {
                 .expect("invalid bundled mirror routes"),
         )
     }
+    #[cfg(test)]
+    pub(crate) fn with_cn_cnb_enabled() -> Self {
+        let mut routes = Self::local();
+        routes.0["mirrors"]["cn-cnb"]["enabled"] = json!(true);
+        routes
+    }
     pub fn load(cfg: &Config) -> Result<Self> {
         if cfg.opt.offline {
             return Ok(Self::local());
@@ -326,19 +332,45 @@ mod tests {
     const OSS: &str = "https://release.openecos.com";
     const CNB: &str = "https://cnb.cool/ecoslab/ecos-installer/-/releases/download";
 
-    #[test]
-    fn retry_earliest_expiry_only_if_every_mirror_is_cooling_down() {
-        let home = tempfile::tempdir().unwrap();
+    fn config(home: &Path, region: &str) -> Config {
         let args = Cli::parse_from([
             "ecosup",
             "--ecos-home",
-            home.path().to_str().unwrap(),
+            home.to_str().unwrap(),
             "--mirror",
-            "cn",
+            region,
             "install",
         ]);
-        let cfg = Config::new(args.global).unwrap();
+        Config::new(args.global).unwrap()
+    }
+
+    #[test]
+    fn bundled_cn_uses_oss_only() {
+        let home = tempfile::tempdir().unwrap();
         let routes = Routes::local();
+        assert_eq!(routes.0["mirrors"]["cn-cnb"]["enabled"], false);
+        let cn = config(home.path(), "cn");
+        for control in [true, false] {
+            assert_eq!(
+                routes.plane(&cn, control).unwrap(),
+                [("cn-oss".into(), OSS.into())]
+            );
+        }
+        let global = config(home.path(), "global");
+        let ids: Vec<_> = routes
+            .plane(&global, false)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, ["global-github", "cn-oss"]);
+    }
+
+    #[test]
+    fn retry_earliest_expiry_only_if_every_mirror_is_cooling_down() {
+        let home = tempfile::tempdir().unwrap();
+        let cfg = config(home.path(), "cn");
+        let routes = Routes::with_cn_cnb_enabled();
         assert_eq!(
             routes.plane(&cfg, true).unwrap(),
             [("cn-oss".into(), OSS.into())]

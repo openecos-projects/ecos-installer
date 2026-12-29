@@ -196,6 +196,10 @@ def freeze(component, config, path=None):
 def prune(snapshots, config, *, quota=100 * 1024**3, keep=14, apply=False):
     """Newest first. Alpha, recent Nightlies and every shared object are protected."""
     active = routes(config)
+    cnb = config["mirrors"].get("cn-cnb")
+    if cnb is None:
+        return []
+    https(cnb["base_url"])
     protected = set()
     candidates = {}
     count = 0
@@ -204,7 +208,7 @@ def prune(snapshots, config, *, quota=100 * 1024**3, keep=14, apply=False):
         if nightly:
             count += 1
         for obj in snap["components"].values():
-            key = object_key(active["cn-cnb"], obj)
+            key = object_key(cnb, obj)
             if not nightly or count <= keep:
                 protected.add(key)
             if any(m["mirror_id"] == "cn-cnb" for m in obj["mirrors"]):
@@ -219,9 +223,11 @@ def prune(snapshots, config, *, quota=100 * 1024**3, keep=14, apply=False):
         if key in protected:
             continue
         urls = {m["mirror_id"]: m["url"] for m in obj["mirrors"]}
-        if urls["cn-cnb"] != active["cn-cnb"]["base_url"].rstrip("/") + "/" + key:
+        if urls["cn-cnb"] != cnb["base_url"].rstrip("/") + "/" + key:
             raise ValueError("CNB object path changed")
         for mid in ("cn-oss", "global-github"):
+            if mid not in active:
+                raise ValueError(f"inactive historical backup: {mid}")
             expected = active[mid]["base_url"].rstrip("/") + "/" + object_key(active[mid], obj)
             if urls.get(mid) != expected:
                 raise ValueError("historical backup missing")

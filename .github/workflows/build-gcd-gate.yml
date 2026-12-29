@@ -1,0 +1,296 @@
+name: Build GCD acceptance gate image
+on:
+  workflow_dispatch:
+    inputs:
+      ecosup_sha256:
+        type: string
+        required: false
+        default: ""
+        description: Optional pinned 64-hex SHA-256 of ecosup-linux-x86_64
+      push_image:
+        type: boolean
+        default: true
+        description: Push built image to GHCR
+      tag:
+        type: string
+        default: latest
+        description: Additional mutable image tag (immutable @sha256 digest is always emitted)
+  push:
+    branches: [main]
+    paths: ["docker/gcd-gate/**", ".github/workflows/build-gcd-gate.yml"]
+  pull_request:
+    paths: ["docker/gcd-gate/**", ".github/workflows/build-gcd-gate.yml"]
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: build-gcd-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      pinned_image: ${{ steps.pin.outputs.pinned_image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: gh-pages
+          sparse-checkout: v1/bootstrap
+          persist-credentials: false
+      - name: Select publication mode and image tags
+        id: mode
+        env:
+          PUSH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.push_image != false) }}
+          TAG: ${{ inputs.tag || 'latest' }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "Invalid image tag" >&2; exit 1; }
+          {
+            echo "push=$PUSH"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ecos-installer-gcd-gate"
+            echo "short=${GITHUB_SHA:0:12}"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
+      - name: Download bootstrap release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/gcd-gate-context"
+          rm -rf "$context" && mkdir -p "$context"
+          gh release download ecosup-bootstrap --repo "$GITHUB_REPOSITORY" --dir "$context" \
+            --pattern ecosup-linux-x86_64 --pattern ecosup-linux-x86_64.sha256
+      - name: Verify bootstrap and stage the build context
+        env:
+          ECOS_TRUST_ROOT: ${{ vars.ECOS_TRUST_ROOT }}
+          PINNED_SHA256: ${{ inputs.ecosup_sha256 }}
+        run: |
+          set -euo pipefail
+          context="$RUNNER_TEMP/gcd-gate-context"
+          cp docker/gcd-gate/{Dockerfile,run-gate.py} "$context/"
+          cd "$context"
+          pages="$GITHUB_WORKSPACE/gh-pages/v1/bootstrap/ecosup-linux-x86_64.sha256"
+          for checksum in ecosup-linux-x86_64.sha256 "$pages"; do
+            [[ -f "$checksum" && ! -L "$checksum" ]]
+            [[ "$(<"$checksum")" =~ ^[0-9a-f]{64}\ [\ *]ecosup-linux-x86_64$ ]]
+            sha256sum -c --strict "$checksum"
+          done
+          if [[ -n "$PINNED_SHA256" ]]; then
+            [[ "$PINNED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  ecosup-linux-x86_64\n' "$PINNED_SHA256" | sha256sum -c -
+          fi
+          readelf -l ecosup-linux-x86_64 > "$RUNNER_TEMP/headers"
+          if grep -q INTERP "$RUNNER_TEMP/headers"; then exit 1; fi
+          : "${ECOS_TRUST_ROOT:?ECOS_TRUST_ROOT is required for bootstrap verification}"
+          jq -e '
+            (.revoked_key_ids // []) as $revoked |
+            (.keys | to_entries) as $keys |
+            all($keys[]; .value.public_key | test("^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$")) and
+            ([$keys[] | select(.key as $id | $revoked | index($id) == null) | .value.role] | unique)
+              == ["mirrors", "nightly", "root", "stable"]
+          ' <<< "$ECOS_TRUST_ROOT"
+          printf '%s\n' "$ECOS_TRUST_ROOT" > trust-root.json
+          expected_domain=$(python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import re
+          import subprocess
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          root = json.loads(Path("trust-root.json").read_bytes())
+          if not isinstance(root, dict):
+              raise SystemExit("Invalid trust root")
+          version = root.get("version", 0)
+          if type(version) is not int or not 0 <= version < (1 << 64):
+              raise SystemExit("Invalid trust root version")
+          revoked = root.get("revoked_key_ids", [])
+          if not isinstance(revoked, list) or not all(isinstance(k, str) and k for k in revoked):
+              raise SystemExit("Invalid trust root revoked_key_ids")
+          keys = root.get("keys")
+          if not isinstance(keys, dict) or not keys:
+              raise SystemExit("Invalid trust root keys")
+
+          binary = Path("ecosup-linux-x86_64").read_bytes()
+          if b"VFHvsxqFcQQ9uTJ+KQM01Ch1lRAf4NfEzmi0M4Ll4sY=" in binary:
+              raise SystemExit("Bootstrap contains development key")
+
+          expires = root.get("expires_at")
+          if expires is not None:
+              timestamp = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+              if not isinstance(expires, str) or not re.fullmatch(timestamp, expires):
+                  raise SystemExit("Invalid trust root expires_at")
+              if datetime.fromisoformat(expires.upper()) <= datetime.now(timezone.utc):
+                  raise SystemExit("Expired trust root")
+
+          p = 2**255 - 19
+          d = -121665 * pow(121666, -1, p) % p
+          seen = set()
+          for key_id, key in keys.items():
+              if not (
+                  isinstance(key_id, str) and key_id
+                  and isinstance(key, dict)
+                  and key.get("role") in ("mirrors", "nightly", "root", "stable")
+                  and isinstance(key.get("public_key"), str)
+                  and not {"public", "key", "public_key_base64"}.intersection(key)
+              ):
+                  raise SystemExit(f"Invalid trust root key {key_id!r}")
+              encoded = key["public_key"].encode()
+              raw = base64.b64decode(encoded, validate=True)
+              if len(raw) != 32 or base64.b64encode(raw) != encoded:
+                  raise SystemExit(f"Invalid Ed25519 key {key_id}")
+              if raw in seen:
+                  raise SystemExit(f"Duplicate Ed25519 key {key_id}")
+              seen.add(raw)
+              y = int.from_bytes(raw, "little") & ((1 << 255) - 1)
+              sign = raw[31] >> 7
+              if y >= p:
+                  raise SystemExit(f"Noncanonical Ed25519 point {key_id}")
+              x2 = (y*y - 1) * pow(d*y*y + 1, -1, p) % p
+              if pow(x2, (p - 1) // 2, p) == p - 1 or (x2 == 0 and sign):
+                  raise SystemExit(f"Invalid Ed25519 point {key_id}")
+              x = pow(x2, (p + 3) // 8, p)
+              if x*x % p != x2:
+                  x = x * pow(2, (p - 1) // 4, p) % p
+              if x & 1 != sign:
+                  x = -x % p
+              # Double three times in projective Edwards coordinates to reject
+              # every point killed by the cofactor, as in verify_strict.
+              z = 1
+              for _ in range(3):
+                  a, b = x*x % p, y*y % p
+                  e, g, h = 2*x*y % p, (b - a) % p, (-a - b) % p
+                  f = (g - 2*z*z) % p
+                  x, y, z = e*f % p, g*h % p, f*g % p
+              if x == 0:
+                  raise SystemExit(f"Weak Ed25519 point {key_id}")
+              subprocess.run(
+                  ["openssl", "pkey", "-pubin", "-inform", "DER", "-noout"],
+                  input=bytes.fromhex("302a300506032b6570032100") + raw, check=True,
+              )
+
+          def ordered(obj):
+              if isinstance(obj, dict):
+                  return {k: ordered(obj[k]) for k in sorted(obj, key=lambda k: k.encode("utf-16-be"))}
+              if isinstance(obj, list):
+                  return [ordered(item) for item in obj]
+              if isinstance(obj, float):
+                  raise SystemExit("Non-integer trust root number")
+              return obj
+
+          def canonical(obj):
+              return json.dumps(ordered(obj), ensure_ascii=False, separators=(",", ":")).encode()
+
+          # A literal NUL cannot occur inside JSON. Keep adjacent binary bytes
+          # reversible and require valid UTF-8 for the decoded object itself.
+          decoder = json.JSONDecoder()
+          found = False
+          expected = canonical(root)
+          for region in binary.split(b"\0"):
+              if b'"keys"' not in region:
+                  continue
+              text = region.decode("utf-8", "surrogateescape")
+              previous = 0
+              for marker in re.finditer('"keys"', text):
+                  for brace in re.finditer(r"\{", text[previous:marker.start()]):
+                      start = previous + brace.start()
+                      try:
+                          obj, end = decoder.raw_decode(text, start)
+                          text[start:end].encode("utf-8")
+                      except (ValueError, UnicodeError):
+                          continue
+                      keys = obj.get("keys")
+                      if not isinstance(keys, dict) or not all(
+                          isinstance(key, dict) and {"role", "public_key"} <= key.keys()
+                          for key in keys.values()
+                      ):
+                          continue
+                      if canonical(obj) != expected:
+                          raise SystemExit("Bootstrap contains a different trust root")
+                      found = True
+                  previous = marker.end()
+          if not found:
+              raise SystemExit("Bootstrap missing embedded trust root")
+          print(hashlib.sha256(expected).hexdigest())
+          PY
+          )
+          isolated=$(mktemp -d)
+          trap 'rm -rf "$isolated"' EXIT
+          export ECOS_HOME="$isolated/ecos"
+          clean=(env -i PATH=/usr/bin:/bin HOME="$isolated" ECOS_HOME="$ECOS_HOME"
+            XDG_DATA_HOME="$isolated/data" XDG_CACHE_HOME="$isolated/cache"
+            XDG_CONFIG_HOME="$isolated/config" XDG_STATE_HOME="$isolated/state")
+          chmod +x ecosup-linux-x86_64
+          "${clean[@]}" ./ecosup-linux-x86_64 --version
+          jq -e --arg sig "$(head -c 64 /dev/zero | base64 -w0)" '
+            (.revoked_key_ids // []) as $revoked |
+            first(.keys | to_entries[] | select(.value.role == "mirrors") |
+              .key | select(. as $id | $revoked | index($id) == null)) as $id |
+            {schema_version: 1, kind: "mirrors",
+             payload: {schema_version: 1, version: 1, published_at: (now | todate),
+                       expires_at: (now + 3600 | todate), regions: {}, mirrors: {}},
+             signatures: [{key_id: $id, role: "mirrors", alg: "ed25519", sig: $sig}]}
+          ' trust-root.json > "$isolated/untrusted.json"
+          if "${clean[@]}" ./ecosup-linux-x86_64 --offline --json verify-manifest \
+              "$isolated/untrusted.json" > "$isolated/result.json"; then
+            echo "Bootstrap accepted an invalid signature" >&2
+            exit 1
+          fi
+          jq -se 'length == 1 and .[0].event == "error" and .[0].code == "SIGNATURE_INVALID" and
+            .[0].message == "SIGNATURE_INVALID: missing valid mirrors signature"' "$isolated/result.json"
+          shopt -s nullglob
+          locks=("$ECOS_HOME"/state/locks/trust-*.lock)
+          [[ ${#locks[@]} == 1 && "${locks[0]}" == "$ECOS_HOME/state/locks/trust-${expected_domain}.lock" ]]
+          [[ -f "${locks[0]}" && ! -L "${locks[0]}" ]]
+      - uses: docker/setup-buildx-action@v3
+      - name: Build smoke image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/gcd-gate-context
+          load: true
+          push: false
+          platforms: linux/amd64
+          tags: ecos-installer-gcd-gate:smoke
+      - name: Check non-root runtime
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges \
+            -e HOME=/tmp/home -e XDG_DATA_HOME=/tmp/data -e XDG_CACHE_HOME=/tmp/cache \
+            -e XDG_STATE_HOME=/tmp/state -e XDG_CONFIG_HOME=/tmp/config \
+            -e PATH=/usr/bin:/bin \
+            ecos-installer-gcd-gate:smoke --self-check
+      - uses: docker/login-action@v3
+        if: steps.mode.outputs.push == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push verified image
+        id: push
+        if: steps.mode.outputs.push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/gcd-gate-context
+          push: true
+          provenance: false
+          platforms: linux/amd64
+          tags: |
+            ${{ steps.mode.outputs.image }}:sha-${{ steps.mode.outputs.short }}
+            ${{ steps.mode.outputs.image }}:${{ steps.mode.outputs.tag }}
+      - name: Publish immutable acceptance image reference
+        id: pin
+        if: steps.mode.outputs.push == 'true'
+        env:
+          IMAGE: ${{ steps.mode.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          pinned="${IMAGE}@${DIGEST}"
+          [[ "$pinned" =~ ^[[:alnum:]_./:-]+@sha256:[0-9a-f]{64}$ ]]
+          echo "pinned_image=$pinned" >> "$GITHUB_OUTPUT"
+          printf 'Set the release variable to GCD_GATE_IMAGE=%s\n' "$pinned" >> "$GITHUB_STEP_SUMMARY"
