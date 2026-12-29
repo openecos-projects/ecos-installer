@@ -22,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 URL_TIMEOUT_SECONDS = 5.0
+USER_AGENT = "ecos-installer/1.0"
 
 COLLECTIONS = ("tools", "pdks", "mpcs")
 
@@ -93,7 +94,8 @@ def _request_url(
     read_limit: int | None = None,
 ) -> str | None:
     try:
-        request = Request(url, headers=headers or {}, method=method)
+        req_headers = {"User-Agent": USER_AGENT, **(headers or {})}
+        request = Request(url, headers=req_headers, method=method)
         with opener(request, timeout) as response:
             if not 200 <= response.status < 300:
                 return f"{method} returned HTTP {response.status}"

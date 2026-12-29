@@ -15,6 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.request import Request
 
 import tomllib
 
@@ -98,7 +99,14 @@ class BootstrapPublication(unittest.TestCase):
                 self.assertEqual(self.site / key, path)
                 writes.append(path)
 
-            def download(url, timeout):
+            def download(req, timeout):
+                self.assertIsInstance(req, Request)
+                user_agent = req.get_header("User-agent")
+                self.assertEqual(user_agent, objects.USER_AGENT)
+                self.assertNotIn("Python-urllib", user_agent)
+                self.assertIsNone(req.get_header("Authorization"))
+                self.assertIsNone(req.get_header("Cookie"))
+                url = req.full_url
                 path = writes[-1]
                 self.assertEqual(
                     url, "https://release.openecos.com/" + path.relative_to(self.site).as_posix()
@@ -118,6 +126,30 @@ class BootstrapPublication(unittest.TestCase):
             self.assertEqual(
                 writes, [self.binary] if corrupt == self.binary else [self.binary, self.checksum]
             )
+
+    @patch("objects.urlopen")
+    def test_fetch_sends_explicit_user_agent_without_auth(self, mock_urlopen):
+        payload = b"ecosup-binary-fixture"
+        url = "https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64"
+
+        def fake_open(req, timeout):
+            self.assertIsInstance(req, Request)
+            self.assertEqual(req.full_url, url)
+            self.assertEqual(timeout, 120)
+            ua = req.get_header("User-agent")
+            self.assertEqual(ua, objects.USER_AGENT)
+            self.assertNotIn("Python-urllib", ua)
+            self.assertIsNone(req.get_header("Authorization"))
+            self.assertIsNone(req.get_header("Cookie"))
+            resp = io.BytesIO(payload)
+            resp.status = 200
+            resp.geturl = lambda: url
+            return resp
+
+        mock_urlopen.side_effect = fake_open
+        info = objects.fetch(url, {"archive_sha256": sha(payload), "size": len(payload)})
+        self.assertEqual(info["archive_sha256"], sha(payload))
+        self.assertEqual(info["size"], len(payload))
 
     @patch("publish.transfer")
     def test_invalid_pair_fails_before_upload(self, transfer):

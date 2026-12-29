@@ -8,10 +8,11 @@ import tarfile
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 CHUNK = 8 * 1024**2
 TRANSFER = Path(__file__).with_name("transfer.sh")
+USER_AGENT = "ecos-installer/1.0"
 
 
 def hash_stream(src, dest=None):
@@ -52,7 +53,8 @@ def https(url):
 
 def fetch(url, expected, output=None):
     # No auth headers, token helpers, cookies or GitHub API.
-    with urlopen(https(url), timeout=120) as response:
+    request = Request(https(url), headers={"User-Agent": USER_AGENT})
+    with urlopen(request, timeout=120) as response:
         https(response.geturl())
         if response.status != 200:
             raise ValueError("expected complete response")
