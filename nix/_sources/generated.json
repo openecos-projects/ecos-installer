@@ -2,7 +2,7 @@
     "ICsprout55_SC9T_BASIC_HVT_gds": {
         "cargoLock": null,
         "cnb_sha256": null,
-        "date": null,
+        "date": "2026-12-28",
         "extract": null,
         "name": "ICsprout55_SC9T_BASIC_HVT_gds",
         "passthru": null,
@@ -15,12 +15,12 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_HVT_gds.tar.bz2"
         },
-        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
+        "version": "c8af27462417697b366abfd0d438295e0a8517e6"
     },
     "ICsprout55_SC9T_BASIC_HVT_liberty_nldm": {
         "cargoLock": null,
         "cnb_sha256": null,
-        "date": null,
+        "date": "2026-12-28",
         "extract": null,
         "name": "ICsprout55_SC9T_BASIC_HVT_liberty_nldm",
         "passthru": null,
@@ -33,12 +33,12 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_HVT_liberty_nldm.tar.bz2"
         },
-        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
+        "version": "c8af27462417697b366abfd0d438295e0a8517e6"
     },
     "ICsprout55_SC9T_BASIC_LVT_gds": {
         "cargoLock": null,
         "cnb_sha256": null,
-        "date": null,
+        "date": "2026-12-28",
         "extract": null,
         "name": "ICsprout55_SC9T_BASIC_LVT_gds",
         "passthru": null,
@@ -51,12 +51,12 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_LVT_gds.tar.bz2"
         },
-        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
+        "version": "c8af27462417697b366abfd0d438295e0a8517e6"
     },
     "ICsprout55_SC9T_BASIC_LVT_liberty_nldm": {
         "cargoLock": null,
         "cnb_sha256": null,
-        "date": null,
+        "date": "2026-12-28",
         "extract": null,
         "name": "ICsprout55_SC9T_BASIC_LVT_liberty_nldm",
         "passthru": null,
@@ -69,12 +69,12 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_LVT_liberty_nldm.tar.bz2"
         },
-        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
+        "version": "c8af27462417697b366abfd0d438295e0a8517e6"
     },
     "ICsprout55_SC9T_BASIC_SVT_gds": {
         "cargoLock": null,
         "cnb_sha256": null,
-        "date": null,
+        "date": "2026-12-28",
         "extract": null,
         "name": "ICsprout55_SC9T_BASIC_SVT_gds",
         "passthru": null,
@@ -87,12 +87,12 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_SVT_gds.tar.bz2"
         },
-        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
+        "version": "c8af27462417697b366abfd0d438295e0a8517e6"
     },
     "ICsprout55_SC9T_BASIC_SVT_liberty_nldm": {
         "cargoLock": null,
         "cnb_sha256": null,
-        "date": null,
+        "date": "2026-12-28",
         "extract": null,
         "name": "ICsprout55_SC9T_BASIC_SVT_liberty_nldm",
         "passthru": null,
@@ -105,12 +105,12 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout55_SC9T_BASIC_SVT_liberty_nldm.tar.bz2"
         },
-        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
+        "version": "c8af27462417697b366abfd0d438295e0a8517e6"
     },
     "ICsprout_55LLULP1225_IO_0901_gds": {
         "cargoLock": null,
         "cnb_sha256": null,
-        "date": null,
+        "date": "2026-12-28",
         "extract": null,
         "name": "ICsprout_55LLULP1225_IO_0901_gds",
         "passthru": null,
@@ -123,7 +123,7 @@
             "type": "url",
             "url": "https://github.com/openecos-projects/icsprout55-pdk/releases/download/v2-2026.10.28/ICsprout_55LLULP1225_IO_0901_gds.tar.bz2"
         },
-        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
+        "version": "c8af27462417697b366abfd0d438295e0a8517e6"
     },
     "ecc": {
         "cargoLock": null,
@@ -133,15 +133,15 @@
         "name": "ecc",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "fb63d96bf83e999ace04c1d21c2e0767ab5452875651b7ccc5ddb9610c8180aa",
-        "size": 513976534,
+        "sha256_hex": "a1590f2112b6e49ec894237dec34a4aeb27edc981507713550864f62e23339ce",
+        "size": 519944016,
         "src": {
             "name": null,
-            "sha256": "sha256-+2PZa/g+mZrOBMHSHC4HZ6tUUodWUbfMxd25YQyBgKo=",
+            "sha256": "sha256-oVkPIRK25J7IlCN97DSkrrJ+3JgVB3E1UIZPYuIzOc4=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecc/releases/download/v0.1.0-alpha.12/ecc-cli-linux-x86_64.tar.gz"
+            "url": "https://github.com/openecos-projects/ecc/releases/download/v0.2.0-alpha.1/ecc-cli-linux-x86_64.tar.gz"
         },
-        "version": "v0.1.0-alpha.12"
+        "version": "v0.2.0-alpha.1"
     },
     "ecc-fe": {
         "cargoLock": null,
@@ -151,15 +151,15 @@
         "name": "ecc-fe",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "64fa3971dc080b8a0cfd7d5ebcca0096b5a0d5a24fa507dca09f227dbb8d4254",
-        "size": 24520337,
+        "sha256_hex": "1aff9914951d6fafca582026c7ff08e2b0ad9a0a751b476024899687470949b8",
+        "size": 26201109,
         "src": {
             "name": null,
-            "sha256": "sha256-ZPo5cdwIC4oM/X1evMoAlrWg1aJPpQfcoJ8ifbuNQlQ=",
+            "sha256": "sha256-Gv+ZFJUdb6/KWCAmx/8I4rCtmgp1G0dgJImWh0cJSbg=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-latest/ecc-fe-latest.tar.gz"
+            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-v0.2.0-alpha.1/ecc-fe-v0.2.0-alpha.1.tar.gz"
         },
-        "version": "latest"
+        "version": "v0.2.0-alpha.1"
     },
     "ecc-fe-cpu-rtl": {
         "cargoLock": null,
@@ -169,15 +169,15 @@
         "name": "ecc-fe-cpu-rtl",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "1f335eb39609f54b4138317940e490aaf763aa61ceb92cd872c628ebbe3f8a3d",
-        "size": 1527657,
+        "sha256_hex": "efeb0954859a6bc6b2696a0b315e863d78a99a33bd42811239c48cf996eb8a83",
+        "size": 1531659,
         "src": {
             "name": null,
-            "sha256": "sha256-HzNes5YJ9UtBODF5QOSQqvdjqmHOuSzYcsYo674/ij0=",
+            "sha256": "sha256-7+sJVIWaa8ayaWoLMV6GPXipmjO9QoESOcSM+ZbrioM=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-cpu-rtl-latest/ecc-fe-cpu-rtl-latest.tar.gz"
+            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-cpu-rtl-v0.2.0-alpha.1/ecc-fe-cpu-rtl-v0.2.0-alpha.1.tar.gz"
         },
-        "version": "latest"
+        "version": "v0.2.0-alpha.1"
     },
     "ecc-fe-difftest-ref": {
         "cargoLock": null,
@@ -187,15 +187,15 @@
         "name": "ecc-fe-difftest-ref",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "0b12c6fe612c643dce3eeedfd78e5f7a3eb042b261786bff1acbc2caa744e5c2",
-        "size": 20658928,
+        "sha256_hex": "544878eeb0d30a488cb02df15cef08a6f0bc11b780a331e2392430202f35c838",
+        "size": 20659328,
         "src": {
             "name": null,
-            "sha256": "sha256-CxLG/mEsZD3OPu7f145fej6wQrJheGv/GsvCyqdE5cI=",
+            "sha256": "sha256-VEh47rDTCkiMsC3xXO8IpvC8EbeAozHiOSQwIC81yDg=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-difftest-ref-latest/ecc-fe-difftest-ref-latest.tar.gz"
+            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-difftest-ref-v0.2.0-alpha.1/ecc-fe-difftest-ref-v0.2.0-alpha.1.tar.gz"
         },
-        "version": "latest"
+        "version": "v0.2.0-alpha.1"
     },
     "ecc-fe-examples": {
         "cargoLock": null,
@@ -205,15 +205,15 @@
         "name": "ecc-fe-examples",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "3ee512f204fb020ba33145648d28ed2f34a3ca27c02edb9a6979af4cdabf65a3",
-        "size": 11204,
+        "sha256_hex": "4866cc0a6bac477ab21cad40475fe5ed13e62d443757cd711bcf7e03fae421f4",
+        "size": 11217,
         "src": {
             "name": null,
-            "sha256": "sha256-PuUS8gT7AgujMUVkjSjtLzSjyifALtuaaXmvTNq/ZaM=",
+            "sha256": "sha256-SGbMCmusR3qyHK1AR1/l7RPmLUQ3V81xG89+A/rkIfQ=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-examples-latest/ecc-fe-examples-latest.tar.gz"
+            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-examples-v0.2.0-alpha.1/ecc-fe-examples-v0.2.0-alpha.1.tar.gz"
         },
-        "version": "latest"
+        "version": "v0.2.0-alpha.1"
     },
     "ecc-fe-soc-ysyx-am": {
         "cargoLock": null,
@@ -223,15 +223,15 @@
         "name": "ecc-fe-soc-ysyx-am",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "489258121d69e2ab5891c4d1ce84b8b9ed210056d0aee779df83e2fc2cb44966",
-        "size": 464785,
+        "sha256_hex": "d6c5838c428f09c3951dec94aca882c6329a4760b381517328294a283cca1df6",
+        "size": 467123,
         "src": {
             "name": null,
-            "sha256": "sha256-SJJYEh1p4qtYkcTRzoS4ue0hAFbQrud534Pi/Cy0SWY=",
+            "sha256": "sha256-1sWDjEKPCcOVHeyUrKiCxjKaR2CzgVFzKClKKDzKHfY=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-soc-ysyx-am-latest/ecc-fe-soc-ysyx-am-latest.tar.gz"
+            "url": "https://github.com/openecos-projects/ecos-resource-assets/releases/download/ecc-fe-soc-ysyx-am-v0.2.0-alpha.1/ecc-fe-soc-ysyx-am-v0.2.0-alpha.1.tar.gz"
         },
-        "version": "latest"
+        "version": "v0.2.0-alpha.1"
     },
     "ecos-agent": {
         "cargoLock": null,
@@ -241,33 +241,33 @@
         "name": "ecos-agent",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "3e1cf8c2fa72bcb91aec9eccfbbd36b68bfb5b7315d6b03bef1317a99f2b30fd",
-        "size": 11540819,
+        "sha256_hex": "a1bae2a46f57aaa136a006ef56b3cb9f8d45fe911b325e2c423455184664d8ff",
+        "size": 11691046,
         "src": {
             "name": null,
-            "sha256": "sha256-Phz4wvpyvLka7J7M+702tov7W3MV1rA77xMXqZ8rMP0=",
+            "sha256": "sha256-obripG9XqqE2oAbvVrPLn41F/pEbMl4sQjRVGEZk2P8=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecos-agent/releases/download/v0.1.0/ecos-agent-linux-x86_64.tar.gz"
+            "url": "https://github.com/openecos-projects/ecos-agent/releases/download/v0.2.0-alpha.1/ecos-agent-linux-x86_64.tar.gz"
         },
-        "version": "v0.1.0"
+        "version": "v0.2.0-alpha.1"
     },
     "icsprout55-base": {
         "cargoLock": null,
         "cnb_sha256": null,
-        "date": null,
+        "date": "2026-12-28",
         "extract": null,
         "name": "icsprout55-base",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "83c5ec04008b90c2c1ca942514891ab93887e5b281163b9bbfd121e361d979e9",
-        "size": 15596043,
+        "sha256_hex": "2d549709a695606cb82e591266c4c77829bb6ac8f96f07f821ff7ee124de98ac",
+        "size": 45942085,
         "src": {
-            "name": "icsprout55-pdk-525ac37736bc43223259d853e20314f5bf60fe33.tar.gz",
-            "sha256": "sha256-g8XsBACLkMLBypQlFIkauTiH5bKBFjubv9Eh42HZeek=",
+            "name": "icsprout55-pdk-c8af27462417697b366abfd0d438295e0a8517e6.tar.gz",
+            "sha256": "sha256-LVSXCaaVYGy4LlkSZsTHeCm7asj5bwf4If9+4STemKw=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/icsprout55-pdk/archive/525ac37736bc43223259d853e20314f5bf60fe33.tar.gz"
+            "url": "https://github.com/openecos-projects/icsprout55-pdk/archive/c8af27462417697b366abfd0d438295e0a8517e6.tar.gz"
         },
-        "version": "525ac37736bc43223259d853e20314f5bf60fe33"
+        "version": "c8af27462417697b366abfd0d438295e0a8517e6"
     },
     "kepler-formal": {
         "cargoLock": null,
@@ -331,15 +331,15 @@
         "name": "oss_cad_suite",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "c3ffafe1549d5bf321b85e6ac30b3bc6af0af72093d5f45117380bcc0645a8e2",
-        "size": 740836017,
+        "sha256_hex": "a6ccc6b96b2d985336a1061c78b2fd2bdd73e0f68690da17db88e00457881a11",
+        "size": 747842179,
         "src": {
             "name": null,
-            "sha256": "sha256-w/+v4VSdW/MhuF5qwws7xq8K9yCT1fRRFzgLzAZFqOI=",
+            "sha256": "sha256-pszGuWstmFM2oQYceLL9K91z4PaGkNoX24jgBFeIGhE=",
             "type": "url",
-            "url": "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-08-27/oss-cad-suite-linux-x64-20260827.tgz"
+            "url": "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-10-14/oss-cad-suite-linux-x64-20261014.tgz"
         },
-        "version": "2026-08-27"
+        "version": "2026-10-14"
     },
     "riscv-toolchain": {
         "cargoLock": null,
@@ -367,15 +367,15 @@
         "name": "sizer",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "d33a2167600711f35fb1dcef55983b0d669176988d8722ed8b22c03471dafee7",
-        "size": 85803792,
+        "sha256_hex": "592f9d1ac6759dd0027a9722a928076125ca9500a1b618190d4a290628da80d4",
+        "size": 86053242,
         "src": {
             "name": null,
-            "sha256": "sha256-0zohZ2AHEfNfsdzvVZg7DWaRdpiNhyLtiyLANHHa/uc=",
+            "sha256": "sha256-WS+dGsZ1ndACepciqSgHYSXKlQChthgZDUopBijagNQ=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecc-sizer/releases/download/v0.1.0-alpha/ecc-sizer-0.1.0-alpha-linux-x64.tar.gz"
+            "url": "https://github.com/openecos-projects/ecc-sizer/releases/download/v0.2.0-alpha.1/ecc-sizer-0.2.0-alpha.1-linux-x64.tar.gz"
         },
-        "version": "v0.1.0-alpha"
+        "version": "v0.2.0-alpha.1"
     },
     "slang": {
         "cargoLock": null,

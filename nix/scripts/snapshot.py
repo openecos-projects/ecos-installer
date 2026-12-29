@@ -6,12 +6,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from email.parser import BytesHeaderParser
 from pathlib import Path
 from urllib.error import HTTPError
 
 import pdk
 from envelope import digest, load, now, stamp
-from objects import check, fetch, freeze, hash_stream, tree_info
+from objects import check, fetch, freeze, hash_stream, relative, tree_info
 
 SLIM_TOOLS = Path(__file__).resolve().parents[2] / "tools/slim-yosys"
 BACKEND = ["ecc", "yosys", "ecc-sizer", "kepler-formal"]
@@ -99,6 +100,38 @@ def fetch_component(lock, work, config):
         expected["size"] = lock["size"]
     fetch_locked(lock, expected, path, config)
     return path
+
+
+def ecc_runtime_version(path, prefix="", fallback=None):
+    """Read the version reported by importlib.metadata.version("ecc") without running ECC."""
+    found = []
+    with tarfile.open(path, "r|*") as tar:
+        for member in tar:
+            name = relative(member.name, prefix)
+            if not re.fullmatch(r"(?:ecc/)?_internal/[^/]+\.dist-info/METADATA", name):
+                continue
+            if not member.isfile():
+                raise ValueError(f"non-regular distribution metadata: {name}")
+            if member.size > 1024 * 1024:
+                raise ValueError(f"oversized distribution metadata: {name}")
+            with tar.extractfile(member) as stream:
+                headers = BytesHeaderParser().parsebytes(stream.read())
+            if re.sub(r"[-_.]+", "-", headers.get("Name", "").strip()).lower() != "ecc":
+                continue
+            versions = headers.get_all("Version", [])
+            if len(versions) != 1:
+                raise ValueError(f"expected one ECC Version header in {name}")
+            version = versions[0]
+            if not version.strip() or "\r" in version or "\n" in version:
+                raise ValueError(f"invalid ECC Version header in {name}")
+            found.append(version.strip())
+    if len(found) > 1:
+        raise ValueError("ambiguous ECC dist-info metadata")
+    if found:
+        return found[0]
+    if fallback is not None:
+        return fallback
+    raise ValueError("missing ECC runtime version metadata")
 
 
 def nightly_file(assets, cid, work):
@@ -239,12 +272,14 @@ def compose(
             info = tools[cid]
             if info["fresh"]:
                 path, prefix = nightly_file(assets, cid, work)
-                runtime = assets / "ecc.runtime-version"
-                version = (
-                    runtime.read_text().strip()
-                    if cid == "ecc" and runtime.is_file()
-                    else info["version"]
-                )
+                version = info["version"]
+                if cid == "ecc":
+                    runtime = assets / "ecc.runtime-version"
+                    version = (
+                        runtime.read_text().strip()
+                        if runtime.is_file()
+                        else ecc_runtime_version(path, prefix, version)
+                    )
                 emit(cid, path, prefix, version, info["commit"])
             else:
                 if (
@@ -273,8 +308,10 @@ def compose(
                 continue
         prefix = lock.get("strip_prefix", "")
         prior = old.get(cid, {})
+        # A legacy ECC entry can match the registry label even when its runtime differs.
         if (
-            prior.get("archive_sha256") == lock["sha256"]
+            cid != "ecc"
+            and prior.get("archive_sha256") == lock["sha256"]
             and prior["strip_prefix"] == prefix
             and prior["version"] == version
             and prior["size"] == lock.get("size", prior["size"])
@@ -282,6 +319,8 @@ def compose(
             components[cid] = prior.copy()
             continue
         path = fetch_component(lock, work, config)
+        if cid == "ecc":
+            version = ecc_runtime_version(path, prefix, version)
         emit(cid, path, prefix, version, tools["ecc"]["commit"] if cid == "ecc" else None)
 
     profiles = pdk.PROFILES["pdk_profiles"]

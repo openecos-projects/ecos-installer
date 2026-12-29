@@ -4,9 +4,63 @@ Linux x86_64 的 ECC CLI 与 ECOS Studio 共用一个安装内核。当前处于
 
 ## 首次安装与升级
 
-**请勿运行公开的 `latest/ecc-installer.sh`。** 2026-12-23 核对的线上脚本会直接安装已停用的 PDK。请通过部署方获取可信的 `ecosup` 发布版，通过独立渠道核验签名或 SHA-256，并确认服务端已发布签名的 9T 快照。源码默认构建仅含开发根公钥。若没有可用的签名快照，请勿回退到旧脚本。
+**ECC `v0.2.0-alpha.1` 是首个支持 ICS55 9T（`ics55-v2`）的 Alpha 版本，也是当前安装基线。** 旧版 `v0.1.0-alpha.12` 发布时尚未支持 `ics55-v2`，无法激活 9T 快照。源码默认构建仅含开发根公钥。
 
-以下示例用 `jq` 检查 standard 档和磁盘空间，并固定本次解析到的快照摘要。私有镜像或 Nightly 的 `--mirror`、`--channel` 等选项需同时传给 `resolve` 和 `install`。
+### 快速安装
+
+签名 Alpha 快照和 `v0.2.0-alpha.1` 引导脚本发布后再使用快速安装。以下命令只下载一次脚本，确认 ECC 版本和 PDK 架构均匹配后才执行。
+
+```sh
+(
+  set -eu
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh -o "$installer"
+  grep -Fx 'ECC_VERSION="0.2.0-alpha.1"' "$installer" >/dev/null
+  grep -Fx 'PDK_SCHEMA="ics55-v2"' "$installer" >/dev/null
+  # Choose one:
+  sh "$installer" --mirror cn
+  # sh "$installer" --mirror global
+  # sh "$installer" --mirror cn --with-agent
+)
+```
+
+`latest/` 发布 `v0.2.0-alpha.1` 后，也可使用 `curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --mirror cn`（可改用 `--mirror global`，两者均可加 `--with-agent`），但 POSIX `sh` 可能掩盖管道中 `curl` 的失败，因此先下载到临时文件更安全。
+
+`ecc-installer.sh` 是轻量引导脚本。它下载 `v1/bootstrap/ecosup-linux-x86_64`，用同目录的 `.sha256` 文件校验 SHA-256。若已导出 `ECOSUP_SHA256`，则以该可信摘要为准。脚本将 `--mirror`、`--pdk-profile`、`--with-agent`、`--with-cpu-sim`、`--shared-pdk`、`--ecc-only`、`--ecos-home` 等参数转交给 `ecosup install`。`ecosup` 验签并安装快照后，脚本将 `ecosup` 和 `ecc` 包装器放入 `${XDG_BIN_HOME:-$HOME/.local/bin}`，启用相应工具时还会安装 `ecos-agent` 和 `ecc-fe` 包装器。请将该目录加入 `PATH`。
+
+### 校验 ecosup 并固定快照
+
+快速安装会先执行脚本，再校验二进制文件。如需在安装前严格核验 SHA-256、执行审计或禁止使用 `curl | sh`，请直接下载并校验 `ecosup-linux-x86_64`，再按下文用 `ecosup resolve` 和 `ecosup install --expected-snapshot "$digest"` 固定快照。[`ecosup-bootstrap`](https://github.com/openecos-projects/ecos-installer/releases/tag/ecosup-bootstrap) 是滚动更新的 GitHub Release，每次下载都要重新获取校验文件。
+
+| 来源 | 二进制文件 | SHA-256 |
+| --- | --- | --- |
+| 中国大陆（阿里云 OSS/CDN） | [ecosup-linux-x86_64](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64.sha256) |
+| 海外（GitHub Pages） | [ecosup-linux-x86_64](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64.sha256) |
+| GitHub Release | [ecosup-linux-x86_64](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64) | [.sha256](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64.sha256) |
+
+在空目录中执行，按需将 `base` 设为 `$cn`、`$global` 或 `$github`。建议取消 `sha256sum` 前两行的注释，通过两个独立来源交叉核对校验文件，例如 OSS 和 GitHub Release 或 Pages。从 GitHub 下载时请设 `other=$cn`。若结果不一致，请停止安装。
+
+```sh
+export PATH="${XDG_BIN_HOME:-$HOME/.local/bin}:$PATH"
+(
+  set -eu
+  cn=https://release.openecos.com/v1/bootstrap
+  global=https://openecos-projects.github.io/ecos-installer/v1/bootstrap
+  github=https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap
+  base=$cn
+  other=$github
+  curl -fsSLO "$base/ecosup-linux-x86_64"
+  curl -fsSLO "$base/ecosup-linux-x86_64.sha256"
+  grep -Eq '^[0-9a-f]{64}  ecosup-linux-x86_64$' ecosup-linux-x86_64.sha256
+  # curl -fsSL "$other/ecosup-linux-x86_64.sha256" -o second.sha256
+  # cmp ecosup-linux-x86_64.sha256 second.sha256
+  sha256sum -c ecosup-linux-x86_64.sha256
+  install -Dm755 ecosup-linux-x86_64 "${XDG_BIN_HOME:-$HOME/.local/bin}/ecosup"
+)
+```
+
+校验通过后，用 `jq` 检查 standard 档和磁盘空间，并固定本次解析到的快照摘要。私有镜像或 Nightly 的 `--mirror`、`--channel` 等选项需同时传给 `resolve` 和 `install`。
 
 ```sh
 (
@@ -15,7 +69,7 @@ Linux x86_64 的 ECC CLI 与 ECOS Studio 共用一个安装内核。当前处于
   digest=$(printf '%s\n' "$plan" | jq -er '
     select(.event == "plan" and .pdk_profile == "ics55-9t-standard" and .disk_ok)
     | .snapshot_digest')
-  ecosup install --profile cli --with-toolchain --pdk-profile standard --expected-snapshot "$digest"
+  ecosup install --expected-snapshot "$digest" --profile cli --with-toolchain --pdk-profile standard
   ecosup exec --profile cli -- ecc version --json
   ecosup exec --profile cli -- ecc pdk verify --profile standard --json
   ecosup doctor --verify-integrity
@@ -28,7 +82,7 @@ Linux x86_64 的 ECC CLI 与 ECOS Studio 共用一个安装内核。当前处于
 
 CLI 默认的 `backend_default` 不含 Agent 和前端。以下选项适用于 `resolve`、`fetch` 和 `install`，可以组合使用，均与 `--ecc-only` 互斥。
 
-- `ecosup install --with-agent` 选择 `studio_agent`，增装 ECOS Agent、ECC FE、Slang 和 Verilator，约 44 MiB。激活前会运行 `ecos-agent probe --json`，确认前后端均可用。失败时保留当前配置。
+- `ecosup install --with-agent` 选择 `studio_agent`，增装 ECOS Agent、ECC FE、Slang 和 Verilator，约 46 MiB。激活前会运行 `ecos-agent probe --json`，确认前后端均可用。失败时保留当前配置。
 - `--with-cpu-sim` 另外安装 `frontend_cpu_sim`，含 RISC-V 工具链、CPU RTL、SoC、差分测试参考和示例，约 537 MiB。
 
 `ecc_web` 部署使用 `nix build .#runner-manifest` 生成的独立 v1 清单，两个选项均不影响它。
@@ -39,7 +93,7 @@ CLI 默认的 `backend_default` 不含 Agent 和前端。以下选项适用于 `
 ecc() { ecosup exec --profile cli -- ecc "$@"; }
 ```
 
-如果使用自定义存储，请在后续终端也导出相同的 `ECOS_HOME`。部署方发布的新引导器可额外安装命令包装器，参见[发布手册](../docs/release-and-nightly.md)。
+如果使用自定义存储，请在后续终端也导出相同的 `ECOS_HOME`。引导脚本的发布流程参见[发布手册](../docs/release-and-nightly.md)。
 
 ## 分区下载与离线使用
 
@@ -116,16 +170,20 @@ ecosup install --pdk-profile standard --managed-pdk
 
 ## Studio、终端与回退
 
+[ECOS Studio `v0.2.0-alpha.1`](https://github.com/openecos-projects/ecos-studio/releases/tag/v0.2.0-alpha.1) 在 GitHub 上标为 **预发布版（prerelease）**。请直接打开该版本页，勿用 `/releases/latest`，后者仍指向旧版 `v0.1.0-alpha.9`。Linux x86_64 用户可下载 `ECOS-Studio_0.2.0-alpha.1_x86_64.AppImage` 或 `ECOS-Studio_0.2.0-alpha.1_amd64.deb`。
+
+Studio 内置 `ecosup`，默认与 CLI 共用 `~/.local/share/ecos`。自定义存储时，两端需使用相同的 XDG 目录或 `ECOS_HOME`。`cli` 和 `studio` 各自维护独立的活动指针，切换一端的版本不会改变另一端的选择。
+
 ```sh
 ecosup install --profile studio --seed ecc-sizer=/path/to/resources/binaries/sizer
 ecosup exec --profile studio -- ecc version --json
 ecosup pdk add extra --profile studio
 ecosup list --all
-ecosup install --channel nightly --version v0.1.0-nightly.20261215
+ecosup install --channel nightly --version v0.2.0-nightly.20261230
 ecosup install --channel alpha
 ```
 
-示例标签需替换为签名历史中存在的 `v<base>-nightly.<yyyymmdd>[.N]`。旧参数 `--nightly-tag <tag>` 等同于 `--channel nightly --version <tag>`。指定历史标签会解析该日完整工具链，不必回退通道版本。自检检查 `ecc version --json` 的版本、commit、CLI 协议、工作区及 PDK schema，并按所选套件运行 `ecc pdk verify` 与工具探测。任一步失败均保留旧 active。需要临时回退时用 `ecosup exec --snapshot <digest> -- ecc ...` 调用已安装环境。
+`v0.2.0-nightly.20261230` 和 `v0.2.0-nightly.20261230.2` 仅为示例。请从已验签的通道历史中选择实际存在的 `v<base>-nightly.<yyyymmdd>[.N]` 标签。旧参数 `--nightly-tag <tag>` 等同于 `--channel nightly --version <tag>`。指定历史标签会解析该日完整工具链，不必回退通道版本。自检检查 `ecc version --json` 的版本、commit、CLI 协议、工作区及 PDK schema，并按所选套件运行 `ecc pdk verify` 与工具探测。任一步失败均保留旧 active。需要临时回退时用 `ecosup exec --snapshot <digest> -- ecc ...` 调用已安装环境。
 
 CLI 和 Studio 共享不可变对象、文件树与视图。任一端先安装，另一端均可复用。Studio 内嵌种子可为目录或对应归档，通过树校验后复制到持久存储。终端 `ecc`、`ecos-ecc` 分别绑定 `cli`、`studio`。作业启动后记录 lease，固定 Snapshot 和环境变量，运行中升级不会改变子进程绑定。完整后端导出 `CHIPCOMPILER_ECC_SIZER_ROOT`、`CHIPCOMPILER_OSS_CAD_DIR`、`CHIPCOMPILER_KEPLER_FORMAL_ROOT`、`ECC_PDK_ROOT`、`CHIPCOMPILER_ICS55_PDK_ROOT`、`ECOS_SNAPSHOT_DIGEST` 和 `ECOS_PROFILE`。最小安装清除宿主机残留的工具路径。持久路径禁止使用 `.mount_*`。
 

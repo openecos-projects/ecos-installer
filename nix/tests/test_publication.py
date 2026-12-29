@@ -247,6 +247,56 @@ class Publication(unittest.TestCase):
             objects.hash_stream(io.BytesIO(first + b"x"))["chunk_sha256s"], [sha(first), sha(b"x")]
         )
 
+    def test_ecc_runtime_version_paths_and_fallback(self):
+        path = self.work / "ecc.tgz"
+        metadata = "ecc/_internal/ecc-0.2.0a1.dist-info/METADATA"
+        for prefix in ("", "bundle"):
+            with self.subTest(prefix=prefix):
+                member = (Path(prefix) / metadata).as_posix()
+                path.write_bytes(archive({member: b"Name: ECC  \r\nVersion: 0.2.0a1  \r\n"}))
+                self.assertEqual(snapshot.ecc_runtime_version(path, prefix), "0.2.0a1")
+
+        path.write_bytes(
+            archive(
+                {
+                    "_internal/ecc_tools_bin-1.dist-info/METADATA": b"Name: ecc-tools-bin\n",
+                    "other/_internal/ecc-1.dist-info/METADATA": b"Name: ecc\nVersion: 1\n",
+                }
+            )
+        )
+        self.assertEqual(snapshot.ecc_runtime_version(path, fallback="legacy"), "legacy")
+        with self.assertRaisesRegex(ValueError, "missing ECC runtime version metadata"):
+            snapshot.ecc_runtime_version(path)
+
+    def test_ecc_runtime_version_rejects_invalid_metadata_even_with_fallback(self):
+        path = self.work / "ecc.tgz"
+        member = "_internal/ecc-1.dist-info/METADATA"
+        for headers in (
+            b"",
+            b"Version:   \n",
+            b"Version: 1\r\n extra\r\n",
+            b"Version: 1\nVersion: 2\n",
+        ):
+            with self.subTest(headers=headers):
+                path.write_bytes(archive({member: b"Name: ecc\n" + headers}))
+                with self.assertRaises(ValueError):
+                    snapshot.ecc_runtime_version(path, fallback="legacy")
+
+        data = b"Name: ecc\nVersion: 1\n\n"
+        path.write_bytes(archive({member: data, "_internal/ecc-2.dist-info/METADATA": data}))
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            snapshot.ecc_runtime_version(path, fallback="legacy")
+        path.write_bytes(archive({member: data + b"x" * 1024**2}))
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            snapshot.ecc_runtime_version(path, fallback="legacy")
+        with tarfile.open(path, "w:gz") as tar:
+            link = tarfile.TarInfo(member)
+            link.type = tarfile.SYMTYPE
+            link.linkname = "elsewhere"
+            tar.addfile(link)
+        with self.assertRaisesRegex(ValueError, "non-regular"):
+            snapshot.ecc_runtime_version(path, fallback="legacy")
+
     def test_freeze_readback_and_regional_gate(self):
         self.assertIs(self.config["mirrors"]["cn-cnb"]["enabled"], False)
         self.assertEqual(objects.routes(self.config).keys(), {"cn-oss", "global-github"})
@@ -679,6 +729,75 @@ class Publication(unittest.TestCase):
             self.publish_fixture("alpha", slim_yosys=renamed)
         self.assertEqual(old, env.read_channel(self.site, "alpha", self.root))
         self.assertFalse(self.puts)
+
+    def compose_fixture(self, channel, registry, plan, licenses, previous=None):
+        with (
+            patch.object(objects, "transfer", self.transfer),
+            patch.object(objects, "fetch", self.fetch),
+            patch.object(snapshot, "fetch", self.fetch),
+            patch.object(pdk, "fetch", self.fetch),
+        ):
+            return snapshot.compose(
+                channel,
+                registry,
+                plan,
+                previous or {},
+                self.assets,
+                self.work,
+                self.config,
+                licenses,
+            )
+
+    def test_alpha_ecc_runtime_version_preserves_release_label(self):
+        registry, nightly, licenses = self.inputs()
+        label = "0.2.0-alpha.1"
+        plan = {
+            "tag": "v" + label,
+            "tools": {"ecc": {"commit": "a" * 40, "version": label}},
+            "oss": nightly["oss"],
+        }
+        ecc = next(tool for tool in registry["tools"] if tool["name"] == "ecc")["versions"][0]
+        ecc["version"] = label
+        lock = ecc["platforms"]["linux-x86_64"]
+        distributions = [("ecc_dreamplace", "1"), ("ecc", "0.2.0a1"), ("ecc_tools_bin", "2")]
+        data = archive(
+            {
+                f"./_internal/{name}-{version}.dist-info/METADATA": (
+                    f"Name: {name}\nVersion: {version}\n".encode()
+                )
+                for name, version in distributions
+            }
+        )
+        self.remote[lock["url"]] = data
+        lock.update(sha256=sha(data), size=len(data))
+        snap = self.compose_fixture("alpha", registry, plan, licenses)
+        self.assertEqual(plan["tag"], "v0.2.0-alpha.1")
+        self.assertEqual(plan["tools"]["ecc"]["version"], label)
+        self.assertEqual(snap["release_tag"], "v0.2.0-alpha.1")
+        self.assertEqual(snap["provenance"]["tools"]["ecc"]["version"], label)
+        self.assertEqual(snap["components"]["ecc"]["version"], "0.2.0a1")
+        self.assertEqual(snap["compatibility"]["ecc_version"], "0.2.0a1")
+
+        # Older snapshots used the registry label for the very same archive.
+        snap["components"]["ecc"]["version"] = label
+        snap["compatibility"]["ecc_version"] = label
+        rebuilt = self.compose_fixture("alpha", registry, plan, licenses, snap)
+        self.assertEqual(rebuilt["compatibility"]["ecc_version"], "0.2.0a1")
+
+    def test_nightly_ecc_runtime_version_prefers_ci_then_metadata(self):
+        registry, plan, licenses = self.inputs()
+        path = self.assets / snapshot.PATTERNS["ecc"]
+        data = archive({"_internal/ecc-1.dev1.dist-info/METADATA": b"Name: ecc\nVersion: 1.dev1\n"})
+        path.write_bytes(data)
+        Path(str(path) + ".sha256").write_text(sha(data))
+        for expected in ("1.dev1", "1.dev2"):
+            with self.subTest(expected=expected):
+                if expected == "1.dev2":
+                    (self.assets / "ecc.runtime-version").write_text("1.dev2\n")
+                snap = self.compose_fixture("nightly", registry, plan, licenses)
+                self.assertEqual(snap["components"]["ecc"]["version"], expected)
+                self.assertEqual(snap["compatibility"]["ecc_version"], expected)
+                self.assertEqual(snap["provenance"]["tools"]["ecc"]["version"], "1.0")
 
     def test_incremental_history_compat_and_alpha(self):
         registry, plan, licenses = self.inputs()
