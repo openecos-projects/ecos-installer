@@ -61,6 +61,7 @@ test -z "$FAIL"
             "--mirror=cn",
             "--nightly",
             "--with-toolchain",
+            "--managed-pdk",
             "--version",
             "v1",
             "--pdk-profile",
@@ -70,7 +71,7 @@ test -z "$FAIL"
     ));
     assert_eq!(
         fs::read_to_string(home.join("args")).unwrap(),
-        "install\n--mirror=cn\n--nightly\n--with-toolchain\n--version\nv1\n--pdk-profile\nlite\n"
+        "install\n--mirror=cn\n--nightly\n--with-toolchain\n--managed-pdk\n--version\nv1\n--pdk-profile\nlite\n"
     );
     let urls = fs::read_to_string(home.join("urls")).unwrap();
     assert!(!urls.contains("github"));

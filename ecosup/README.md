@@ -76,6 +76,36 @@ ecosup pdk import /srv/pdk/ics55
 ecosup install --shared-pdk /nfs/eda/ics55
 ```
 
+### 已有本地 PDK 免重复下载
+
+若本机或团队共享目录已有完整的 `ics55-v2` PDK（包括已解压对应档位 `.lib`/`.gds` 发布包的 `git clone` 检出目录），无需重复下载受管 PDK 归档，也不必预留 6–15 GiB 受管 PDK 冷装磁盘空间：
+
+```sh
+# 方式 1：安装时直接只读绑定外部目录
+ecosup install --shared-pdk /nfs/eda/ics55
+
+# 方式 2：先登记导入，再直接安装（PDK 下载量 0 B，且不触发 6 GiB / 15 GiB 冷装保底空间限制）
+ecosup pdk import /srv/pdk/ics55
+ecosup install
+
+# 方式 3：首次安装自动复用宿主机 ECC_PDK_ROOT（或 CHIPCOMPILER_ICS55_PDK_ROOT）
+ECC_PDK_ROOT=/srv/pdk/ics55 ecosup install
+
+# 强制忽略外部 PDK 复用，改用受管 PDK 下载（或从外部绑定切换到受管 PDK）
+ecosup install --managed-pdk
+ecosup install --pdk-profile standard --managed-pdk
+```
+
+非 `--ecc-only` 场景下的 PDK 解析优先级如下：
+
+1. **显式 `--shared-pdk <dir>`**：只读绑定外部目录（`pdk_source: "flag"`），校验失败直接报错退出，不静默回退下载。
+2. **显式 `--managed-pdk`**：强制安装受管 PDK（`pdk_source: "managed"`，与 `--shared-pdk`、`--ecc-only` 互斥）。
+3. **当前产品已有活动绑定**：升级时未传 `--pdk-profile` 会继续沿用既有外部 PDK（`pdk_source: "active"`）；若已绑定外部 PDK 时传入 `--pdk-profile` 但未加 `--managed-pdk`，会拦截提示以防误触发大体积下载。
+4. **首次安装（未传 `--pdk-profile` / `--managed-pdk`）自动复用**：先按时间优先复用 `state/installations/registry.json` 中最近有效的 `pdk import` 记录或同一 `ECOS_HOME` 下另一产品（`cli`/`studio`）活动中的外部 PDK（`pdk_source: "registry"`），再依次检查环境变量 `ECC_PDK_ROOT` → `CHIPCOMPILER_ICS55_PDK_ROOT`（`pdk_source: "env"`；设置 `ECOSUP_IGNORE_ENV_PDK=1` 可跳过环境变量发现）。若环境变量路径无效或为旧版 PDK，会输出警告并安全回退到受管 `standard`。
+5. **默认兜底**：安装受管 `ics55-9t-standard`（`pdk_source: "managed"`）。
+
+`plan` 事件新增可选字段 `pdk_ownership`、`pdk_root`、`pdk_source`（`flag|active|registry|env|managed|none`），可在下载前直接确认是否命中外部复用；使用外部 PDK 时磁盘预检仅按实际需下载/解压的工具链组件计算，不再强求 6 GiB / 15 GiB。外部目录校验会自动跳过顶层 `.git` 目录（或 worktree 指针文件），同时完整保持 `VERSION` 及全部 SHA-256 清单与软链安全校验。
+
 `pdk add lite|standard|extra|full|ccs` 针对当前产品的已安装 Snapshot 补层，保留已装高档位。`extra` 补齐到 full。仅有上游三包 NLDM 和四包 GDS 的旧快照映射到 full。
 
 受管视图、共享和导入目录均须含 `VERSION`（`ics55-v2`）。`ecosup` 按 `sha256/release-files.sha256` 逐一校验标准单元 NLDM 和 GDS 补包文件，含 CCS 文件时还需 `sha256/release-ccs-lib-files.sha256`。IO 时序库和器件模型随基础包提供。较早的 9T 快照可使用根目录的单一 `release-files.sha256`。混用两种布局或重复列出同一路径会导致校验失败。

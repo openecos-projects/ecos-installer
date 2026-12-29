@@ -256,17 +256,91 @@ pub fn pinned(cfg: &Config, id: &str) -> Result<Record> {
     store::read(&path).context("snapshot has not been installed")
 }
 
+pub fn is_external_ownership(ownership: &str) -> bool {
+    matches!(ownership, "imported" | "shared-readonly")
+}
+
+pub fn is_pdk_import_entry(entry: &Value) -> bool {
+    let Some(obj) = entry.as_object() else {
+        return false;
+    };
+    let is_import = obj.get("kind").and_then(Value::as_str) == Some("pdk_import")
+        || (obj.get("kind").is_none() && obj.get("snapshot_digest").is_none());
+    is_import
+        && obj
+            .get("ownership")
+            .and_then(Value::as_str)
+            .is_some_and(is_external_ownership)
+        && obj
+            .get("pdk_root")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+}
+
+fn load_registry_unlocked(cfg: &Config) -> Result<Value> {
+    let path = cfg.state.join("installations/registry.json");
+    if !path.try_exists()? {
+        return Ok(json!({"schema_version": 1, "entries": {}}));
+    }
+    let reg: Value = store::read(&path)
+        .with_context(|| format!("corrupt installation registry {}", path.display()))?;
+    ensure!(
+        reg.as_object()
+            .and_then(|obj| obj.get("entries"))
+            .and_then(Value::as_object)
+            .is_some(),
+        "corrupt installation registry {}: expected JSON object with 'entries' map",
+        path.display()
+    );
+    Ok(reg)
+}
+
+pub fn read_registry(cfg: &Config) -> Result<Value> {
+    let _guard = cfg.lock("registry")?;
+    load_registry_unlocked(cfg)
+}
+
 pub fn register(cfg: &Config, record: Value) -> Result<()> {
     let _guard = cfg.lock("registry")?;
     let path = cfg.state.join("installations/registry.json");
-    let mut reg: Value = if path.try_exists()? {
-        store::read(&path)?
-    } else {
-        json!({"schema_version":1,"entries":{}})
-    };
+    let mut reg = load_registry_unlocked(cfg)?;
     let id = crypto::hash(crypto::canonical(&record)?);
-    reg["entries"][id] = record;
+    let entries = reg
+        .get_mut("entries")
+        .and_then(Value::as_object_mut)
+        .with_context(|| format!("corrupt installation registry {}", path.display()))?;
+    entries.insert(id, record);
     store::write(&path, &reg)
+}
+
+pub fn register_pdk_import(cfg: &Config, root: &Path, ownership: &str) -> Result<Value> {
+    ensure!(
+        is_external_ownership(ownership),
+        "invalid external PDK ownership {ownership}"
+    );
+    let root_str = store::text(root)?;
+    let entry = json!({
+        "ok": true,
+        "kind": "pdk_import",
+        "pdk_root": root_str,
+        "ownership": ownership,
+        "updated_at": chrono::Utc::now(),
+    });
+    let _guard = cfg.lock("registry")?;
+    let path = cfg.state.join("installations/registry.json");
+    let mut reg = load_registry_unlocked(cfg)?;
+    let id = crypto::hash(crypto::canonical(&entry)?);
+    let entries = reg
+        .get_mut("entries")
+        .and_then(Value::as_object_mut)
+        .with_context(|| format!("corrupt installation registry {}", path.display()))?;
+    // Replace prior import registrations for the same canonical root to bound registry growth.
+    entries.retain(|_, v| {
+        !(is_pdk_import_entry(v) && v.get("pdk_root").and_then(Value::as_str) == Some(root_str))
+    });
+    entries.insert(id, entry.clone());
+    store::write(&path, &reg)?;
+    Ok(entry)
 }
 pub fn binding_id(r: &Record) -> Result<String> {
     Ok(crypto::hash(serde_json::to_vec(r)?))
