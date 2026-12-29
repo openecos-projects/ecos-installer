@@ -248,6 +248,8 @@ class Publication(unittest.TestCase):
         )
 
     def test_freeze_readback_and_regional_gate(self):
+        self.assertIs(self.config["mirrors"]["cn-cnb"]["enabled"], False)
+        self.assertEqual(objects.routes(self.config).keys(), {"cn-oss", "global-github"})
         path = self.work / "a.tar.gz"
         path.write_bytes(b"payload")
         entry = {
@@ -265,7 +267,7 @@ class Publication(unittest.TestCase):
                     objects.freeze(entry | {field: value}, self.config, path)
             self.assertFalse(self.puts)
             frozen = objects.freeze(entry, self.config, path)
-            self.assertEqual(len(self.puts), 3)
+            self.assertEqual(len(self.puts), 2)
             self.assertEqual(objects.freeze(entry, self.config), frozen)
             for mirror in frozen["mirrors"]:
                 url = mirror["url"]
@@ -273,6 +275,13 @@ class Publication(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     objects.freeze(entry, self.config, path)
                 self.remote[url] = b"payload"
+            self.config["mirrors"]["cn-cnb"]["enabled"] = True
+            self.assertEqual(
+                objects.routes(self.config).keys(), {"cn-cnb", "cn-oss", "global-github"}
+            )
+            self.assertEqual(len(objects.freeze(entry, self.config, path)["mirrors"]), 3)
+            self.assertEqual(len(self.puts), 3)
+            self.config["mirrors"]["cn-cnb"]["enabled"] = False
             self.config["mirrors"]["global-github"]["enabled"] = False
             with self.assertRaises(ValueError):
                 objects.freeze(entry, self.config, path)
@@ -296,10 +305,14 @@ class Publication(unittest.TestCase):
             with patch.object(objects, "fetch"):
                 return objects.freeze(item, self.config)
 
+        current = {"channel": "nightly", "components": {"a": obj(b"a")}}
+        self.assertEqual(objects.prune([current], self.config, quota=0, keep=0), [])
+        self.config["mirrors"]["cn-cnb"]["enabled"] = True
         a, b, c = obj(b"a"), obj(b"b"), obj(b"c")
+        self.config["mirrors"]["cn-cnb"]["enabled"] = False
         snaps = [
             {"channel": "alpha", "components": {"c": c}},
-            {"channel": "nightly", "components": {"a": a}},
+            current,
             {"channel": "nightly", "components": {"a": a, "b": b, "c": c}},
         ]
 
@@ -318,6 +331,24 @@ class Publication(unittest.TestCase):
             self.assertEqual(len(prune()), 1)
             transfer.assert_called_once()
             self.assertIn(sha(b"b"), transfer.call_args.args[1])
+
+    def test_prune_without_cnb_or_with_disabled_backup(self):
+        self.config["regions"]["cn"]["data_plane"].remove("cn-cnb")
+        cnb = self.config["mirrors"].pop("cn-cnb")
+        self.assertEqual(objects.prune([], self.config), [])
+        self.config["mirrors"]["cn-cnb"] = cnb
+        obj = {"archive_name": "a.tgz", "archive_sha256": sha(b"a"), "size": 1}
+        obj["mirrors"] = [
+            {"mirror_id": mid, "url": mirror["base_url"] + "/" + objects.object_key(mirror, obj)}
+            for mid, mirror in self.config["mirrors"].items()
+        ]
+        self.config["mirrors"]["global-github"]["enabled"] = False
+        self.config["regions"]["global"]["data_plane"].append("global-gh-pages")
+        snaps = [{"channel": "nightly", "components": {"a": obj}}]
+        with patch.object(objects, "fetch"), patch.object(objects, "transfer") as transfer:
+            with self.assertRaisesRegex(ValueError, "inactive historical backup"):
+                objects.prune(snaps, self.config, quota=0, keep=0, apply=True)
+            transfer.assert_not_called()
 
     def test_legacy_fixture_9t_and_per_source_hashes(self):
         fixture = runpy.run_path(str(NIX / "tests/installer-e2e.py"))
@@ -564,7 +595,7 @@ class Publication(unittest.TestCase):
         with tarfile.open(archive) as tar:
             self.assertNotIn("unused", tar.getnames())
             self.assertEqual(component["unpacked_size"], sum(m.size for m in tar if m.isfile()))
-        self.assertEqual(len(component["mirrors"]), 3)
+        self.assertEqual(len(component["mirrors"]), 2)
         for mirror in component["mirrors"]:
             self.assertTrue(mirror["url"].endswith(sha(data) + "/" + archive.name))
             self.assertEqual(self.remote[mirror["url"]], data)
@@ -703,7 +734,7 @@ class Publication(unittest.TestCase):
             plan["tools"]["ecc"].update(fresh=True, commit="c" * 40)
             plan["tag"] += ".2"
             updated = build(prior)
-            self.assertEqual(len(self.puts), 3)
+            self.assertEqual(len(self.puts), 2)
             for cid, obj in prior["components"].items():
                 if cid != "ecc":
                     self.assertEqual(updated["components"][cid], obj)

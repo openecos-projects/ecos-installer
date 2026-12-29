@@ -164,7 +164,12 @@ impl Server {
         store::write(&path.with_extension("part.json"),&json!({"archive_sha256":self.c.archive_sha256,"size":self.c.size,"content_encoding":"identity"})).unwrap();
     }
     fn fetch(&self) -> Result<()> {
-        downloader::fetch(&self.cfg, &mirror::Routes::local(), "ecc", &self.c)?;
+        downloader::fetch(
+            &self.cfg,
+            &mirror::Routes::with_cn_cnb_enabled(),
+            "ecc",
+            &self.c,
+        )?;
         assert!(store::valid_archive(
             &store::archive(&self.cfg, &self.c),
             &self.c
@@ -256,7 +261,10 @@ fn throttle_permission_missing_and_503_backoff_switch_and_stick() {
         }
         assert_eq!(s.requests().len(), if code == 503 { 4 } else { 2 });
         assert_eq!(
-            mirror::Routes::local().sources(&s.cfg, &s.c).unwrap()[0].mirror_id,
+            mirror::Routes::with_cn_cnb_enabled()
+                .sources(&s.cfg, &s.c)
+                .unwrap()[0]
+                .mirror_id,
             "cn-oss"
         );
     }
@@ -406,7 +414,8 @@ fn different_mirror_identity_never_appends_to_primary_bytes() {
     src.size = Some(7);
     src.strip_prefix = Some("alternate".into());
     s.seed(b"abc");
-    let (v, _) = downloader::fetch(&s.cfg, &mirror::Routes::local(), "ecc", &s.c).unwrap();
+    let (v, _) =
+        downloader::fetch(&s.cfg, &mirror::Routes::with_cn_cnb_enabled(), "ecc", &s.c).unwrap();
     assert!(!s.requests()[0].contains("range:"));
     assert_eq!(v.strip_prefix, "alternate");
     assert!(store::valid_archive(&store::archive(&s.cfg, &v), &v).unwrap());
@@ -428,7 +437,9 @@ fn bundled_release_object_paths() {
         ),
     ] {
         s.cfg.opt.mirror = region.into();
-        let sources = mirror::Routes::local().sources(&s.cfg, &s.c).unwrap();
+        let sources = mirror::Routes::with_cn_cnb_enabled()
+            .sources(&s.cfg, &s.c)
+            .unwrap();
         assert_eq!(
             sources[0].url,
             format!("{base}/sha256-{}/ecc.tar", s.c.archive_sha256)
