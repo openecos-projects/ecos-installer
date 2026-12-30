@@ -34,6 +34,7 @@ jobs:
     environment: v1-${{ inputs.channel == 'renew-alpha' && 'alpha' || inputs.channel || 'mirrors' }}
     outputs:
       changed: ${{ steps.save.outputs.changed }}
+      deploy: ${{ steps.save.outputs.deploy }}
     env:
       MODE: ${{ inputs.channel || 'mirrors' }}
     steps:
@@ -82,13 +83,6 @@ jobs:
           if [[ "$MODE" == alpha || "$MODE" == nightly ]]; then flags+=(--build-slim-yosys); fi
           if [[ "$MODE" == prune && "$PRUNE" != true ]]; then flags=(); fi
           python3 nix/scripts/publish.py "$MODE" --trust-root root.json --private "$key" --key-id "$KEY_ID" --quota-gib "$QUOTA_GIB" "${flags[@]}"
-      - name: Archive acceptance and compliance evidence
-        if: hashFiles('compliance/manifest.json') != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ inputs.channel }}-compliance
-          path: compliance/
-          if-no-files-found: error
       - name: Save the complete verified Pages history
         id: save
         working-directory: site
@@ -98,14 +92,34 @@ jobs:
             git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "Publish signed $MODE metadata"
             git push origin HEAD:gh-pages
             echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$MODE" == alpha ]]; then
+            # Redeploy alpha if gh-pages already has the commit. Unchanged nightly and prune runs skip Pages.
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-pages-artifact@v3
-        if: steps.save.outputs.changed == 'true'
+        if: steps.save.outputs.deploy == 'true'
         with:
           path: site
+      - name: Package acceptance and compliance evidence
+        id: compliance
+        if: always() && !cancelled()
+        run: |
+          if [[ -d compliance ]] && [[ -n "$(find compliance -mindepth 1 -print -quit)" ]]; then
+            mkdir -p compliance-archive
+            tar -czf "compliance-archive/${MODE}-compliance.tar.gz" -C compliance .
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Archive acceptance and compliance evidence
+        if: always() && !cancelled() && steps.compliance.outputs.ready == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.MODE }}-compliance
+          path: compliance-archive/${{ env.MODE }}-compliance.tar.gz
+          if-no-files-found: ignore
   pages:
     needs: publish
-    if: needs.publish.outputs.changed == 'true'
+    if: needs.publish.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     environment: github-pages
     steps:
