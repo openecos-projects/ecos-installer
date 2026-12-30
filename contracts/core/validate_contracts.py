@@ -38,7 +38,6 @@ PUBLIC_SLICE_REL_PATHS = [
     "mpc-user-kit/contracts/mpc-errors.v1.json",
     "ecos-agent/contracts/mcp-errors.v1.json",
     "ecos-studio/ecos/gui/contracts/desktop-errors.v1.json",
-    "ecos-studio/ecos/gui/contracts/viewer-errors.v1.json",
 ]
 
 COMMERCIAL_SLICE_REL_PATHS = [

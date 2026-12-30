@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo_revisions": {
-    "ecos-studio/ecc": "d5e7f8335886c8550f1f3c1406a29d847d0dd947",
+    "ecos-studio/ecc": "41dad4c430bc06ff1ffbea760768cd5250ea4ef6",
     "ecos-studio/ecc-fe": "3174d04b59bcea27d3714e02d3545945dbc57fc9",
     "mpc-user-kit": "fa997cf2e424f65fc85d6959a758d7dc314253d4",
-    "ecos-agent": "ecefcb8a7265c488eabfe12423cbab56cfbe6906",
-    "ecc_web": "2c1bad7e757154329fba513c5594567b182ca86b",
+    "ecos-agent": "2ca951660a25a56f75b08fa1f07a2652abcf48b5",
+    "ecc_web": "d8e531c67eca697bf7370e2d6a28131b782c8c0d",
     "ecos-factory": "6222269431134cbaeed00dc1dc58494bcea32c62",
-    "ecos-studio": "eff0cf3e1dc04bc47ad1a93881a7718bea92bd63"
+    "ecos-studio": "dcb583059d8eca6e753a922771c62ab0c74c5a9e"
   },
   "digests": {
     "ecc_web/contracts/ai-managed-errors.v1.json": "1b0f8e6cea009d3fac751dcb8fe1885b7233541b28f164d1268c06ec1e34760d",
@@ -16,7 +16,7 @@
     "ecc_web/contracts/quota-errors.v1.json": "7d83dd10e78d697cb3065e839592a4dd788c1c70741f82cc54cbdcad27b1e9b3",
     "ecos-agent/contracts/diagnostic-playbook-routing.v1.json": "54b996fe62465d3d73b77de709f794ff8ea8878679cf7821937ab0a835b2c946",
     "ecos-agent/contracts/mcp-errors.v1.json": "e65fd910f5363ef68faa5a0b1b1d23a2d89a4cab409df2ced12ad8116be18f12",
-    "ecos-agent/contracts/mcp_contract.v1.json": "e444bc7e7afae340ba9b748ba2251abc5965430e4c71424d22560a57b66be104",
+    "ecos-agent/contracts/mcp_contract.v1.json": "0d8061745d9d8b425758f76f04c4bb69d9a9833b9a82bf2d667a3d802d4c9f74",
     "ecos-factory/packages/eda-contract/errors.v1.json": "35301ebb0284e71a3b386b6d3dae87bc750b28fb060c186cf816b7a831efe253",
     "ecos-installer/contracts/core/domain-slice.v1.schema.json": "6c61dea64f214a33e68d67069e12848f2f0465658c80bed67f14a77626c80a24",
     "ecos-installer/contracts/core/error-envelope.v1.schema.json": "6a7ea74d9db9ffc79940b5da9da7840b4a95c450f45c76caa9f9de2691a16642",
@@ -25,11 +25,10 @@
     "ecos-installer/contracts/installer/errors.v1.json": "f755c87bd37904f007071f53cc47b8713e059100bb2915408c209635585bcbb0",
     "ecos-studio/ecc-fe/contracts/fe-errors.v1.json": "4637af19766b4d49910c7b8ef5e7ca3e8ba1944f99236c2a112de82319446966",
     "ecos-studio/ecc/chipcompiler/tools/ecc/tool.toml": "598ea845c36d008c94c700becc91c7169c2dedf9d7cfce65c2cb30d735a3a50f",
-    "ecos-studio/ecc/chipcompiler/tools/ecc_dreamplace/tool.toml": "1b2b95895b12b8f98f5b148844dfbece8f2b91f26ccae3754636a6adddfeea72",
-    "ecos-studio/ecc/chipcompiler/tools/ecc_sizer/tool.toml": "72efe5ad10e9a3ba73f0ca6884bcfbc20d6fd3fd7f948271c4b268c2d8e93e9a",
+    "ecos-studio/ecc/chipcompiler/tools/ecc_placeopt/tool.toml": "a6c9d83babaef027e8f8ac4df9fc896237b91508e505fe609fbba92ecc812c19",
     "ecos-studio/ecc/chipcompiler/tools/kepler_formal/tool.toml": "9bf56ecb5fae9d072b5f2de914912064af34e801f5e68e4a61f943fd1c6db7ba",
     "ecos-studio/ecc/chipcompiler/tools/klayout_tool/tool.toml": "d509c78bd4bf4d49f2a680ac4f951b12c07f9dd7572f53d171c97f128cdc9103",
-    "ecos-studio/ecc/chipcompiler/tools/tool-index.v1.json": "dbeec9e32b7906311e0c7cd4e1048bdc600be2ccb36743b54e3b5f2ce8c32853",
+    "ecos-studio/ecc/chipcompiler/tools/tool-index.v1.json": "7abb1c435c8e92534cd53d3775ec6ed44e1c048f4d4632f6b1cef26da4d3d10b",
     "ecos-studio/ecc/chipcompiler/tools/yosys/tool.toml": "dae0ae249850208f3aed56434005caff352393113ba253a4e695ca573f869426",
     "ecos-studio/ecc/contracts/artifact-manifest.v1.schema.json": "376db0ea01fe09441cab4ca8b92cfd5b263f5788c34878823b379eb300422ae8",
     "ecos-studio/ecc/contracts/diagnostic.v2.schema.json": "5d86ec50d5167b17c2e4b8672f419ff680eeb1dc7fad963fb883b99db2a28806",
@@ -41,7 +40,6 @@
     "ecos-studio/ecc/contracts/tool-manifest.v1.schema.json": "86bbe3628f76c74e917907e812e3c889f433fada0cdbd1247608570486383af0",
     "ecos-studio/ecc/contracts/tool-result.v1.schema.json": "f38954fb4a1dc0924ac9f1977ea137f6ad02f5ab0c097c62303c9bd5b76e9e6f",
     "ecos-studio/ecos/gui/contracts/desktop-errors.v1.json": "ab1e3b4af666c68e3c9d825cf685676e9692043bf820b7d03b68383073886bbe",
-    "ecos-studio/ecos/gui/contracts/viewer-errors.v1.json": "35b91a0cf42449862d3ef55bfb6fe3445129163e618670d21ba3e46259860b57",
     "mpc-user-kit/contracts/mpc-errors.v1.json": "f99b3e2f654ad77d24dbbbc038286862c80075f58a4e1d40e0bca62462e39d39"
   }
 }
