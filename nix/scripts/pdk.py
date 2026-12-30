@@ -1,10 +1,11 @@
-"""Freeze the exact 9T base and build mutually exclusive Snapshot layers from locked archives."""
+"""Freeze the 9T base and build mutually exclusive Snapshot layers from locked archives."""
 
 import bz2
 import concurrent.futures
 import gzip
 import hashlib
 import os
+import posixpath
 import re
 import tarfile
 from contextlib import ExitStack, contextmanager
@@ -18,6 +19,12 @@ BASE = "pdk_pkg:icsprout55-base"
 PREFIX = "pdk_pkg:ics55-9t-"
 CORE = {"ss_v1p08_125c", "tt_v1p2_25c", "ff_v1p32_-40c"}
 STA = {"ss_v1p08_-40c", "ff_v1p32_125c"}
+# Match ecosup's verify_managed_file exceptions for the base tree.
+ALLOWED_UNLISTED_BASE_LIB_PREFIXES = (
+    "IP/IO/liberty/",
+    "model/hspice/",
+    "model/spectre/",
+)
 
 
 def checksums(data):
@@ -95,6 +102,92 @@ def pack(path):
         yield tar
 
 
+def _is_community(rel):
+    return rel == "community" or rel.startswith("community/")
+
+
+def _validate_base_payload(rel, digest, files):
+    if not rel.endswith((".lib", ".gds")):
+        return
+    if rel in files:
+        if digest != files[rel]:
+            raise ValueError(f"PDK base file SHA mismatch: {rel}")
+    elif rel.endswith(".lib") and rel.startswith(ALLOWED_UNLISTED_BASE_LIB_PREFIXES):
+        return
+    else:
+        raise ValueError(f"unlisted PDK base payload: {rel}")
+
+
+def prepare_base(src, strip_prefix, files, dst):
+    has_community = False
+    regular_shas = {}
+    hardlinks = []
+    with tarfile.open(src, "r|*") as tar:
+        for member in tar:
+            rel = relative(member.name, strip_prefix)
+            if rel == "." and member.isdir():
+                continue
+            if _is_community(rel):
+                has_community = True
+                continue
+            if member.isfile():
+                sha = hashlib.sha256()
+                with tar.extractfile(member) as stream:
+                    while block := stream.read(1024**2):
+                        sha.update(block)
+                digest = sha.hexdigest()
+                regular_shas[rel] = digest
+                _validate_base_payload(rel, digest, files)
+            elif member.isdir():
+                continue
+            elif member.islnk():
+                target = relative(member.linkname, strip_prefix)
+                if _is_community(target):
+                    raise ValueError(f"PDK base hardlink targets community: {rel}")
+                hardlinks.append((rel, target))
+            elif member.issym():
+                target = relative(
+                    posixpath.normpath(posixpath.join(posixpath.dirname(rel), member.linkname)), ""
+                )
+                if _is_community(target):
+                    raise ValueError(f"PDK base symlink targets community: {rel}")
+            else:
+                raise ValueError(f"unsupported PDK base member {rel}")
+
+    # ecosup expands hardlinks as regular files, even when the target appears later.
+    for rel, target in hardlinks:
+        if target not in regular_shas:
+            raise ValueError(f"invalid PDK base hardlink: {rel}")
+        _validate_base_payload(rel, regular_shas[target], files)
+
+    if not has_community:
+        src.replace(dst)
+        return
+
+    try:
+        with tarfile.open(src, "r|*") as tin, pack(dst) as tout:
+            for member in tin:
+                rel = relative(member.name, strip_prefix)
+                if (rel == "." and member.isdir()) or _is_community(rel):
+                    continue
+                info = tarfile.TarInfo(f"{strip_prefix}/{rel}" if strip_prefix else rel)
+                info.type = member.type
+                info.mode = member.mode
+                info.mtime = 0
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                if member.isfile():
+                    info.size = member.size
+                    tout.addfile(info, tin.extractfile(member))
+                else:
+                    if member.issym() or member.islnk():
+                        info.linkname = member.linkname
+                    tout.addfile(info)
+    except BaseException:
+        dst.unlink(missing_ok=True)
+        raise
+
+
 class VerifiedReader:
     def __init__(self, file):
         self.file = file
@@ -131,8 +224,13 @@ def build(registry, work, emit):
     commit = version["version"]
     base = version["platforms"]["all-platform"]
     path = work / f"icsprout55-pdk-{commit}.tar.gz"
-    fetch(base["url"], {"archive_sha256": base["sha256"], "size": base["size"]}, path)
-    assets, files = base_files(path, base["strip_prefix"])
+    raw_base = work / f"raw-icsprout55-pdk-{commit}.tar.gz"
+    fetch(base["url"], {"archive_sha256": base["sha256"], "size": base["size"]}, raw_base)
+    try:
+        assets, files = base_files(raw_base, base["strip_prefix"])
+        prepare_base(raw_base, base["strip_prefix"], files, path)
+    finally:
+        raw_base.unlink(missing_ok=True)
     emit(BASE, path, base["strip_prefix"], commit, commit)
     packages = base["packages"]
     # The seven legacy packages share a release directory with the nine CCS archives.
