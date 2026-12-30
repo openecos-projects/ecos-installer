@@ -222,13 +222,6 @@ def promote(site, files, config):
         with path.open("rb") as src:
             expected = hash_stream(src)
         url = f"{base}/{key}"
-        if key.startswith("v1/snapshots/"):
-            try:
-                fetch(url, expected)
-                continue
-            except HTTPError as exc:
-                if exc.code != 404:
-                    raise
         transfer("cn-oss", key, path)
         fetch(url, expected)
 

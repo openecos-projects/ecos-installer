@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 
 import pdk
 from envelope import digest, load, now, stamp
-from objects import check, fetch, freeze, hash_stream, relative, tree_info
+from objects import check, exists, fetch, freeze, hash_stream, relative, tree_info
 
 SLIM_TOOLS = Path(__file__).resolve().parents[2] / "tools/slim-yosys"
 BACKEND = ["ecc", "yosys", "ecc-sizer", "kepler-formal"]
@@ -84,12 +84,15 @@ def fetch_locked(lock, expected, path, config):
     # closed on any digest mismatch.
     if "latest" in path.name:
         base = config["mirrors"]["cn-oss"]["base_url"].rstrip("/")
-        for prefix in ("v1/objects/sha256", "tools/assets"):
-            try:
-                return fetch(f"{base}/{prefix}/{lock['sha256']}/{path.name}", expected, path)
-            except HTTPError as exc:
-                if exc.code != 404:
-                    raise
+        key = f"{lock['sha256']}/{path.name}"
+        v1_key = f"v1/objects/sha256/{key}"
+        if exists("cn-oss", v1_key):
+            return fetch(f"{base}/{v1_key}", expected, path)
+        try:
+            return fetch(f"{base}/tools/assets/{key}", expected, path)
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
     return fetch(lock["url"], expected, path)
 
 

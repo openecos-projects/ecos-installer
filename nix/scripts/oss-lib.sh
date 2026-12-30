@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Shared Aliyun OSS REST helpers. Not executed directly: nix/modules/*.nix
 # inlines this file into the publish-* shell apps via builtins.readFile.
 # Requires OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET / OSS_BUCKET /
@@ -6,7 +7,7 @@
 sign() {
   local method="$1" key="$2" content_type="${3:-}" oss_header="${4:-}"
   local date
-  date="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')"
+  date="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')" || return 1
   local canonical
   # OSS StringToSign is VERB, Content-MD5, Content-Type, Date (one \n each,
   # empty values included), then CanonicalizedOSSHeaders and the resource.
@@ -17,8 +18,29 @@ ${date}
 ${oss_header:+${oss_header}
 }/${OSS_BUCKET}/${key}"
   local sig
-  sig="$(printf '%s' "$canonical" | openssl dgst -sha1 -hmac "$OSS_ACCESS_KEY_SECRET" -binary | base64)"
+  sig="$(printf '%s' "$canonical" | openssl dgst -sha1 -hmac "$OSS_ACCESS_KEY_SECRET" -binary | base64)" || return 1
   printf '%s\n%s\n' "$date" "OSS ${OSS_ACCESS_KEY_ID}:${sig}"
+}
+
+object_exists() {
+  local key="$1" signed date auth status
+  signed="$(sign HEAD "$key" "" "")" || return 2
+  date="${signed%%$'\n'*}"
+  auth="${signed#*$'\n'}"
+  if ! status="$(curl -sS --head --output /dev/null --write-out '%{http_code}' \
+    -H "Date: $date" -H "Authorization: $auth" \
+    "https://${OSS_BUCKET}.${OSS_ENDPOINT}/${key}")"; then
+    echo "OSS HEAD failed for $key" >&2
+    return 2
+  fi
+  case "$status" in
+  200) return 0 ;;
+  404) return 1 ;;
+  *)
+    echo "OSS HEAD returned HTTP $status for $key" >&2
+    return 2
+    ;;
+  esac
 }
 
 put_object() {

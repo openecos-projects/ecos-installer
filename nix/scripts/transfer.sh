@@ -1,18 +1,34 @@
 #!/usr/bin/env bash
-# Only authenticated writes. The caller verifies every object via anonymous HTTPS.
+# Authenticated transfers. The caller verifies every object via anonymous HTTPS.
 set -euo pipefail
 # shellcheck source=/dev/null
 source "$(dirname "$0")/oss-lib.sh"
+
+put_immutable() {
+  local key="$1" file="$2" content_type="$3" rc=0
+  object_exists "$key" || rc=$?
+  case "$rc" in
+  0) return 0 ;;
+  1) put_object "$key" "$file" "$content_type" 'public, max-age=31536000, immutable' 1 ;;
+  *) return "$rc" ;;
+  esac
+}
+
 provider="$1" key="$2" file="${3:-}"
 case "$provider" in
 cn-oss)
   case "$key" in
   v1/bootstrap/*.sha256) put_object "$key" "$file" text/plain no-cache 0 ;;
   v1/bootstrap/*) put_object "$key" "$file" application/octet-stream no-cache 0 ;;
-  v1/objects/*) put_object "$key" "$file" application/octet-stream 'public, max-age=31536000, immutable' 1 ;;
-  v1/snapshots/*) put_object "$key" "$file" application/json 'public, max-age=31536000, immutable' 1 ;;
+  v1/objects/*) put_immutable "$key" "$file" application/octet-stream ;;
+  v1/snapshots/*) put_immutable "$key" "$file" application/json ;;
   *) put_object "$key" "$file" application/json no-cache 0 ;;
   esac
+  ;;
+cn-oss-exists)
+  rc=0
+  object_exists "$key" || rc=$?
+  exit "$rc"
   ;;
 global-github)
   tag="${key%%/*}"

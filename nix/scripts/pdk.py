@@ -1,7 +1,10 @@
 """Freeze the exact 9T base and build mutually exclusive Snapshot layers from locked archives."""
 
+import bz2
+import concurrent.futures
 import gzip
 import hashlib
+import os
 import re
 import tarfile
 from contextlib import ExitStack, contextmanager
@@ -78,7 +81,10 @@ def layer(path):
 @contextmanager
 def pack(path):
     if path.suffix == ".bz2":
-        with tarfile.open(path, "w|bz2") as tar:
+        with (
+            bz2.BZ2File(path, "wb", compresslevel=1) as compressed,
+            tarfile.open(fileobj=compressed, mode="w|") as tar,
+        ):
             yield tar
         return
     with (
@@ -111,7 +117,10 @@ def split_package(src, dest, expected, seen, outputs):
             reader = VerifiedReader(tar.extractfile(member))
             info = tarfile.TarInfo(path)
             info.size = member.size
-            outputs[layer(path)].addfile(info, reader)
+            target = layer(path)
+            if target not in outputs:
+                raise ValueError(f"unexpected PDK layer {target} for {path}")
+            outputs[target].addfile(info, reader)
             if reader.sha.hexdigest() != expected[path]:
                 raise ValueError(f"PDK file SHA mismatch: {path}")
             seen.add(path)
@@ -127,12 +136,17 @@ def build(registry, work, emit):
     emit(BASE, path, base["strip_prefix"], commit, commit)
     packages = base["packages"]
     # The seven legacy packages share a release directory with the nine CCS archives.
+    legacy_inputs = {p["path"]: p for p in packages}
+    if len(legacy_inputs) != 7:
+        raise ValueError("incomplete 9T archive set")
     release = packages[0]["url"].rsplit("/", 1)[0]
-    inputs = {p["path"]: p for p in packages}
+    inputs = legacy_inputs.copy()
+    ccs_inputs = {}
     for cid in PROFILES["pdk_profiles"]["ics55-9t-ccs"]:
         vt, speed = cid.split("-")[-2:]
         stem = f"ICsprout55_SC9T_BASIC_{vt.upper()}"
         name = f"{stem}_liberty_ccs_{speed}.tar.bz2"
+        ccs_inputs[f"ccs-{vt}-{speed}"] = name
         inputs[name] = {
             "url": f"{release}/{name}",
             "sha256": assets[name],
@@ -140,30 +154,64 @@ def build(registry, work, emit):
         }
     if len(inputs) != 16:
         raise ValueError("incomplete 9T archive set")
-    seen = set()
+    for name, pkg in sorted(inputs.items()):
+        if assets[name] != pkg["sha256"]:
+            raise ValueError(f"wrong PDK package lock {name}")
     wanted = {p for p in files if p.endswith((".gds", ".lib"))}
     names = {layer(p) for p in wanted}
-    for name, n in (("gds", 5), ("nldm-core", 9), ("nldm-sta", 6), ("nldm-extra", 33)):
+    legacy_layers = {"gds": 5, "nldm-core": 9, "nldm-sta": 6, "nldm-extra": 33}
+    for name, n in legacy_layers.items():
         if sum(layer(p) == name for p in wanted) != n:
             raise ValueError(f"wrong {name} coverage")
+    if names != legacy_layers.keys() | ccs_inputs.keys():
+        raise ValueError("incomplete PDK release-files coverage")
     # The 33 extra corners exceed 450 MB at gzip level 3. Keep the
     # upstream compression for the larger, opt-in data layers.
     paths = {}
     for name in names:
         suffix = "bz2" if name == "nldm-extra" or name.startswith("ccs-") else "gz"
         paths[name] = work / f"ics55-9t-{name}.tar.{suffix}"
-    with ExitStack() as stack:
-        outputs = {name: stack.enter_context(pack(path)) for name, path in paths.items()}
-        for name, pkg in sorted(inputs.items()):
-            if assets[name] != pkg["sha256"]:
-                raise ValueError(f"wrong PDK package lock {name}")
-            source = work / "input.tar.bz2"
-            lock = {"archive_sha256": assets[name]}
-            if "size" in pkg:
-                lock["size"] = pkg["size"]
-            fetch(pkg["url"], lock, source)
-            split_package(source, pkg["dest"], files, seen, outputs)
-            source.unlink()
+
+    def pack_task(task):
+        task_seen = set()
+        source = work / f"input-{task}.tar.bz2"
+        if task == "legacy":
+            layers = legacy_layers
+            batch = sorted(legacy_inputs.items())
+        else:
+            layers = [task]
+            name = ccs_inputs[task]
+            batch = [(name, inputs[name])]
+        with ExitStack() as stack:
+            outputs = {name: stack.enter_context(pack(paths[name])) for name in layers}
+            for name, pkg in batch:
+                lock = {"archive_sha256": assets[name]}
+                if "size" in pkg:
+                    lock["size"] = pkg["size"]
+                try:
+                    fetch(pkg["url"], lock, source)
+                    split_package(source, pkg["dest"], files, task_seen, outputs)
+                finally:
+                    source.unlink(missing_ok=True)
+        return task_seen
+
+    # Start the six largest CCS archives first, then legacy and the smaller tt archives.
+    tasks = sorted(name for name in ccs_inputs if name.endswith(("-ss", "-ff")))
+    tasks.append("legacy")
+    tasks.extend(sorted(name for name in ccs_inputs if name.endswith("-tt")))
+    seen = set()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        futures = [pool.submit(pack_task, task) for task in tasks]
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                task_seen = future.result()
+                if overlap := seen & task_seen:
+                    raise ValueError(f"duplicate PDK member {min(overlap)}")
+                seen.update(task_seen)
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
     if seen != wanted:
         raise ValueError("incomplete PDK release-files coverage")
     for name, path in sorted(paths.items()):
