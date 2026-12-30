@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -21,7 +22,7 @@ from envelope import (
     verify,
     write,
 )
-from objects import fetch, freeze, hash_stream, prune, routes, transfer
+from objects import fetch, freeze, hash_stream, prune, readback, routes, transfer
 from snapshot import alpha_plan, compose, prepare_slim, suite_lock
 
 GATES = (
@@ -222,8 +223,9 @@ def promote(site, files, config):
         with path.open("rb") as src:
             expected = hash_stream(src)
         url = f"{base}/{key}"
+        print(f"Promoting {key} on cn-oss", file=sys.stderr, flush=True)
         transfer("cn-oss", key, path)
-        fetch(url, expected)
+        readback(url, expected, fetcher=fetch)
 
 
 def publish(

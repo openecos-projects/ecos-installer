@@ -32,11 +32,49 @@ cn-oss-exists)
   ;;
 global-github)
   tag="${key%%/*}"
+  asset="${key#*/}"
+  if [[ -z $tag || -z $asset || $asset == "$key" || $asset == */* ]]; then
+    echo "Invalid GitHub release key: $key" >&2
+    exit 1
+  fi
   repo="${GITHUB_REPOSITORY:?}"
-  if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+  if assets_json="$(gh release view "$tag" --repo "$repo" --json assets 2>&1)"; then
+    starter_urls="$(python3 -c '
+import json
+import re
+import sys
+
+asset, repo = sys.argv[1:]
+assets = json.load(sys.stdin).get("assets") or []
+matches = [a for a in assets if isinstance(a, dict) and a.get("name") == asset]
+if any(a.get("state", "uploaded") == "uploaded" for a in matches):
+    print("uploaded")
+    sys.exit(0)
+
+prefix = f"https://api.github.com/repos/{repo}/releases/assets/"
+for match in matches:
+    url = match.get("apiUrl")
+    if (match.get("state") != "starter" or not isinstance(url, str)
+            or not re.fullmatch(re.escape(prefix) + r"[0-9]+", url)):
+        sys.exit(f"Refusing to delete GitHub asset {asset}: unexpected state or invalid apiUrl")
+print("\n".join(a["apiUrl"] for a in matches))
+' "$asset" "$repo" <<<"$assets_json")"
+    if [[ $starter_urls == uploaded ]]; then
+      echo "GitHub asset $key already uploaded, verifying by readback" >&2
+      exit 0
+    fi
+    if [[ -n $starter_urls ]]; then
+      while IFS= read -r api_url; do
+        echo "Deleting incomplete GitHub asset $key ($api_url)" >&2
+        gh api -X DELETE "$api_url"
+      done <<<"$starter_urls"
+    fi
     gh release upload "$tag" --repo "$repo" "$file"
-  else
+  elif [[ $assets_json == *"release not found"* || $assets_json == *"HTTP 404"* || $assets_json == *"Not Found"* ]]; then
     gh release create "$tag" --repo "$repo" --target "${GITHUB_SHA:?}" --prerelease --title "$tag" --notes "Immutable ECOS component" "$file"
+  else
+    printf '%s\n' "$assets_json" >&2
+    exit 1
   fi
   ;;
 cn-cnb)
