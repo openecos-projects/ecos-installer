@@ -215,6 +215,7 @@ class FetchRetries(unittest.TestCase):
                 self.sleep.assert_called_once_with(1)
 
     def test_readback_has_one_retry_budget(self):
+        delays = (1, 2, 4, 8, 15, 20, 30, 30, 30)
         for code in (404, 522):
             with self.subTest(code=code):
                 self.request.reset_mock()
@@ -223,10 +224,8 @@ class FetchRetries(unittest.TestCase):
                 with self.assertRaises(HTTPError) as error:
                     objects.readback(self.url, self.expected)
                 self.assertEqual(error.exception.code, code)
-                self.assertEqual(self.request.call_count, 8)
-                self.assertEqual(
-                    self.sleep.call_args_list, [call(d) for d in (1, 2, 4, 8, 15, 20, 30)]
-                )
+                self.assertEqual(self.request.call_count, 10)
+                self.assertEqual(self.sleep.call_args_list, [call(d) for d in delays])
 
     def test_readback_injected_fetcher_and_sleep(self):
         fetch = Mock(side_effect=[URLError("offline"), self.expected])
@@ -718,6 +717,8 @@ class Publication(unittest.TestCase):
         if mid == "cn-oss":
             if key.startswith(("v1/objects/", "v1/snapshots/")) and url in self.remote:
                 return
+        elif mid == "global-github" and url in self.remote:
+            return
         else:
             self.assertNotIn(url, self.remote)
         self.puts.append((mid, key))
@@ -842,7 +843,7 @@ class Publication(unittest.TestCase):
                 ):
                     frozen = objects.freeze(entry, self.config, path)
                     transfer.assert_called_once_with(mid, key, path)
-                    self.assertEqual(get.call_count, 4 if mid == "global-github" else 3)
+                    self.assertEqual(get.call_count, 3)
                     self.assertEqual(attempts, [url] * 3)
                     self.assertEqual(sleep.call_args_list, [call(1), call(2)])
                     self.assertEqual(frozen["mirrors"], [{"mirror_id": mid, "url": url}])
@@ -850,45 +851,56 @@ class Publication(unittest.TestCase):
                     del self.remote[url]
                     sleep.reset_mock()
                     get.reset_mock()
+                    transfer.reset_mock()
                     with self.assertRaises(HTTPError) as error:
                         objects.freeze(entry, self.config)
                     self.assertEqual(error.exception.code, 404)
                     get.assert_called_once_with(url, entry)
                     sleep.assert_not_called()
-                    transfer.assert_called_once()
+                    transfer.assert_not_called()
 
-    def test_freeze_transfers_before_oss_readback(self):
+    def test_freeze_transfers_before_readback(self):
         path = self.work / "tool.tar.gz"
         path.write_bytes(b"payload")
         entry = {"archive_name": path.name, **objects.hash_stream(io.BytesIO(b"payload"))}
-        key = objects.object_key(self.config["mirrors"]["cn-oss"], entry)
-        url = f"https://release.openecos.com/{key}"
+        oss = self.config["mirrors"]["cn-oss"]
+        github = self.config["mirrors"]["global-github"]
+        oss_key = objects.object_key(oss, entry)
+        github_key = objects.object_key(github, entry)
+        oss_url = f"{oss['base_url']}/{oss_key}"
+        github_url = f"{github['base_url']}/{github_key}"
+        expected = [
+            call.transfer("cn-oss", oss_key, path),
+            call.fetch(oss_url, entry),
+            call.transfer("global-github", github_key, path),
+            call.fetch(github_url, entry),
+        ]
         events = Mock()
         events.fetch.side_effect = self.fetch
         events.transfer.side_effect = self.transfer
         with (
             patch.object(objects, "fetch", events.fetch),
             patch.object(objects, "transfer", events.transfer),
+            patch.object(objects, "sleep") as sleep,
         ):
             frozen = objects.freeze(entry, self.config, path)
-            github = frozen["mirrors"][1]["url"]
-            self.assertEqual(
-                events.mock_calls,
-                [
-                    call.transfer("cn-oss", key, path),
-                    call.fetch(url, entry),
-                    call.fetch(github, entry),
-                    call.transfer("global-github", self.puts[1][1], path),
-                    call.fetch(github, entry),
-                ],
-            )
+            self.assertEqual(events.mock_calls, expected)
             events.reset_mock()
             self.assertEqual(objects.freeze(entry, self.config, None), frozen)
-            self.assertEqual(events.mock_calls, [call.fetch(url, entry), call.fetch(github, entry)])
-            self.remote[url] = b"corrupt"
-            with self.assertRaisesRegex(ValueError, "archive_sha256 mismatch"):
-                objects.freeze(entry, self.config, path)
-            self.assertEqual(len(self.puts), 2)
+            self.assertEqual(
+                events.mock_calls, [call.fetch(oss_url, entry), call.fetch(github_url, entry)]
+            )
+            for url, calls in ((oss_url, expected[:2]), (github_url, expected)):
+                with self.subTest(url=url), patch.dict(self.remote, {url: b"corrupt"}):
+                    events.reset_mock()
+                    with self.assertRaisesRegex(ValueError, "archive_sha256 mismatch"):
+                        objects.freeze(entry, self.config, path)
+                    self.assertEqual(events.mock_calls, calls)
+                    sleep.assert_not_called()
+                    self.assertEqual(self.remote[url], b"corrupt")
+                    self.assertEqual(
+                        self.puts, [("cn-oss", oss_key), ("global-github", github_key)]
+                    )
 
     def test_promote_transfers_before_snapshot_readback(self):
         key = "v1/snapshots/hash.json"

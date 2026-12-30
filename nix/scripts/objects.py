@@ -20,7 +20,7 @@ USER_AGENT = "ecos-installer/1.0"
 TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
 READBACK_HTTP_CODES = TRANSIENT_HTTP_CODES | {404}
 FETCH_DELAYS = (1, 2, 4, 8)
-READBACK_DELAYS = (1, 2, 4, 8, 15, 20, 30)
+READBACK_DELAYS = (1, 2, 4, 8, 15, 20, 30, 30, 30)
 sleep = time.sleep
 
 
@@ -266,8 +266,9 @@ def freeze(component, config, path=None):
         key = object_key(route, component)
         url = route["base_url"].rstrip("/") + "/" + key
         print(f"Freezing {component['archive_name']} on {mid}", file=sys.stderr, flush=True)
-        if mid == "cn-oss" and path is not None:
-            # An anonymous miss before the origin PUT would cache a 404 at the CDN.
+        if mid in ("cn-oss", "global-github") and path is not None:
+            # An anonymous miss before upload can cache a 404 at the edge for 4h on
+            # Cloudflare (cn-oss) or ~90s on GitHub Releases. Both transfers are idempotent.
             transfer(mid, key, path)
             readback(url, component)
         else:
