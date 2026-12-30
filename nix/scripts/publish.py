@@ -141,6 +141,11 @@ def combination(site, snap, report):
             "--security-opt=no-new-privileges",
             "-e",
             "HOME=/tmp/home",
+            # UID 1001 may be missing from /etc/passwd, breaking DreamPlace's getpass.getuser().
+            "-e",
+            "USER=ecos",
+            "-e",
+            "LOGNAME=ecos",
             "-e",
             "XDG_DATA_HOME=/tmp/data",
             "-e",

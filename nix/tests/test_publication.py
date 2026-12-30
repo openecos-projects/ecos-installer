@@ -38,7 +38,7 @@ def archive(files, mode="w:gz"):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode=mode) as tar:
         for path, data in files.items():
-            info = tarfile.TarInfo(path)
+            info = path if isinstance(path, tarfile.TarInfo) else tarfile.TarInfo(path)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
     return buf.getvalue()
@@ -1065,7 +1065,7 @@ class Publication(unittest.TestCase):
             self.assertEqual(sum(pdk.layer(f) == "nldm-sta" for f in files), 6)
         self.assertEqual(sum(bool(a.dest) for a in assets.values()), 7)
 
-    def pdk_registry(self, split=False, edit_ccs=None):
+    def pdk_registry(self, split=False, edit_ccs=None, base_members=None):
         rules = tomllib.loads((NIX / "toolchain.toml").read_text())
         packages, files, archives = [], {}, {}
         ccs_files, ccs_archives = {}, {}
@@ -1123,7 +1123,7 @@ class Publication(unittest.TestCase):
                 "root/release-assets.sha256": checksums(archives | ccs_archives),
                 "root/release-files.sha256": checksums(files | ccs_files),
             }
-        src = archive({"root/VERSION": b"ics55-v2", **manifests})
+        src = archive({"root/VERSION": b"ics55-v2", **manifests, **(base_members or {})})
         self.remote[base + "base"] = src
         lock = {
             "url": base + "base",
@@ -1159,7 +1159,11 @@ class Publication(unittest.TestCase):
         started.assert_called_once()
         self.assertEqual(list(emitted), [pdk.BASE] + [pdk.PREFIX + name for name in layers])
         self.assertEqual(list(self.work.glob("input-*.tar.bz2")), [])
-        assets, files = pdk.base_files(emitted.pop(pdk.BASE), "root")
+        base = emitted.pop(pdk.BASE)
+        lock = registry["pdks"][0]["versions"][0]["platforms"]["all-platform"]
+        self.assertEqual(sha(base.read_bytes()), lock["sha256"])
+        self.assertEqual(list(self.work.glob("raw-icsprout55-pdk-*.tar.gz")), [])
+        assets, files = pdk.base_files(base, "root")
         self.assertEqual((len(assets), sum("_ccs_" in n for n in assets)), (16, 9))
         self.assertEqual((len(files), sum(n.endswith("_ccs.lib") for n in files)), (101, 48))
         seen = {}
@@ -1187,6 +1191,94 @@ class Publication(unittest.TestCase):
         )
         emitted.pop(pdk.BASE)
         self.assertEqual({cid: path.read_bytes() for cid, path in emitted.items()}, parallel)
+
+    def test_pdk_build_strips_community_deterministically(self):
+        community = tarfile.TarInfo("root/community")
+        community.type = tarfile.DIRTYPE
+        script = tarfile.TarInfo("root/bin/setup.sh")
+        script.mode = 0o755
+        script.mtime = 12345
+        allowed = {
+            "root/IP/IO/liberty/io.lib": b"io",
+            "root/model/hspice/m.lib": b"hspice",
+            "root/model/spectre/s.lib": b"spectre",
+        }
+        members = {
+            community: b"",
+            "root/community/pr-58/IP/STD_cell/filldens/filldens.gds": b"gds",
+            "root/community/pr-58/model/ngspice/foo.lib": b"lib",
+            "root/community/pr-58/README": b"optional",
+            **allowed,
+            script: b"#!/bin/sh\n",
+        }
+        registry = {"pdks": self.pdk_registry(split=True, base_members=members)}
+        emitted = {}
+
+        def emit(cid, path, *_):
+            emitted[cid] = path
+
+        with patch.object(pdk, "fetch", self.fetch):
+            pdk.build(registry, self.work, emit)
+            base = emitted[pdk.BASE]
+            first = base.read_bytes()
+            self.assertEqual(list(self.work.glob("raw-icsprout55-pdk-*.tar.gz")), [])
+            pdk.base_files(base, "root")
+            objects.tree_info(base, "root", readonly=True)
+            with tarfile.open(base) as tar:
+                for name in tar.getnames():
+                    self.assertNotEqual(name, "root/community")
+                    self.assertFalse(name.startswith("root/community/"))
+                for name, data in allowed.items():
+                    self.assertEqual(tar.extractfile(name).read(), data)
+                self.assertEqual(tar.getmember(script.name).mode, 0o755)
+                self.assertEqual(tar.getmember(script.name).mtime, 0)
+            emitted.clear()
+            pdk.build(registry, self.work, emit)
+            self.assertEqual(emitted[pdk.BASE].read_bytes(), first)
+
+    def test_pdk_rejects_invalid_base_payload_before_package_download(self):
+        def hardlink(name, target):
+            link = tarfile.TarInfo(f"root/{name}")
+            link.type = tarfile.LNKTYPE
+            link.linkname = f"root/{target}"
+            return {link: b""}
+
+        unlisted = "unlisted PDK base payload"
+        mismatch = "PDK base file SHA mismatch"
+        for members, error in (
+            ({"root/IP/STD_cell/filldens.gds": b"unlisted"}, unlisted),
+            ({"root/model/ngspice/foo.lib": b"unlisted"}, unlisted),
+            ({"root/IP/IO/liberty/io.gds": b"unlisted"}, unlisted),
+            ({"root/IP/IO/gds/io.gds": b"wrong"}, mismatch),
+            (hardlink("IP/IO/gds/extra.gds", "VERSION"), unlisted),
+            (hardlink("IP/IO/gds/io.gds", "VERSION"), mismatch),
+            (hardlink("bin/link", "missing"), "invalid PDK base hardlink"),
+        ):
+            with self.subTest(members=members), patch.object(pdk, "fetch", wraps=self.fetch) as get:
+                registry = {"pdks": self.pdk_registry(split=True, base_members=members)}
+                base = registry["pdks"][0]["versions"][0]["platforms"]["all-platform"]
+                emit = Mock()
+                with self.assertRaisesRegex(ValueError, error):
+                    pdk.build(registry, self.work, emit)
+                self.assertEqual([c.args[0] for c in get.call_args_list], [base["url"]])
+                emit.assert_not_called()
+                self.assertEqual(list(self.work.glob("raw-icsprout55-pdk-*.tar.gz")), [])
+
+    def test_pdk_base_rejects_links_into_community(self):
+        src = self.work / "raw.tar.gz"
+        dst = self.work / "base.tar.gz"
+        for kind, link_type, target in (
+            ("symlink", tarfile.SYMTYPE, "../community/file"),
+            ("hardlink", tarfile.LNKTYPE, "root/community/file"),
+        ):
+            with self.subTest(kind=kind):
+                link = tarfile.TarInfo("root/bin/link")
+                link.type = link_type
+                link.linkname = target
+                src.write_bytes(archive({"root/community/file": b"optional", link: b""}))
+                with self.assertRaisesRegex(ValueError, f"PDK base {kind} targets community"):
+                    pdk.prepare_base(src, "root", {}, dst)
+                self.assertFalse(dst.exists())
 
     def test_pdk_rejects_bad_ccs_members_and_cleans_inputs(self):
         def tamper(ccs):
@@ -1790,6 +1882,8 @@ class Publication(unittest.TestCase):
             env.write(report / "result.json", result)
             publish.combination(self.site, snap, report)
             self.assertIn("HOME=/tmp/home", run.call_args.args[0])
+            self.assertIn("USER=ecos", run.call_args.args[0])
+            self.assertIn("LOGNAME=ecos", run.call_args.args[0])
             publish.compliance(report, snap)
             for file in ("THIRD_PARTY_NOTICES", "manifest.json", "provenance.json"):
                 self.assertTrue((report / file).exists())
