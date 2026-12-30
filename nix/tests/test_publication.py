@@ -1,10 +1,14 @@
 """Offline v1 integration tests. Real tar streams, hashing and Ed25519, no production credentials."""
 
 import base64
+import errno
 import hashlib
+import http.client
 import io
+import json
 import os
 import runpy
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -161,6 +165,347 @@ class BootstrapPublication(unittest.TestCase):
         transfer.assert_not_called()
 
 
+class FetchRetries(unittest.TestCase):
+    url = "https://example.com/tool.tar.gz"
+    data = b"payload"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.output = Path(tmp.name) / "tool.tar.gz"
+        self.expected = objects.hash_stream(io.BytesIO(self.data))
+        self.request = self.enterContext(patch.object(objects, "urlopen"))
+        self.sleep = self.enterContext(patch.object(objects, "sleep"))
+
+    def response(self, data=data):
+        response = io.BytesIO(data)
+        response.status = 200
+        response.geturl = lambda: self.url
+        return response
+
+    def error(self, code):
+        return HTTPError(self.url, code, "error", {}, None)
+
+    def test_fetch_permanent_http_errors(self):
+        for code in (400, 403, 404, 501):
+            with self.subTest(code=code):
+                self.request.reset_mock()
+                self.request.side_effect = self.error(code)
+                with self.assertRaises(HTTPError) as error:
+                    objects.fetch(self.url, self.expected)
+                self.assertEqual(error.exception.code, code)
+                self.request.assert_called_once()
+                self.sleep.assert_not_called()
+
+    def test_fetch_transient_errors(self):
+        for error in (
+            *(self.error(code) for code in (429, 500, 502, 503, 504, 520, 521, 522, 523, 524)),
+            URLError("DNS failure"),
+            TimeoutError(),
+            http.client.IncompleteRead(b"partial"),
+            ConnectionResetError(),
+            ssl.SSLEOFError(),
+        ):
+            with self.subTest(error=error):
+                self.request.reset_mock()
+                self.sleep.reset_mock()
+                self.request.side_effect = [error, self.response()]
+                self.assertEqual(objects.fetch(self.url, self.expected), self.expected)
+                self.assertEqual(self.request.call_count, 2)
+                self.sleep.assert_called_once_with(1)
+
+    def test_readback_has_one_retry_budget(self):
+        for code in (404, 522):
+            with self.subTest(code=code):
+                self.request.reset_mock()
+                self.sleep.reset_mock()
+                self.request.side_effect = self.error(code)
+                with self.assertRaises(HTTPError) as error:
+                    objects.readback(self.url, self.expected)
+                self.assertEqual(error.exception.code, code)
+                self.assertEqual(self.request.call_count, 8)
+                self.assertEqual(
+                    self.sleep.call_args_list, [call(d) for d in (1, 2, 4, 8, 15, 20, 30)]
+                )
+
+    def test_readback_injected_fetcher_and_sleep(self):
+        fetch = Mock(side_effect=[URLError("offline"), self.expected])
+        wait = Mock()
+        actual = objects.readback(self.url, self.expected, fetcher=fetch, delays=(7,), sleep=wait)
+        self.assertEqual(actual, self.expected)
+        self.assertEqual(fetch.call_args_list, [call(self.url, self.expected)] * 2)
+        wait.assert_called_once_with(7)
+        self.sleep.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_readback_never_retries_bad_bytes(self):
+        for field, value in (
+            ("archive_sha256", "a" * 64),
+            ("size", 1),
+            ("chunk_size", 1),
+            ("chunk_sha256s", []),
+        ):
+            with self.subTest(field=field):
+                self.request.reset_mock()
+                self.request.return_value = self.response()
+                with self.assertRaisesRegex(ValueError, f"{field} mismatch"):
+                    objects.readback(self.url, self.expected | {field: value})
+                self.request.assert_called_once()
+                self.sleep.assert_not_called()
+
+    def partial(self):
+        response = self.response()
+        response.read = Mock(side_effect=[b"longer than payload", http.client.IncompleteRead(b"")])
+        return response
+
+    def test_fetch_restarts_partial_output(self):
+        self.request.side_effect = [self.partial(), self.response()]
+        self.sleep.side_effect = lambda _: self.assertFalse(self.output.exists())
+        objects.fetch(self.url, self.expected, self.output)
+        self.sleep.assert_called_once_with(1)
+        self.assertEqual(self.output.read_bytes(), self.data)
+
+    def test_fetch_removes_partial_output_on_exhaustion(self):
+        self.request.side_effect = [self.partial() for _ in range(5)]
+        with self.assertRaises(http.client.IncompleteRead):
+            objects.fetch(self.url, self.expected, self.output)
+        self.assertEqual(self.request.call_count, 5)
+        self.assertEqual(self.sleep.call_args_list, [call(d) for d in (1, 2, 4, 8)])
+        self.assertFalse(self.output.exists())
+
+    def test_fetch_removes_corrupt_output(self):
+        self.request.return_value = self.response(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "archive_sha256 mismatch"):
+            objects.fetch(self.url, self.expected, self.output)
+        self.assertFalse(self.output.exists())
+        self.request.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_output_open_failure_preserves_existing_file(self):
+        self.output.write_bytes(b"previous")
+        self.request.return_value = self.response()
+        with (
+            patch.object(Path, "open", side_effect=PermissionError),
+            self.assertRaises(PermissionError),
+        ):
+            objects.fetch(self.url, self.expected, self.output)
+        self.assertEqual(self.output.read_bytes(), b"previous")
+        self.request.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_output_write_failure_is_fatal(self):
+        self.request.return_value = self.response()
+        with patch.object(objects, "hash_stream", side_effect=OSError(errno.ENOSPC, "disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                objects.fetch(self.url, self.expected, self.output)
+        self.assertFalse(self.output.exists())
+        self.request.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_output_open_timeout_is_fatal(self):
+        error = OSError(errno.ETIMEDOUT, "NFS timeout")
+        self.request.return_value = self.response()
+        with (
+            patch.object(Path, "open", side_effect=error),
+            self.assertRaises(TimeoutError) as caught,
+        ):
+            objects.fetch(self.url, self.expected, self.output)
+        self.assertIs(caught.exception, error)
+        self.request.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_output_write_and_close_errors_remove_partial_file_without_retry(self):
+        for operation, error in (("write", TimeoutError()), ("close", BrokenPipeError())):
+            with self.subTest(operation=operation):
+                self.request.reset_mock()
+                self.request.return_value = self.response()
+                self.output.write_bytes(b"partial")
+                dest = Mock()
+                getattr(dest, operation).side_effect = error
+                with (
+                    patch.object(Path, "open", return_value=dest),
+                    self.assertRaises(type(error)) as caught,
+                ):
+                    objects.fetch(self.url, self.expected, self.output)
+                self.assertIs(caught.exception, error)
+                dest.close.assert_called_once()
+                self.assertFalse(self.output.exists())
+                self.request.assert_called_once()
+                self.sleep.assert_not_called()
+
+    def test_unlink_timeout_stops_transport_retry(self):
+        error = TimeoutError("NFS timeout")
+        self.request.return_value = self.partial()
+        with (
+            patch.object(Path, "unlink", side_effect=error),
+            self.assertRaises(TimeoutError) as caught,
+        ):
+            objects.fetch(self.url, self.expected, self.output)
+        self.assertIs(caught.exception, error)
+        self.request.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_final_attempt_propagates_original_output_error(self):
+        error = TimeoutError("NFS timeout")
+        self.request.side_effect = [TimeoutError() for _ in objects.FETCH_DELAYS] + [
+            self.response()
+        ]
+        with (
+            patch.object(Path, "open", side_effect=error),
+            self.assertRaises(TimeoutError) as caught,
+        ):
+            objects.fetch(self.url, self.expected, self.output)
+        self.assertIs(caught.exception, error)
+
+
+class GithubTransfer(unittest.TestCase):
+    api_url = "https://api.github.com/repos/owner/repo/releases/assets/123"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.file = self.work / "tool.tar.gz"
+        self.file.write_bytes(b"payload")
+        gh = self.work / "gh"
+        gh.write_text(
+            r"""#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with Path("requests").open("a") as log:
+    print(*args, sep="\t", file=log)
+state = Path("release.json")
+if args[:2] == ["release", "view"]:
+    rc = int(os.environ["VIEW_RC"])
+    print(state.read_text(), file=sys.stderr if rc else sys.stdout)
+    sys.exit(rc)
+if args[:2] == ["release", "create"]:
+    sys.exit(0)
+
+assets = json.loads(state.read_text()).get("assets") or []
+if args[:3] == ["api", "-X", "DELETE"]:
+    for asset in assets:
+        if asset.get("apiUrl") == args[3] and asset.get("state") == "starter":
+            assets.remove(asset)
+            break
+    else:
+        sys.exit("unknown starter asset")
+elif args[:2] == ["release", "upload"]:
+    name = Path(args[-1]).name
+    if any(asset.get("name") == name for asset in assets):
+        sys.exit("duplicate asset name")
+    assets.append({"name": name, "state": "uploaded"})
+else:
+    sys.exit("unexpected gh command")
+state.write_text(json.dumps({"assets": assets}))
+"""
+        )
+        gh.chmod(0o755)
+
+    def run_gh(self, view, rc=0, key="tag/tool.tar.gz"):
+        log = self.work / "requests"
+        log.write_text("")
+        (self.work / "release.json").write_text(view)
+        result = subprocess.run(
+            ["bash", objects.TRANSFER, "global-github", key, self.file],
+            cwd=self.work,
+            env=dict(
+                PATH=f"{self.work}:{os.environ['PATH']}",
+                GITHUB_REPOSITORY="owner/repo",
+                GITHUB_SHA="commit",
+                VIEW_RC=str(rc),
+            ),
+            capture_output=True,
+            text=True,
+        )
+        return result, [line.split("\t") for line in log.read_text().splitlines()]
+
+    def test_release_asset_states(self):
+        for view, rc, action in (
+            ("release not found", 1, "create"),
+            ("HTTP 404", 1, "create"),
+            ("Not Found", 1, "create"),
+            ('{"assets":[{"name":"other.tar.gz","state":"uploaded"}]}', 0, "upload"),
+            ('{"assets":null}', 0, "upload"),
+            ('{"assets":[{"name":"tool.tar.gz","state":"starter"}]}', 0, "fail"),
+            ('{"assets":[{"name":"tool.tar.gz","state":"uploaded"}]}', 0, None),
+            ('{"assets":[{"name":"tool.tar.gz"}]}', 0, None),
+            ("HTTP 500", 1, "fail"),
+            ("authentication failed", 1, "fail"),
+            ("invalid JSON", 0, "fail"),
+        ):
+            with self.subTest(view=view):
+                result, commands = self.run_gh(view, rc)
+                self.assertEqual(result.returncode == 0, action != "fail", result.stderr)
+                args = ["tag", "--repo", "owner/repo"]
+                expected = [["release", "view", *args, "--json", "assets"]]
+                if action == "create":
+                    expected.append(
+                        [
+                            "release",
+                            "create",
+                            *args,
+                            "--target",
+                            "commit",
+                            "--prerelease",
+                            "--title",
+                            "tag",
+                            "--notes",
+                            "Immutable ECOS component",
+                            str(self.file),
+                        ]
+                    )
+                elif action == "upload":
+                    expected.append(["release", "upload", *args, str(self.file)])
+                elif rc:
+                    self.assertIn(view, result.stderr)
+                self.assertEqual(commands, expected)
+
+    def test_delete_all_starters_before_upload(self):
+        urls = [self.api_url, self.api_url + "4"]
+        assets = [{"name": self.file.name, "state": "starter", "apiUrl": url} for url in urls]
+        result, commands = self.run_gh(json.dumps({"assets": assets}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            commands,
+            [
+                ["release", "view", "tag", "--repo", "owner/repo", "--json", "assets"],
+                *[["api", "-X", "DELETE", url] for url in urls],
+                ["release", "upload", "tag", "--repo", "owner/repo", str(self.file)],
+            ],
+        )
+
+    def test_validate_all_matches_before_deleting(self):
+        starter = {"name": self.file.name, "state": "starter", "apiUrl": self.api_url}
+        for other, rc in (
+            ({"state": "uploaded"}, 0),
+            ({"state": "unknown"}, 1),
+            ({"apiUrl": self.api_url.replace("owner/repo", "owner/other")}, 1),
+            ({"apiUrl": self.api_url + "?extra"}, 1),
+            ({"apiUrl": 123}, 1),
+        ):
+            with self.subTest(other=other):
+                result, commands = self.run_gh(json.dumps({"assets": [starter, starter | other]}))
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertTrue(result.stderr)
+                self.assertEqual(
+                    commands,
+                    [["release", "view", "tag", "--repo", "owner/repo", "--json", "assets"]],
+                )
+
+    def test_invalid_key_fails_before_lookup(self):
+        for key in ("tag", "tag/", "tag/sub/tool.tar.gz", "/tool.tar.gz"):
+            with self.subTest(key=key):
+                result, commands = self.run_gh("release not found", 1, key)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Invalid GitHub release key", result.stderr)
+                self.assertEqual(commands, [])
+
+
 class OssTransfer(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -172,17 +517,23 @@ class OssTransfer(unittest.TestCase):
         curl = self.work / "curl"
         curl.write_text(
             """#!/usr/bin/env bash
+set -eu
+read -ra replies <<< "$RESPONSES"
+mapfile -t prior < "$REQUESTS"
 IFS=$'\\t'
 echo "$*" >> "$REQUESTS"
-if [[ $* != *$'\\tPUT\\t'* ]]; then
-  printf '%s' "$STATUS"
-  exit "$CURL_RC"
+reply="${replies[${#prior[@]}]}"
+if [[ $* == *$'\\tPUT\\t'* ]]; then
+  printf 'OSS response body\\n'
 fi
+printf '%s' "${reply%:*}"
+if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
 """
         )
         curl.chmod(0o755)
 
-    def run_oss(self, key, status, curl_rc=0, *, probe=False):
+    def run_oss(self, key, responses, *, probe=False, delays=""):
+        # One HTTP status per request, optionally followed by :curl_exit_code.
         self.log.write_text("")
         if probe:
             cmd = ["bash", objects.TRANSFER, "cn-oss-exists", key]
@@ -199,12 +550,13 @@ fi
                 OSS_BUCKET="bucket",
                 OSS_ENDPOINT="oss.example",
                 REQUESTS=str(self.log),
-                STATUS=status,
-                CURL_RC=str(curl_rc),
+                RESPONSES=responses,
+                OSS_RETRY_DELAYS=delays,
             ),
             capture_output=True,
             text=True,
         )
+        self.assertEqual(result.stdout, "")
         requests = [line.split("\t") for line in self.log.read_text().splitlines()]
         for args in requests:
             self.assertEqual(args[-1], f"https://bucket.oss.example/{key}")
@@ -237,8 +589,9 @@ fi
         ):
             for probe in (True, False):
                 with self.subTest(status=status, curl_rc=curl_rc, probe=probe):
-                    result, requests = self.run_oss(key, status, curl_rc, probe=probe)
                     upload = not probe and expected == 1
+                    replies = f"{status}:{curl_rc}" + (" 200" if upload else "")
+                    result, requests = self.run_oss(key, replies, probe=probe)
                     self.assertEqual(result.returncode, 0 if upload else expected, result.stderr)
                     if expected == 2:
                         self.assertIn("OSS HEAD", result.stderr)
@@ -255,8 +608,51 @@ fi
                             "Cache-Control: public, max-age=31536000, immutable", requests[1]
                         )
 
+    def test_head_retries(self):
+        for replies, rc, attempts in (
+            ("503 200", 0, 2),
+            ("503 404", 1, 2),
+            ("000:28 200", 0, 2),
+            ("429 500 502", 2, 3),
+            ("403", 2, 1),
+            ("404", 1, 1),
+            ("000", 2, 1),
+            ("000:60", 2, 1),
+        ):
+            with self.subTest(replies=replies):
+                result, requests = self.run_oss("key", replies, probe=True, delays="0 0")
+                self.assertEqual(result.returncode, rc, result.stderr)
+                self.assertEqual(len(requests), attempts)
+                for args in requests:
+                    self.assertIn("--head", args)
+                if rc == 2:
+                    self.assertIn("OSS HEAD", result.stderr)
+
+    def test_immutable_put_retries(self):
+        for replies, rc, attempts in (
+            ("503 200", 0, 2),
+            ("000:56 201", 0, 2),
+            ("429 504 204", 0, 3),
+            ("503 503 503", 1, 3),
+            ("409", 1, 1),
+            ("412", 1, 1),
+            ("403", 1, 1),
+        ):
+            with self.subTest(replies=replies):
+                result, requests = self.run_oss("v1/objects/key", f"404 {replies}", delays="0 0")
+                self.assertEqual(result.returncode, rc, result.stderr)
+                head, *puts = requests
+                self.assertIn("--head", head)
+                self.assertEqual(len(puts), attempts)
+                for args in puts:
+                    self.assertIn("PUT", args)
+                    self.assertIn("x-oss-forbid-overwrite: true", args)
+                if rc:
+                    self.assertIn(f"HTTP {replies.split()[-1]}", result.stderr)
+                    self.assertIn("OSS response body", result.stderr)
+
     def test_snapshot_and_mutable_routes(self):
-        result, requests = self.run_oss("v1/snapshots/hash.json", "404")
+        result, requests = self.run_oss("v1/snapshots/hash.json", "404 200")
         self.assertEqual(result.returncode, 0, result.stderr)
         head, put = requests
         self.assertIn("--head", head)
@@ -269,7 +665,7 @@ fi
             ("v1/bootstrap/ecosup.sha256", "text/plain"),
         ):
             with self.subTest(key=key):
-                result, requests = self.run_oss(key, "403")
+                result, requests = self.run_oss(key, "200")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 (put,) = requests
                 self.assertIn("PUT", put)
@@ -420,6 +816,47 @@ class Publication(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-regular"):
             snapshot.ecc_runtime_version(path, fallback="legacy")
 
+    def test_freeze_retries_only_after_transfer(self):
+        path = self.work / "tool.tar.gz"
+        path.write_bytes(b"payload")
+        entry = {"archive_name": path.name, **objects.hash_stream(io.BytesIO(b"payload"))}
+        for mid, codes in (("global-github", [404, 404]), ("cn-oss", [522, 404])):
+            with self.subTest(mid=mid):
+                route = self.config["mirrors"][mid]
+                key = objects.object_key(route, entry)
+                url = f"{route['base_url']}/{key}"
+                attempts = []
+
+                def fetch(target, expected):
+                    if target in self.remote:
+                        attempts.append(target)
+                        if len(attempts) <= len(codes):
+                            raise HTTPError(target, codes[len(attempts) - 1], "pending", {}, None)
+                    return self.fetch(target, expected)
+
+                with (
+                    patch.object(objects, "routes", return_value={mid: route}),
+                    patch.object(objects, "transfer", side_effect=self.transfer) as transfer,
+                    patch.object(objects, "fetch", side_effect=fetch) as get,
+                    patch.object(objects, "sleep") as sleep,
+                ):
+                    frozen = objects.freeze(entry, self.config, path)
+                    transfer.assert_called_once_with(mid, key, path)
+                    self.assertEqual(get.call_count, 4 if mid == "global-github" else 3)
+                    self.assertEqual(attempts, [url] * 3)
+                    self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+                    self.assertEqual(frozen["mirrors"], [{"mirror_id": mid, "url": url}])
+
+                    del self.remote[url]
+                    sleep.reset_mock()
+                    get.reset_mock()
+                    with self.assertRaises(HTTPError) as error:
+                        objects.freeze(entry, self.config)
+                    self.assertEqual(error.exception.code, 404)
+                    get.assert_called_once_with(url, entry)
+                    sleep.assert_not_called()
+                    transfer.assert_called_once()
+
     def test_freeze_transfers_before_oss_readback(self):
         path = self.work / "tool.tar.gz"
         path.write_bytes(b"payload")
@@ -466,6 +903,7 @@ class Publication(unittest.TestCase):
         with (
             patch.object(publish, "transfer", events.transfer),
             patch.object(publish, "fetch", events.fetch),
+            patch.object(objects, "sleep") as sleep,
         ):
             for _ in range(2):
                 events.reset_mock()
@@ -474,9 +912,25 @@ class Publication(unittest.TestCase):
                     events.mock_calls,
                     [call.transfer("cn-oss", key, path), call.fetch(url, expected)],
                 )
+            events.reset_mock()
+            events.fetch.side_effect = [
+                HTTPError(url, 404, "pending", {}, None),
+                HTTPError(url, 522, "timeout", {}, None),
+                expected,
+            ]
+            publish.promote(self.site, [path], self.config)
+            events.transfer.assert_called_once_with("cn-oss", key, path)
+            self.assertEqual(events.fetch.call_args_list, [call(url, expected)] * 3)
+            self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+            events.reset_mock()
+            sleep.reset_mock()
+            events.fetch.side_effect = self.fetch
             self.remote[url] = b"[]"
             with self.assertRaisesRegex(ValueError, "archive_sha256 mismatch"):
                 publish.promote(self.site, [path], self.config)
+            events.fetch.assert_called_once_with(url, expected)
+            sleep.assert_not_called()
             self.assertEqual(self.puts, [("cn-oss", key)])
 
     def test_freeze_readback_and_regional_gate(self):

@@ -1,18 +1,27 @@
 """Exact-byte objects, normalized archive trees, anonymous regional publication gate."""
 
 import hashlib
+import http.client
 import posixpath
 import re
+import ssl
 import subprocess
+import sys
 import tarfile
+import time
 from pathlib import Path, PurePosixPath
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 CHUNK = 8 * 1024**2
 TRANSFER = Path(__file__).with_name("transfer.sh")
 USER_AGENT = "ecos-installer/1.0"
+TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
+READBACK_HTTP_CODES = TRANSIENT_HTTP_CODES | {404}
+FETCH_DELAYS = (1, 2, 4, 8)
+READBACK_DELAYS = (1, 2, 4, 8, 15, 20, 30)
+sleep = time.sleep
 
 
 def hash_stream(src, dest=None):
@@ -51,20 +60,87 @@ def https(url):
     return url
 
 
-def fetch(url, expected, output=None):
+class _LocalOutputError(Exception):
+    """Keep filesystem timeouts and connection errors out of transport retries."""
+
+
+def _local_output(operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    except OSError as exc:
+        raise _LocalOutputError() from exc
+
+
+class _LocalWriter:
+    def __init__(self, dest):
+        self.dest = dest
+
+    def write(self, block):
+        return _local_output(self.dest.write, block)
+
+
+def _is_retryable(error, http_codes):
+    if isinstance(error, HTTPError):
+        return error.code in http_codes
+    return isinstance(
+        error, (URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException)
+    )
+
+
+def _retry(url, attempt, http_codes, delays, sleep=None):
+    sleep_fn = sleep if sleep is not None else globals()["sleep"]
+    for delay in (*delays, None):
+        try:
+            return attempt()
+        except _LocalOutputError as error:
+            raise error.__cause__ from None
+        except Exception as error:
+            if delay is None or not _is_retryable(error, http_codes):
+                raise
+            print(f"Retrying {url} in {delay}s ({error!r})", file=sys.stderr, flush=True)
+        sleep_fn(delay)
+
+
+def _fetch_once(url, expected, output=None):
     # No auth headers, token helpers, cookies or GitHub API.
     request = Request(https(url), headers={"User-Agent": USER_AGENT})
-    with urlopen(request, timeout=120) as response:
-        https(response.geturl())
-        if response.status != 200:
-            raise ValueError("expected complete response")
-        if output is None:
-            actual = hash_stream(response)
-        else:
-            with output.open("wb") as dest:
-                actual = hash_stream(response, dest)
-    check(actual, expected)
+    dest = None
+    try:
+        with urlopen(request, timeout=120) as response:
+            https(response.geturl())
+            if response.status != 200:
+                raise ValueError("expected complete response")
+            if output is None:
+                actual = hash_stream(response)
+            else:
+                dest = _local_output(output.open, "wb")
+                try:
+                    actual = hash_stream(response, _LocalWriter(dest))
+                finally:
+                    _local_output(dest.close)
+        check(actual, expected)
+    except BaseException:
+        if dest is not None:
+            _local_output(output.unlink, missing_ok=True)
+        raise
     return actual
+
+
+def fetch(url, expected, output=None):
+    return _retry(
+        url, lambda: _fetch_once(url, expected, output), TRANSIENT_HTTP_CODES, FETCH_DELAYS
+    )
+
+
+_DEFAULT_FETCH = fetch
+
+
+def readback(url, expected, *, fetcher=None, delays=READBACK_DELAYS, sleep=None):
+    """Allow propagation misses only after transfer, with one shared retry budget."""
+    fn = fetch if fetcher is None else fetcher
+    if fn is _DEFAULT_FETCH:
+        fn = _fetch_once
+    return _retry(url, lambda: fn(url, expected), READBACK_HTTP_CODES, delays, sleep)
 
 
 def relative(name, prefix):
@@ -189,10 +265,11 @@ def freeze(component, config, path=None):
     for mid, route in routes(config).items():
         key = object_key(route, component)
         url = route["base_url"].rstrip("/") + "/" + key
+        print(f"Freezing {component['archive_name']} on {mid}", file=sys.stderr, flush=True)
         if mid == "cn-oss" and path is not None:
             # An anonymous miss before the origin PUT would cache a 404 at the CDN.
             transfer(mid, key, path)
-            fetch(url, component)
+            readback(url, component)
         else:
             try:
                 fetch(url, component)
@@ -200,7 +277,7 @@ def freeze(component, config, path=None):
                 if error.code != 404 or path is None:
                     raise
                 transfer(mid, key, path)
-                fetch(url, component)
+                readback(url, component)
         result.append({"mirror_id": mid, "url": url})
     return component | {"mirrors": result}
 
