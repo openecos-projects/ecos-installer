@@ -28,6 +28,7 @@ jobs:
         working-directory: ecosup
         env:
           ECOSUP_TRUST_ROOT_JSON: ${{ vars.ECOS_TRUST_ROOT }}
+          CC_x86_64_unknown_linux_musl: musl-gcc
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           set -euo pipefail
@@ -40,11 +41,24 @@ jobs:
             ([$keys[] | select(.key as $id | $revoked | index($id) == null) | .value.role] | unique)
               == ["mirrors", "nightly", "root", "stable"]
           ' <<< "$ECOSUP_TRUST_ROOT_JSON"
-          cargo build --locked --release --target x86_64-unknown-linux-gnu
-          cd target/x86_64-unknown-linux-gnu/release
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+          cd target/x86_64-unknown-linux-musl/release
           ./ecosup --version
           readelf -l ecosup > program-headers
           if grep -q INTERP program-headers; then exit 1; fi
+          strings ecosup > binary-strings
+          if grep -qiE 'GNU C Library|GLIBC_[0-9]' binary-strings; then exit 1; fi
+
+          # DNS must not crash even if the alpha channel is not yet published.
+          smoke_home=$(mktemp -d)
+          trap 'rm -rf "$smoke_home"' EXIT
+          status=0
+          ./ecosup --ecos-home "$smoke_home" --mirror cn --json resolve --channel alpha > "$smoke_home/resolve.out" || status=$?
+          if (( status >= 128 )); then exit "$status"; fi
+          jq -e -s 'length > 0' "$smoke_home/resolve.out" >/dev/null
+
           out="$GITHUB_WORKSPACE/site/v1/bootstrap"
           install -Dm755 ecosup "$out/ecosup-linux-x86_64"
           cd "$out"

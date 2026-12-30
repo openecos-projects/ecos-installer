@@ -63,6 +63,30 @@ class BootstrapPublication(unittest.TestCase):
         self.checksum = self.binary.with_suffix(".sha256")
         self.checksum.write_bytes(f"{sha(b'bootstrap')}  {self.binary.name}\n".encode())
 
+    def test_static_musl_bootstrap_checks_before_install(self):
+        workflow = (NIX.parent / ".github/workflows/publish-ecosup.yml").read_text()
+        self.assertNotIn("x86_64-unknown-linux-gnu", workflow)
+        build, install, _ = workflow.partition("install -Dm755 ecosup")
+        self.assertTrue(install)
+        target = "x86_64-unknown-linux-musl"
+        self.assertIn("apt-get install -y --no-install-recommends musl-tools", build)
+        self.assertIn("CC_x86_64_unknown_linux_musl: musl-gcc", build)
+        self.assertIn('RUSTFLAGS: "-C target-feature=+crt-static"', build)
+        self.assertIn(f"rustup target add {target}", build)
+        self.assertIn(f"cargo build --locked --release --target {target}", build)
+        self.assertIn(f"cd target/{target}/release", build)
+        self.assertIn("readelf -l ecosup > program-headers", build)
+        self.assertIn("if grep -q INTERP program-headers; then exit 1; fi", build)
+        self.assertIn("strings ecosup > binary-strings", build)
+        self.assertIn(
+            "if grep -qiE 'GNU C Library|GLIBC_[0-9]' binary-strings; then exit 1; fi", build
+        )
+        self.assertIn(
+            './ecosup --ecos-home "$smoke_home" --mirror cn --json resolve --channel alpha', build
+        )
+        self.assertIn('if (( status >= 128 )); then exit "$status"; fi', build)
+        self.assertIn("""jq -e -s 'length > 0' "$smoke_home/resolve.out" >/dev/null""", build)
+
     def test_rolling_release_creates_then_replaces_both_assets(self):
         workflow = (NIX.parent / ".github/workflows/publish-ecosup.yml").read_text()
         step = workflow.split("- name: Publish rolling Studio bootstrap", 1)[1].split(
