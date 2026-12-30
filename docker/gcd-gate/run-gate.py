@@ -41,19 +41,22 @@ from urllib.request import (
 import tomllib
 
 SHA = re.compile("[0-9a-f]{64}")
+GIT_COMMIT = re.compile("[0-9a-fA-F]{40}")
 NAME = r"[a-zA-Z0-9][a-zA-Z0-9._+-]*"
 GATES = (
     "synthesis",
     "read_slang",
     "abc",
-    "preplace",
-    "timing_opt",
+    "placement",
+    "cts",
+    "routing",
     "rcx",
     "sta",
     "kepler_lec",
     "harden_gds_merge",
     "kepler_dependencies_audit",
     "klayout_gpl_audit",
+    "placeopt_opensta_gpl_audit",
 )
 
 
@@ -84,9 +87,24 @@ def load(path):
     return decode(path.read_bytes())
 
 
-def write(path, data):
+def write_bytes_atomic(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+    require(not path.parent.is_symlink() and not path.is_symlink(), f"unsafe report path {path}")
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            file.write(data)
+        os.chmod(temporary, 0o644)
+        temporary.replace(path)
+    except BaseException:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+def write(path, data):
+    write_bytes_atomic(path, (json.dumps(data, indent=2, allow_nan=False) + "\n").encode("utf-8"))
 
 
 def sha256(path):
@@ -488,7 +506,12 @@ def validate_probe(probe):
 
     require(
         isinstance(probe, dict)
-        and probe.keys() == fields
+        and fields <= probe.keys() <= fields | {"placeoptAvailable", "placeoptVersion"}
+        and (
+            "placeoptAvailable" not in probe
+            or (type(probe["placeoptAvailable"]) is bool and probe["placeoptAvailable"] is True)
+        )
+        and (probe.get("placeoptVersion") is None or valid_string(probe["placeoptVersion"]))
         and all(type(probe[k]) is int and probe[k] == 1 for k in revisions)
         and all(valid_string(probe[k]) for k in strings)
         and all(probe[k] is None or valid_string(probe[k]) for k in optional)
@@ -642,7 +665,8 @@ def synthesis_stats(directory):
     return [stats.get("design", {}), *stats.get("modules", {}).values()]
 
 
-def step_netlist(directory, step_name, project=None):
+def step_output(directory, step_name, ext, project=None, kind=None):
+    label = kind or ext
     design = None
     if project is not None:
         manifest = project / "project.json"
@@ -654,21 +678,25 @@ def step_netlist(directory, step_name, project=None):
                 design = tomllib.load(stream).get("design", {}).get("name")
 
     output = directory / "output"
-    suffixes = (f"_{step_name}.v.gz", f"_{step_name}.v")
+    suffixes = (f"_{step_name}{ext}.gz", f"_{step_name}{ext}")
     if design is not None:
         require(segment(design), "invalid project design name")
         for suffix in suffixes:
             path = output / (design + suffix)
             if contained_file(path, directory):
                 return path
-        raise ValueError(f"missing {design} {step_name} netlist")
+        raise ValueError(f"missing {design} {step_name} {label}")
 
     matches = [path for path in output.iterdir() if path.name.endswith(suffixes)]
     require(
         len(matches) == 1 and contained_file(matches[0], directory),
-        f"expected one {step_name} netlist",
+        f"expected one {step_name} {label}",
     )
     return matches[0]
+
+
+def step_netlist(directory, step_name, project=None):
+    return step_output(directory, step_name, ".v", project, kind="netlist")
 
 
 def synthesis(directory, project=None):
@@ -729,10 +757,18 @@ yosys write_verilog -noattr gcd_slang.v
     return {"netlist_sha256": sha256(netlist)}
 
 
-def placement(directory):
+def placeopt_stage(directory, step_name, step_record, project=None):
+    require(step_record.get("tool") == "placeopt", f"{step_name} requires placeopt")
+    require(not (directory / "log").is_symlink(), f"unsafe {step_name} log directory")
+    def_file = step_output(directory, step_name, ".def", project, kind="DEF")
+    netlist_file = step_netlist(directory, step_name, project)
+    def_stem = def_file.name.removesuffix(".gz").removesuffix(f"_{step_name}.def")
+    netlist_stem = netlist_file.name.removesuffix(".gz").removesuffix(f"_{step_name}.v")
+    require(def_stem == netlist_stem, f"{step_name} DEF and netlist design mismatch")
     return {
-        "def": artifact(directory, ".def").name,
-        "netlist": artifact(directory, ".v").name,
+        "tool": "placeopt",
+        "def": def_file.name,
+        "netlist": netlist_file.name,
         "log": evidence(directory / "log").name,
     }
 
@@ -1429,15 +1465,19 @@ def passed(result, name, details):
 
 
 PNR_INPUTS = {
-    "preplace",
-    "placement",
-    "diff_sizing",
-    "cts",
-    "legalization",
-    "timing_optimization",
     "routing",
     "filler",
 }
+CANONICAL_STAGE_ORDER = (
+    "synthesis",
+    "placement",
+    "cts",
+    "routing",
+    "post_route_lec",
+    "rcx",
+    "sta",
+    "harden",
+)
 
 
 def lec_input_step(steps, info):
@@ -1477,6 +1517,22 @@ def verify_stages(project, execute, result):
     records = load(workspace / "home/flow.json")["steps"]
     steps = {s["name"]: s for s in records}
     require(len(steps) == len(records), "ambiguous flow steps")
+    order = [s["name"] for s in records]
+    positions = [order.index(name) for name in CANONICAL_STAGE_ORDER if name in steps]
+    require(
+        len(positions) == len(CANONICAL_STAGE_ORDER) and positions == sorted(positions),
+        "out-of-order or incomplete PlaceOpt flow stages",
+    )
+    if "filler" in steps:
+        require(
+            order.index("routing") < order.index("filler") < order.index("post_route_lec"),
+            "out-of-order filler stage",
+        )
+    if "emir" in steps:
+        require(
+            steps["emir"].get("state") in ("Success", "Skipped"),
+            f"emir state is {steps['emir'].get('state')}",
+        )
 
     def step(name):
         item = steps[name]
@@ -1496,8 +1552,8 @@ def verify_stages(project, execute, result):
     passed(result, "synthesis", synthesis(synth, project))
     passed(result, "abc", abc(synth, execute))
     passed(result, "read_slang", read_slang(project, execute))
-    passed(result, "preplace", placement(step("preplace")))
-    passed(result, "timing_opt", placement(step("timing_optimization")))
+    for name in ("placement", "cts", "routing"):
+        passed(result, name, placeopt_stage(step(name), name, steps[name], project))
     passed(result, "rcx", rcx(step("rcx")))
     passed(result, "sta", sta(step("sta")))
     lec = step("post_route_lec")
@@ -1537,9 +1593,9 @@ def copy_notices(tree, destination):
             and file.stat().st_size <= 4 << 20
         ):
             target = destination / file.relative_to(tree)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(file, target)
-            if target.stat().st_size:
+            data = file.read_bytes()
+            write_bytes_atomic(target, data)
+            if data:
                 copied.append(target)
     return copied
 
@@ -1980,30 +2036,24 @@ KLAYOUT_SOURCE_LOCK = {
 }
 
 
-def klayout_identity(
-    tree,
-    component,
-    version,
-    policy,
-    override_url=None,
-    override_sha=None,
-):
-    def identity(binding, url, checksum, size=None):
-        require(
-            isinstance(url, str) and url and not urlsplit(url).fragment,
-            "invalid source archive URL",
-        )
-        require(
-            isinstance(checksum, str) and SHA.fullmatch(checksum),
-            "invalid source archive SHA-256",
-        )
-        require(size is None or positive(size), "invalid source archive size")
-        return binding, url, checksum, size
+def source_identity(binding, url, checksum, size=None):
+    require(
+        isinstance(url, str) and url and "#" not in url,
+        "invalid source archive URL",
+    )
+    require(
+        isinstance(checksum, str) and SHA.fullmatch(checksum),
+        "invalid source archive SHA-256",
+    )
+    require(size is None or positive(size), "invalid source archive size")
+    return binding, url, checksum, size
 
+
+def declared_source(component, prefixes, policy, override_url, override_sha):
     declared = None
-    for prefix in ("klayout_source_archive_", "source_archive_"):
-        if prefix + "url" in component or prefix + "sha256" in component:
-            entry = identity(
+    for prefix in prefixes:
+        if any(prefix + field in component for field in ("url", "sha256", "size")):
+            entry = source_identity(
                 "snapshot",
                 component.get(prefix + "url"),
                 component.get(prefix + "sha256"),
@@ -2012,8 +2062,28 @@ def klayout_identity(
             if declared is None:
                 declared = entry
     if override_url is not None or override_sha is not None:
-        require(policy.loopback, "source overrides require --allow-insecure-upstream")
-        return declared or identity("test_override", override_url, override_sha)
+        require(policy and policy.loopback, "source overrides require --allow-insecure-upstream")
+        override = source_identity("test_override", override_url, override_sha)
+        # Test overrides cannot replace an authenticated snapshot binding.
+        return declared or override
+    return declared
+
+
+def klayout_identity(
+    tree,
+    component,
+    version,
+    policy,
+    override_url=None,
+    override_sha=None,
+):
+    declared = declared_source(
+        component,
+        ("klayout_source_archive_", "source_archive_"),
+        policy,
+        override_url,
+        override_sha,
+    )
     if declared:
         return declared
 
@@ -2035,7 +2105,7 @@ def klayout_identity(
                 isinstance(checksum, str) and checksum.startswith("sha256:"),
                 "invalid uv.lock SHA-256",
             )
-            return identity(
+            return source_identity(
                 "ecc_tree_lock",
                 sdist.get("url"),
                 checksum[7:],
@@ -2043,10 +2113,10 @@ def klayout_identity(
             )
     pin = KLAYOUT_SOURCE_LOCK.get(version)
     require(pin, f"no authenticated KLayout source SHA-256 for {version}")
-    return identity("gate_lock", pin["url"], pin["sha256"], pin["size"])
+    return source_identity("gate_lock", pin["url"], pin["sha256"], pin["size"])
 
 
-def check_klayout_tar(path, version):
+def source_members(archive, project, *, allow_hardlinks=False):
     def safe(name):
         return (
             bool(name)
@@ -2055,18 +2125,22 @@ def check_klayout_tar(path, version):
             and "\\" not in name
         )
 
+    for member in archive:
+        require(safe(member.name), f"unsafe {project} member path")
+        if member.issym() or (allow_hardlinks and member.islnk()):
+            require(safe(member.linkname), f"unsafe {project} link")
+            continue
+        require(member.isdir() or member.isfile(), f"unsafe {project} member type")
+        if member.isfile() and member.size:
+            yield member
+
+
+def check_klayout_tar(path, version):
     metadata = sources = False
     license_text = None
     try:
         with tarfile.open(path, "r:*") as archive:
-            for member in archive:
-                require(safe(member.name), "unsafe KLayout member path")
-                if member.issym() or member.islnk():
-                    require(safe(member.linkname), "unsafe KLayout link")
-                    continue
-                require(member.isdir() or member.isfile(), "unsafe KLayout member type")
-                if not member.isfile() or not member.size:
-                    continue
+            for member in source_members(archive, "KLayout", allow_hardlinks=True):
                 name = Path(member.name)
                 if name.name in (
                     "PKG-INFO",
@@ -2112,7 +2186,7 @@ def check_klayout_tar(path, version):
 MAX_RETAINED_SOURCE_BYTES = 256 << 20
 
 
-def klayout_archive(identity, version, policy, opener, report):
+def retain_source_archive(identity, project, tag, policy, opener, report, check_tar):
     binding, url, expected, expected_size = identity
     request = policy.request(
         url, {"User-Agent": "ecos-installer/1.0", "Accept-Encoding": "identity"}
@@ -2121,11 +2195,11 @@ def klayout_archive(identity, version, policy, opener, report):
     size = 0
     for name in ("sources", "licenses"):
         folder = report / name
-        require(not folder.is_symlink(), "unsafe KLayout evidence directory")
+        require(not folder.is_symlink(), f"unsafe {project} evidence directory")
         folder.mkdir(parents=True, exist_ok=True)
-    relative = f"sources/klayout-{version}.tar.gz"
+    relative = f"sources/{project.lower()}-{tag}.tar.gz"
     retained = report / relative
-    require(not retained.is_symlink(), "unsafe KLayout archive path")
+    require(not retained.is_symlink(), f"unsafe {project} archive path")
     with tempfile.TemporaryDirectory(dir=retained.parent) as tmp:
         path = Path(tmp) / "source.tar.gz"
         with opener(request, timeout=120) as response, path.open("wb") as output:
@@ -2135,50 +2209,49 @@ def klayout_archive(identity, version, policy, opener, report):
                 and response.headers.get_content_type()
                 not in ("text/html", "application/xhtml+xml")
                 and encoding.lower() == "identity",
-                "invalid KLayout archive response",
+                f"invalid {project} archive response",
             )
             while block := response.read(1024 * 1024):
                 size += len(block)
                 require(
                     size <= MAX_RETAINED_SOURCE_BYTES,
-                    "KLayout source exceeds retention limit",
+                    f"{project} source exceeds retention limit",
                 )
                 require(
                     expected_size is None or size <= expected_size,
-                    "KLayout source size mismatch",
+                    f"{project} source size mismatch",
                 )
                 digest.update(block)
                 output.write(block)
             length = response.headers.get("Content-Length")
             require(
                 size and (length is None or length == str(size)),
-                "empty or truncated KLayout archive",
+                f"empty or truncated {project} archive",
             )
         require(
             expected_size is None or expected_size == size,
-            "KLayout source size mismatch",
+            f"{project} source size mismatch",
         )
         require(
             digest.hexdigest() == expected,
-            "KLayout source archive SHA-256 mismatch",
+            f"{project} source archive SHA-256 mismatch",
         )
         if urlsplit(url).path.lower().endswith((".gz", ".tgz")):
             with path.open("rb") as stream:
                 require(
                     stream.read(2) == b"\x1f\x8b",
-                    "expected gzip KLayout source archive",
+                    f"expected gzip {project} source archive",
                 )
-        license_text = check_klayout_tar(path, version)
-        license_file = report / "licenses/klayout-SOURCE-LICENSE.txt"
-        require(not license_file.is_symlink(), "unsafe KLayout license path")
-        license_file.write_bytes(license_text)
+        license_text = check_tar(path)
+        license_file = report / f"licenses/{project.lower()}-SOURCE-LICENSE.txt"
+        write_bytes_atomic(license_file, license_text)
         path.replace(retained)
         require(
             not retained.is_symlink()
             and retained.is_file()
             and retained.stat().st_size == size
             and sha256(retained) == expected,
-            "invalid retained KLayout source archive",
+            f"invalid retained {project} source archive",
         )
         return {
             "source_archive_url": url,
@@ -2188,6 +2261,18 @@ def klayout_archive(identity, version, policy, opener, report):
             "source_verified": True,
             "retained_archive": relative,
         }
+
+
+def klayout_archive(identity, version, policy, opener, report):
+    return retain_source_archive(
+        identity,
+        "KLayout",
+        version,
+        policy,
+        opener,
+        report,
+        lambda path: check_klayout_tar(path, version),
+    )
 
 
 def klayout_gpl_audit(
@@ -2252,7 +2337,277 @@ def klayout_gpl_audit(
     return {"version": version, "shared_libraries": len(inventory), **archive}
 
 
-def sbom(snap, digest, klayout, report):
+def gpl_v3(data):
+    try:
+        text = data.decode("utf-8").lower()
+    except UnicodeDecodeError:
+        return False
+    return (
+        "gnu general public license" in text
+        and "version 3" in text
+        and ("free software foundation" in text or "terms and conditions" in text)
+    )
+
+
+def check_opensta_tar(path):
+    metadata = sources = False
+    license_text = None
+    try:
+        with tarfile.open(path, "r:*") as archive:
+            for member in source_members(archive, "OpenSTA"):
+                name = Path(member.name)
+                if name.name == "CMakeLists.txt" and member.size <= 1 << 20:
+                    with archive.extractfile(member) as stream:
+                        text = stream.read(1 << 20).decode("utf-8", "replace")
+                    if "opensta" in text.lower():
+                        metadata = True
+                elif name.name.upper() in ("LICENSE", "COPYING") and member.size <= 4 << 20:
+                    with archive.extractfile(member) as stream:
+                        data = stream.read()
+                    if gpl_v3(data):
+                        license_text = data
+                elif name.suffix.lower() in {
+                    ".c",
+                    ".cc",
+                    ".cpp",
+                    ".cxx",
+                    ".h",
+                    ".hh",
+                    ".hpp",
+                    ".tcl",
+                }:
+                    sources = True
+    except (tarfile.TarError, EOFError) as error:
+        raise ValueError("invalid OpenSTA tar archive") from error
+    require(metadata and sources and license_text, "incomplete OpenSTA source archive")
+    return license_text
+
+
+def placeopt_manifest(tree, version_line, component=None):
+    path = tree / "share/ecc-placeopt/build-manifest.json"
+    require(contained_file(path, tree), "missing or unsafe PlaceOpt build manifest")
+    manifest = load(path)
+    require(
+        isinstance(manifest, dict)
+        and type(manifest.get("schema_version")) is int
+        and manifest["schema_version"] == 1
+        and manifest.get("opensta_linked") is True
+        and isinstance(manifest.get("timing_backend_capabilities"), list)
+        and "opensta" in manifest["timing_backend_capabilities"]
+        and valid_string(manifest.get("profile"))
+        and manifest["profile"].endswith("-opensta")
+        and valid_string(manifest.get("version")),
+        "invalid PlaceOpt OpenSTA build manifest",
+    )
+    if version_line is not None:
+        require(
+            valid_string(version_line)
+            and version_line.startswith("ecc-placeopt ")
+            and len(version_line.split()) >= 2
+            and version_line.split()[1] == manifest["version"],
+            "ecc-placeopt version mismatch",
+        )
+    if "placeopt_commit" in manifest:
+        placeopt_commit = manifest["placeopt_commit"]
+    else:
+        placeopt_commit = manifest.get("git_commit")
+    ecc_tools_commit = manifest.get("ecc_tools_commit")
+    require(
+        valid_string(placeopt_commit)
+        and GIT_COMMIT.fullmatch(placeopt_commit)
+        and valid_string(ecc_tools_commit)
+        and GIT_COMMIT.fullmatch(ecc_tools_commit),
+        "invalid PlaceOpt build provenance commits",
+    )
+    if "opensta_commit" in manifest:
+        require(
+            valid_string(manifest["opensta_commit"])
+            and GIT_COMMIT.fullmatch(manifest["opensta_commit"]),
+            "invalid PlaceOpt OpenSTA commit",
+        )
+    if component is not None:
+        comp_version = component.get("version")
+        comp_commit = component.get("commit")
+        require(valid_string(comp_version), "ecc-placeopt snapshot version mismatch")
+        if comp_commit is not None:
+            require(
+                valid_string(comp_commit)
+                and GIT_COMMIT.fullmatch(comp_commit)
+                and comp_commit.lower() == placeopt_commit.lower(),
+                "ecc-placeopt snapshot commit mismatch",
+            )
+        if "-nightly." not in comp_version:
+            require(
+                comp_version == manifest["version"]
+                or comp_version.startswith(manifest["version"] + "-"),
+                "ecc-placeopt snapshot version mismatch",
+            )
+    for rel_key in ("elf_relpath", "entrypoint_relpath"):
+        rel_val = manifest.get(rel_key)
+        if rel_key == "entrypoint_relpath" and rel_val is None:
+            continue
+        require(
+            valid_string(rel_val)
+            and not Path(rel_val).is_absolute()
+            and ".." not in Path(rel_val).parts
+            and "\\" not in rel_val,
+            "invalid PlaceOpt ELF identity",
+        )
+    require(
+        isinstance(manifest.get("elf_sha256"), str) and SHA.fullmatch(manifest["elf_sha256"]),
+        "invalid PlaceOpt ELF identity",
+    )
+    return manifest
+
+
+def placeopt_elf_inventory(tree, manifest):
+    binary = tree / manifest["elf_relpath"]
+    require(contained_file(binary, tree) and is_elf(binary), "invalid PlaceOpt ELF")
+    entry_rel = manifest.get("entrypoint_relpath", "bin/ecc-placeopt")
+    entry = tree / entry_rel
+    require(
+        contained_file(entry, tree) and os.access(entry, os.X_OK), "invalid PlaceOpt entrypoint"
+    )
+    inventory = {}
+    for path in sorted(files(tree)):
+        if not is_elf(path):
+            continue
+        item = inspect_elf(tree, path)
+        inventory[path] = item
+        for entry_path in item["RPATH"] + item["RUNPATH"]:
+            require("/nix/store/" not in entry_path, f"PlaceOpt Nix store path in {path}")
+        for needed in item["NEEDED"]:
+            require(
+                not re.search(r"libpython|libtorch_python|pybind11", needed, re.IGNORECASE),
+                f"disallowed PlaceOpt dependency {needed} in {path}",
+            )
+    require(
+        binary in inventory and inventory[binary]["sha256"] == manifest["elf_sha256"],
+        "PlaceOpt ELF SHA-256 mismatch",
+    )
+    return list(inventory.values())
+
+
+def opensta_license(tree):
+    folder = tree / "share/ecc-placeopt/licenses"
+    license_path = folder / "LICENSE.opensta"
+    require(
+        contained_file(license_path, tree)
+        and license_path.stat().st_size <= 4 << 20
+        and gpl_v3(license_path.read_bytes()),
+        "missing or invalid OpenSTA GPLv3 license",
+    )
+    for path in (folder / "NOTICE.opensta", folder / "NOTICE"):
+        if contained_file(path, tree) and path.stat().st_size <= 4 << 20:
+            try:
+                text = path.read_text(encoding="utf-8").lower()
+            except UnicodeDecodeError:
+                continue
+            if "opensta" in text and "gpl" in text:
+                return license_path
+    raise ValueError("missing or invalid OpenSTA notice")
+
+
+OPENSTA_DEFAULT_UPSTREAM = "https://github.com/zhaoxueyan1/OpenSTA"
+
+
+def placeopt_opensta_gpl_audit(
+    tree,
+    component,
+    placeopt_verified,
+    report,
+    policy=None,
+    opener=None,
+    source_url_override=None,
+    source_sha_override=None,
+    version_line=None,
+):
+    require(placeopt_verified is True, "PlaceOpt requires verified placement, CTS and routing")
+    require(not tree.is_symlink(), "invalid PlaceOpt tree")
+    tree = tree.resolve(strict=True)
+    require(
+        valid_string(component.get("license"))
+        and re.search(
+            r"(?<![A-Za-z0-9.-])GPL-3\.0-or-later(?![A-Za-z0-9.-])", component["license"]
+        ),
+        "expected GPL-3.0-or-later license for OpenSTA-linked ecc-placeopt",
+    )
+    manifest = placeopt_manifest(tree, version_line, component)
+    inventory = placeopt_elf_inventory(tree, manifest)
+    license_path = opensta_license(tree)
+    report.mkdir(parents=True, exist_ok=True)
+    safe_report(report)
+    opensta_upstream = (
+        component.get("opensta_upstream")
+        or manifest.get("opensta_upstream")
+        or OPENSTA_DEFAULT_UPSTREAM
+    )
+    require(valid_string(opensta_upstream), "invalid OpenSTA upstream URL")
+    audit = {
+        "version": manifest["version"],
+        "profile": manifest["profile"],
+        "opensta_linked": True,
+        "timing_backend_capabilities": manifest["timing_backend_capabilities"],
+        "license": "GPL-3.0-or-later",
+        "component_license": component["license"],
+        "placeopt_source": source(component),
+        "elf_relpath": manifest["elf_relpath"],
+        "elf_sha256": manifest["elf_sha256"],
+        "elf": inventory,
+        "placeopt_upstream": "https://github.com/openecos-projects/ecc-placeopt",
+        "ecc_tools_upstream": "https://github.com/openecos-projects/ecc-tools",
+        "opensta_upstream": opensta_upstream,
+        "source_binding": "ecc_tools_submodule",
+        "source_verified": False,
+    }
+    notice = (
+        f"ECC PlaceOpt {audit['version']} ({audit['profile']}) links OpenSTA (GPL-3.0-or-later).\n"
+        "Preserve the license and notices and provide corresponding source including changes.\n"
+        "Upstream repositories and build revisions\n"
+    )
+    for name in ("placeopt", "ecc_tools", "opensta"):
+        key = name + "_commit"
+        commit = manifest.get(key)
+        if name == "placeopt" and not valid_string(commit):
+            commit = manifest.get("git_commit")
+        audit[key] = commit if valid_string(commit) else "NOASSERTION"
+        notice += f"{audit[name + '_upstream']} @ {audit[key]}\n"
+
+    identity = declared_source(
+        component, ("opensta_source_archive_",), policy, source_url_override, source_sha_override
+    )
+    if identity:
+        require(policy and opener, "missing OpenSTA archive transport")
+        tag = audit["opensta_commit"]
+        if not GIT_COMMIT.fullmatch(tag):
+            tag = identity[2]
+        audit.update(
+            retain_source_archive(
+                identity, "OpenSTA", tag, policy, opener, report, check_opensta_tar
+            )
+        )
+        notice += f"Source archive {audit['source_archive_url']}\nSHA-256 {audit['source_archive_sha256']}\n"
+    else:
+        notice += "OpenSTA comes from the ecc-tools submodule. No source archive was verified.\n"
+
+    licenses = report / "licenses"
+    require(not licenses.is_symlink(), "unsafe OpenSTA license directory")
+    licenses.mkdir(parents=True, exist_ok=True)
+    copy_notices(tree, licenses / "ecc-placeopt")
+    write_bytes_atomic(licenses / "ecc-placeopt-opensta-LICENSE.txt", license_path.read_bytes())
+    gpl = Path("/usr/share/common-licenses/GPL-3")
+    if gpl.is_file():
+        write_bytes_atomic(licenses / "GPL-3.0.txt", gpl.read_bytes())
+    write_bytes_atomic(
+        licenses / "placeopt-opensta-GPL-3.0-or-later-notice.txt",
+        notice.encode("utf-8"),
+    )
+    write(licenses / "placeopt-opensta-gpl-audit.json", audit)
+    write(report / "sources/placeopt-opensta-source.json", audit)
+    return audit
+
+
+def sbom(snap, digest, klayout, placeopt, report):
     root = "SPDXRef-Snapshot"
     packages, relationships = [], []
 
@@ -2306,6 +2661,8 @@ def sbom(snap, digest, klayout, report):
         relate(root, "CONTAINS", identifier)
         if cid == "ecc":
             relate(identifier, "CONTAINS", "SPDXRef-KLayout")
+        if cid == "ecc-placeopt":
+            relate(identifier, "CONTAINS", "SPDXRef-OpenSTA")
     klayout_package = package(
         "SPDXRef-KLayout",
         "klayout",
@@ -2316,6 +2673,24 @@ def sbom(snap, digest, klayout, report):
     )
     if retained := klayout.get("retained_archive"):
         klayout_package["sourceInfo"] = f"Verified source at {retained}"
+    commit = placeopt.get("opensta_commit")
+    tools_commit = placeopt.get("ecc_tools_commit")
+    if valid_string(commit) and GIT_COMMIT.fullmatch(commit):
+        opensta_version = commit
+    elif valid_string(tools_commit) and GIT_COMMIT.fullmatch(tools_commit):
+        opensta_version = f"ecc-tools@{tools_commit[:12]}"
+    else:
+        opensta_version = "NOASSERTION"
+    opensta_package = package(
+        "SPDXRef-OpenSTA",
+        "opensta",
+        opensta_version,
+        "GPL-3.0-or-later",
+        placeopt.get("source_archive_url", placeopt["opensta_upstream"]),
+        placeopt.get("source_archive_sha256"),
+    )
+    if retained := placeopt.get("retained_archive"):
+        opensta_package["sourceInfo"] = f"Verified source at {retained}"
     write(
         report / "sources/snapshot-sources.json",
         {"snapshot_digest": digest, "components": sources},
@@ -2338,7 +2713,7 @@ def sbom(snap, digest, klayout, report):
     )
 
 
-def compliance(snap, data, report, result, args):
+def compliance(snap, data, report, result, args, placeopt_version_line):
     components = snap["components"]
     trees = {}
     for cid, component in components.items():
@@ -2351,6 +2726,7 @@ def compliance(snap, data, report, result, args):
         if tree.exists():
             copy_notices(tree, report / "licenses/components" / cid)
             trees[cid] = tree
+    require("ecc-placeopt" in trees, "missing ecc-placeopt tree")
     passed(
         result,
         "kepler_dependencies_audit",
@@ -2380,7 +2756,25 @@ def compliance(snap, data, report, result, args):
         args.klayout_source_sha256,
     )
     passed(result, "klayout_gpl_audit", klayout)
-    sbom(snap, result["snapshot_digest"], klayout, report)
+    component = components["ecc-placeopt"]
+    hosts = {"github.com", "codeload.github.com"}
+    for url in (component.get("opensta_source_archive_url"), args.opensta_source_url):
+        if valid_string(url) and (host := urlsplit(url).hostname):
+            hosts.add(host)
+    policy = StaticRedirects(args.allow_insecure_upstream, hosts)
+    placeopt = placeopt_opensta_gpl_audit(
+        trees["ecc-placeopt"],
+        component,
+        all(result[name] is True for name in ("placement", "cts", "routing")),
+        report,
+        policy,
+        static_opener(policy),
+        args.opensta_source_url,
+        args.opensta_source_sha256,
+        version_line=placeopt_version_line,
+    )
+    passed(result, "placeopt_opensta_gpl_audit", placeopt)
+    sbom(snap, result["snapshot_digest"], klayout, placeopt, report)
 
 
 def safe_report(report):
@@ -2442,6 +2836,10 @@ def accept(args, result):
         "candidate compatibility mismatch",
     )
 
+    placeopt_version_line = (
+        execute("ecc-placeopt", "--version", capture=True).decode("utf-8").strip()
+    )
+    require(placeopt_version_line.startswith("ecc-placeopt "), "invalid ecc-placeopt version")
     project = args.work_dir / "gcd-project"
     require(not project.exists(), "GCD project must be fresh")
     execute("ecc", "init", project, "--example", "gcd")
@@ -2450,7 +2848,7 @@ def accept(args, result):
     execute("ecc", "run", "--project", project, "--workspace", "gcd-gate", "--json")
     verify_stages(project, execute, result)
     safe_report(args.report_dir)
-    compliance(snap, data, args.report_dir, result, args)
+    compliance(snap, data, args.report_dir, result, args, placeopt_version_line)
     require(all(result[name] is True for name in GATES), "incomplete gate results")
 
 
@@ -2468,20 +2866,22 @@ def main():
     parser.add_argument("--trust-root", type=Path)
     parser.add_argument("--klayout-source-url")
     parser.add_argument("--klayout-source-sha256")
+    parser.add_argument("--opensta-source-url")
+    parser.add_argument("--opensta-source-sha256")
     parser.add_argument("--allow-insecure-upstream", action="store_true")
     for name in ("channel", "release_tag", "snapshot_digest"):
         parser.add_argument(name, nargs="?")
     args = parser.parse_args()
-    source_options = (args.klayout_source_url, args.klayout_source_sha256)
-    override = any(option is not None for option in source_options)
-    if override and not (
-        args.allow_insecure_upstream
-        and args.klayout_source_url
-        and SHA.fullmatch(args.klayout_source_sha256 or "")
+    for name, url, checksum in (
+        ("KLayout", args.klayout_source_url, args.klayout_source_sha256),
+        ("OpenSTA", args.opensta_source_url, args.opensta_source_sha256),
     ):
-        parser.error(
-            "KLayout overrides require --allow-insecure-upstream and both source URL and SHA-256"
-        )
+        if (url is not None or checksum is not None) and not (
+            args.allow_insecure_upstream and url and SHA.fullmatch(checksum or "")
+        ):
+            parser.error(
+                f"{name} overrides require --allow-insecure-upstream and both source URL and SHA-256"
+            )
     if args.self_check:
         self_check(environment())
         return 0

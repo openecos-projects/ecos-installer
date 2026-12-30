@@ -166,7 +166,15 @@ python3 nix/scripts/publish.py suite --site site --trust-root root.json --date "
 
 发布环境变量 `COMPONENT_LICENSES` 为 JSON 对象，键是 Registry 中各工具名（含 `ecos-agent`、`ecc-placeopt`）以及 `pdk`、`ecos-studio`，值为审核过的许可证表达式。Kepler Formal 使用 Apache-2.0。配置 `GCD_GATE_IMAGE` 为带 `@sha256:<64-hex>` 的受控验收镜像。镜像需预装发布版 ecosup、受信公钥、GCD 用例及审计材料。入口参数依次为通道、标签、候选摘要。工作流只挂载只读 `/candidate`（含 `v1/`）和可写 `/report`，使用空 HOME/XDG 以及系统 PATH。
 
-镜像必须用候选签名索引实际安装、核对 `ecc version --json`，运行 GCD RTL-to-GDS。向 `/report/result.json` 写入 `snapshot_digest`、由实测协议转换得到的 `compatibility`，以及全部布尔绿灯 `synthesis`、`read_slang`、`abc`、`preplace`、`timing_opt`、`rcx`、`sta`、`kepler_lec`、`harden_gds_merge`、`kepler_dependencies_audit`、`klayout_gpl_audit`。后两项需合规负责人确认 Kepler 传递依赖与 KLayout GPL-3.0-or-later 进程内集成。还需提供含 packages 的 `sbom.spdx.json`、`licenses/` 和 `sources/`，包括适用的对应源码或长期可取的来源和摘要。
+镜像必须用候选签名索引实际安装、核对 `ecc version --json` 和 `ecc-placeopt --version`，运行 17 步 GCD RTL-to-GDS 流程。向 `/report/result.json` 写入 `snapshot_digest`、由实测协议转换得到的 `compatibility`，以及 13 个布尔值。`synthesis`、`read_slang`、`abc`、`placement`、`cts`、`routing`、`rcx`、`sta`、`kepler_lec`、`harden_gds_merge`、`kepler_dependencies_audit`、`klayout_gpl_audit`、`placeopt_opensta_gpl_audit` 均须为 `true`。
+
+合规负责人需复核三项审计。
+
+- Kepler Formal（Apache-2.0）检查传递依赖是否完整，是否包含禁止的库。
+- KLayout（GPL-3.0-or-later）核对进程内 GDS 合并结果、共享库版本和留存的对应源码归档。
+- ECC PlaceOpt / OpenSTA（GPL-3.0-or-later）核对布局、时钟树综合和布线的执行工具、构建清单、ELF 依赖、许可证与声明。快照指定 OpenSTA 源码归档时，校验摘要并留存归档。否则记录三个上游仓库及提交，`source_verified` 为 `false`，发布前仍需确认对应源码可获取。
+
+镜像还需提供含 packages 的 `sbom.spdx.json`、`licenses/` 和 `sources/`，包括适用的对应源码或长期可取的来源和摘要。
 
 任一门禁失败不更新通道。通过后写入验收状态和报告摘要，重算最终 Snapshot 摘要并重新签名、验签。候选与最终摘要因此不同。归档 `manifest.json`、`provenance.json`、`THIRD_PARTY_NOTICES`、签名快照、验收及审计证据，需另行长期保存合规材料。先发布不可变快照，再发布兼容数组和通道指针。
 

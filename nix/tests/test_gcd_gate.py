@@ -15,7 +15,7 @@ import tempfile
 import textwrap
 import threading
 import unittest
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -118,6 +118,8 @@ class ObjectHandler(BaseHTTPRequestHandler):
             return
         partial = self.headers.get("Range") == "bytes=10-"
         data = BODY[10:] if partial else BODY
+        if self.path == "/opensta.tar.gz":
+            data = self.server.opensta
         if self.path == "/source.tar.gz":
             data = self.server.archive
         self.send_response(206 if partial else 200)
@@ -151,7 +153,15 @@ class Fixture(unittest.TestCase):
             "pdk_profiles": {CCS: []},
             "suites": {
                 "ecc_only": ["ecc"],
-                "studio_agent": ["ecc", "ecos-agent", "ecc-fe", "slang", "verilator"],
+                "backend_default": ["ecc", "kepler-formal", "ecc-placeopt"],
+                "studio_agent": [
+                    "ecc",
+                    "ecc-placeopt",
+                    "ecos-agent",
+                    "ecc-fe",
+                    "slang",
+                    "verilator",
+                ],
             },
             "components": {
                 cid: {
@@ -168,6 +178,7 @@ class Fixture(unittest.TestCase):
                 for cid, version, char in (
                     ("ecc", "0.8.0", "a"),
                     ("kepler-formal", "1.0", "b"),
+                    ("ecc-placeopt", "0.1.0", "1"),
                     ("ecos-agent", "0.1.0", "c"),
                     ("ecc-fe", "1.0", "d"),
                     ("slang", "1.0", "e"),
@@ -175,6 +186,8 @@ class Fixture(unittest.TestCase):
                 )
             },
         }
+
+        self.snap["components"]["ecc-placeopt"]["license"] = "GPL-3.0-or-later"
 
     def upstream(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), ObjectHandler)
@@ -458,6 +471,21 @@ class CompatibilityTests(Fixture):
                         PROBE,
                     )
 
+    def test_optional_placeopt_probe(self):
+        gate.validate_probe(PROBE)
+        gate.validate_probe(PROBE | {"placeoptAvailable": True, "placeoptVersion": "0.1.0"})
+        gate.validate_probe(PROBE | {"placeoptVersion": None})
+        gate.validate_probe(PROBE | {"placeoptAvailable": True})
+        for extra in (
+            {"placeoptAvailable": False},
+            {"placeoptAvailable": 1},
+            {"placeoptVersion": ""},
+            {"placeoptVersion": False},
+            {"placeoptProfile": "cpu-opensta"},
+        ):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "probe"):
+                gate.validate_probe(PROBE | extra)
+
     def test_invalid_agent_measurements(self):
         for field in PROBE:
             incomplete = PROBE.copy()
@@ -605,24 +633,34 @@ def flow(project):
     put(project / "rtl/gcd.v", b"module gcd(); endmodule\n")
     ws = project / "gcd-gate"
     steps = [
-        "synthesis",
-        "preplace",
-        "timing_optimization",
-        "filler",
-        "rcx",
-        "sta",
-        "post_route_lec",
-        "harden",
+        ("synthesis", "yosys"),
+        ("pre_floorplan", "ecc"),
+        ("macro_placement", "ecc"),
+        ("post_floorplan", "ecc"),
+        ("placement", "placeopt"),
+        ("cts", "placeopt"),
+        ("routing", "placeopt"),
+        ("filler", "ecc"),
+        ("lvs", "ecc"),
+        ("drc", "ecc"),
+        ("antenna_check", "ecc"),
+        ("post_route_lec", "kepler_formal"),
+        ("rcx", "ecc"),
+        ("sta", "ecc"),
+        ("power_analysis", "ecc"),
+        ("emir", "ecc"),
+        ("harden", "ecc"),
     ]
-    gate.write(
-        ws / "home/flow.json",
+    records = [
         {
-            "steps": [
-                {"name": name, "state": "Success", "directory": f"{i}-{name}"}
-                for i, name in enumerate(steps)
-            ]
-        },
-    )
+            "name": name,
+            "tool": tool,
+            "state": "Skipped" if name == "emir" else "Success",
+            "directory": f"{i}-{name}",
+        }
+        for i, (name, tool) in enumerate(steps)
+    ]
+    gate.write(ws / "home/flow.json", {"steps": records})
     for suffix in ("", "_golden", "_sim"):
         put(ws / f"0-synthesis/output/gcd_synthesis{suffix}.v.gz", b"module gcd(); endmodule")
     gate.write(
@@ -630,12 +668,15 @@ def flow(project):
         {"design": {"num_cells": 7, "num_cells_by_type": {"NAND2_X1": 7}}},
     )
     put(ws / "0-synthesis/log/synthesis.log", b"ABC RESULTS: NAND2_X1 cells: 7\n")
-    for index, name in enumerate(("preplace", "timing_optimization"), 1):
-        directory = ws / f"{index}-{name}"
-        put(directory / "output/gcd.def.gz", b"DESIGN gcd ;")
+    for record in records:
+        if record["tool"] != "placeopt":
+            continue
+        name = record["name"]
+        directory = ws / record["directory"]
+        put(directory / f"output/gcd_{name}.def.gz", b"DESIGN gcd ;")
         put(directory / f"output/gcd_{name}.v", b"module gcd(); endmodule")
         put(directory / "log/run.log", b"done")
-    put(ws / "3-filler/output/gcd_filler.v.gz", b"// filler\nmodule gcd(); endmodule")
+    put(ws / "7-filler/output/gcd_filler.v.gz", b"// filler\nmodule gcd(); endmodule")
     gate.write(
         ws / "config/rcx_ecc.json",
         {
@@ -650,7 +691,7 @@ def flow(project):
     rc_corners = []
     for corner, suffix, scale in (("TYPICAL_25C", ".spef.gz", 1), ("WORST_m40C", ".spef", 2)):
         stem = f"gcd_{corner}"
-        path = ws / "4-rcx/output" / (stem + suffix)
+        path = ws / "12-rcx/output" / (stem + suffix)
         put(path, SPEF.replace(b"_UNIT 1 ", f"_UNIT {scale} ".encode()))
         totals = {
             "coupling_capacitance_ff": 0.5 * scale,
@@ -683,7 +724,7 @@ def flow(project):
         "worst_total_resistance_ohm": 4.6,
     }
     gate.write(
-        ws / "4-rcx/feature/rcx.step.json",
+        ws / "12-rcx/feature/rcx.step.json",
         {
             "rcx": {
                 "electrical_summary": {"corners": electrical, **worst},
@@ -702,7 +743,7 @@ def flow(project):
         },
     )
     gate.write(
-        ws / "4-rcx/feature/rcx_summary.json",
+        ws / "12-rcx/feature/rcx_summary.json",
         {"schema_version": 1, "design": "gcd", "corners": rows},
     )
     gate.write(
@@ -717,21 +758,21 @@ def flow(project):
     )
     corners = ["ff_m40/TYPICAL", "ss_125/WORST"]
     gate.write(
-        ws / "5-sta/feature/sta_published_corners.json",
+        ws / "13-sta/feature/sta_published_corners.json",
         {"schema_version": 1, "corners": corners},
     )
     for label in corners:
         metrics = {"wns": 0.01, "tns": 0, "nvp": 0}
         gate.write(
-            ws / "5-sta/feature" / label / "qor_summary.json",
+            ws / "13-sta/feature" / label / "qor_summary.json",
             {
                 "path_groups": [],
                 "summary": {"setup": metrics | {"frequency_mhz": 100}, "hold": metrics},
             },
         )
-        gate.write(ws / "5-sta/feature" / label / "timing_paths.json", timing_paths(label))
+        gate.write(ws / "13-sta/feature" / label / "timing_paths.json", timing_paths(label))
         for name in gate.STA_REPORTS:
-            put(ws / "5-sta/report" / label / name, b"slack met")
+            put(ws / "13-sta/report" / label / name, b"slack met")
     proof = {
         "status": "proven",
         "status_report": "report/status.txt",
@@ -739,15 +780,15 @@ def flow(project):
     }
     for side, path in (
         ("golden", ws / "0-synthesis/output/gcd_synthesis.v.gz"),
-        ("gate", ws / "3-filler/output/gcd_filler.v.gz"),
+        ("gate", ws / "7-filler/output/gcd_filler.v.gz"),
     ):
         bind_netlist(proof, side, path, ws)
-    gate.write(ws / "6-post_route_lec/output/gcd_post_route_lec_result.json", proof)
+    gate.write(ws / "11-post_route_lec/output/gcd_post_route_lec_result.json", proof)
     put(
-        ws / "6-post_route_lec/report/status.txt",
+        ws / "11-post_route_lec/report/status.txt",
         b"kepler-formal LEC completed with proven equivalence.\n",
     )
-    gds = ws / "7-harden/output/gcd.gds"
+    gds = ws / "16-harden/output/gcd.gds"
     put(gds, b"merged-gds")
     gate.write(
         gds.with_suffix(".merge.json"),
@@ -767,12 +808,12 @@ class SiliconTests(Fixture):
         super().setUp()
         flow(self.project)
         self.stats = self.ws / "0-synthesis/feature/synthesis_stat.json"
-        self.gds = self.ws / "7-harden/output/gcd.merge.json"
-        self.lec = self.ws / "6-post_route_lec/output/gcd_post_route_lec_result.json"
+        self.gds = self.ws / "16-harden/output/gcd.merge.json"
+        self.lec = self.ws / "11-post_route_lec/output/gcd_post_route_lec_result.json"
         self.ledger = self.ws / "home/flow.json"
 
         self.golden = self.ws / "0-synthesis/output/gcd_synthesis.v.gz"
-        self.gate = self.ws / "3-filler/output/gcd_filler.v.gz"
+        self.gate = self.ws / "7-filler/output/gcd_filler.v.gz"
 
     def check_lec(self):
         return gate.kepler_lec(self.lec.parents[1], self.ws, self.golden, self.gate)
@@ -805,8 +846,37 @@ class SiliconTests(Fixture):
         gate.verify_stages(self.project, self.execute, result)
         return result
 
-    def test_all_nine(self):
-        self.assertEqual(self.verify()["details"].keys(), set(publish.GATES[:9]))
+    def test_all_ten(self):
+        details = self.verify()["details"]
+        self.assertEqual(details.keys(), set(publish.GATES[:10]))
+        for name in ("placement", "cts", "routing"):
+            self.assertEqual(
+                details[name],
+                {
+                    "tool": "placeopt",
+                    "def": f"gcd_{name}.def.gz",
+                    "netlist": f"gcd_{name}.v",
+                    "log": "run.log",
+                },
+            )
+
+    def test_placeopt_requires_tool_and_artifacts(self):
+        gate.write(self.project / "project.json", {"design_name": "gcd"})
+        for record in gate.load(self.ledger)["steps"]:
+            if record["tool"] != "placeopt":
+                continue
+            name = record["name"]
+            directory = self.ws / record["directory"]
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "requires placeopt"):
+                gate.placeopt_stage(directory, name, record | {"tool": "ecc"}, self.project)
+            put(directory / f"output/other_{name}.v", b"unrelated")
+            for path in (f"output/gcd_{name}.def.gz", f"output/gcd_{name}.v", "log/run.log"):
+                with self.subTest(name=name, path=path):
+                    file = directory / path
+                    saved = file.rename(directory / "saved")
+                    with self.assertRaises(ValueError):
+                        gate.placeopt_stage(directory, name, record, self.project)
+                    saved.rename(file)
 
     def test_synthesis_requires_primary_netlist(self):
         self.golden.unlink()
@@ -1104,8 +1174,8 @@ class SiliconTests(Fixture):
         explicit = self.golden.parents[1] / ".generations/run/output/gcd_synthesis.v.gz"
         explicit.parent.mkdir(parents=True)
         shutil.copyfile(self.golden, explicit)
-        records[6]["info"] = {"golden_verilog": str(explicit.relative_to(self.ws))}
-        records.insert(6, {"name": "lec@filler", "state": "Success"})
+        records[11]["info"] = {"golden_verilog": str(explicit.relative_to(self.ws))}
+        records.insert(11, {"name": "lec@filler", "state": "Success"})
         gate.write(self.ledger, {"steps": records})
         self.verify()
         shutil.rmtree(self.root / "slang")
@@ -1117,7 +1187,7 @@ class SiliconTests(Fixture):
         records = gate.load(self.ledger)["steps"]
         explicit = self.ws / "reference.v.gz"
         shutil.copyfile(self.golden, explicit)
-        records[6]["info"] = {"golden_verilog": explicit.name}
+        records[11]["info"] = {"golden_verilog": explicit.name}
         gate.write(self.ledger, {"steps": records})
         gate.write(self.lec, gate.load(self.lec) | {"golden_verilog": explicit.name})
         with self.assertRaisesRegex(ValueError, "declared LEC golden"):
@@ -1128,7 +1198,7 @@ class SiliconTests(Fixture):
         bind_netlist(doc, "golden", self.gate, self.ws)
         gate.write(self.lec, doc)
         records = gate.load(self.ledger)["steps"]
-        records[6]["info"] = {"golden_verilog": doc["gate_verilog"]}
+        records[11]["info"] = {"golden_verilog": doc["gate_verilog"]}
         gate.write(self.ledger, {"steps": records})
         with self.assertRaisesRegex(ValueError, "declared LEC golden"):
             self.verify()
@@ -1153,10 +1223,9 @@ class SiliconTests(Fixture):
 
     def test_lec_routing_fallback(self):
         records = gate.load(self.ledger)["steps"]
-        records[3].update(name="routing", directory="3-routing")
-        records.insert(6, {"name": "cts", "state": "Skipped"})
+        records = [record for record in records if record["name"] != "filler"]
         gate.write(self.ledger, {"steps": records})
-        routing = self.ws / "3-routing/output/gcd_routing.v"
+        routing = self.ws / "6-routing/output/gcd_routing.v"
         put(routing, b"// routed\nmodule gcd(); endmodule")
         doc = gate.load(self.lec)
         bind_netlist(doc, "gate", routing, self.ws)
@@ -1170,13 +1239,16 @@ class SiliconTests(Fixture):
 
     def test_lec_input_step_priority(self):
         records = gate.load(self.ledger)["steps"]
-        records.insert(6, {"name": "placement", "state": "Success"})
-        records.append({"name": "routing", "state": "Success"})
         steps = {record["name"]: record for record in records}
         self.assertEqual(gate.lec_input_step(steps, {}), "filler")
+        for name in ("routing", "filler"):
+            self.assertEqual(gate.lec_input_step(steps, {"input_step": name}), name)
+        steps["routing"] = steps.pop("routing")
         for name in (
             None,
             "",
+            "placement",
+            "cts",
             "routing",
             "synthesis",
             "unknown",
@@ -1190,25 +1262,45 @@ class SiliconTests(Fixture):
                 gate.lec_input_step(steps, {"input_step": name})
         with self.assertRaisesRegex(ValueError, "missing upstream"):
             gate.lec_input_step({"synthesis": {}, "post_route_lec": {}}, {})
-        records[7]["info"] = {"input_step": "timing_optimization"}
+        records[11]["info"] = {"input_step": "routing"}
         gate.write(self.ledger, {"steps": records})
         doc = gate.load(self.lec)
-        bind_netlist(
-            doc, "gate", self.ws / "2-timing_optimization/output/gcd_timing_optimization.v", self.ws
-        )
+        bind_netlist(doc, "gate", self.ws / "6-routing/output/gcd_routing.v", self.ws)
         gate.write(self.lec, doc)
         self.verify()
+
+    def test_canonical_flow_order_enforced(self):
+        records = gate.load(self.ledger)["steps"]
+        reordered = list(records)
+        reordered[4], reordered[5] = reordered[5], reordered[4]
+        gate.write(self.ledger, {"steps": reordered})
+        with self.assertRaisesRegex(ValueError, "out-of-order"):
+            self.verify()
+        gate.write(self.ledger, {"steps": records})
+        bad_emir = [dict(r, state="Failed") if r["name"] == "emir" else r for r in records]
+        gate.write(self.ledger, {"steps": bad_emir})
+        with self.assertRaisesRegex(ValueError, "emir state"):
+            self.verify()
+        gate.write(self.ledger, {"steps": records})
+        routing_def = self.ws / "6-routing/output/gcd_routing.def.gz"
+        other_def = routing_def.with_name("other_routing.def.gz")
+        routing_def.rename(other_def)
+        try:
+            with self.assertRaisesRegex(ValueError, "DEF and netlist design mismatch"):
+                self.verify()
+        finally:
+            other_def.rename(routing_def)
 
     def test_lec_upstream_must_succeed(self):
         path = self.ws / "home/flow.json"
         doc = gate.load(path)
-        doc["steps"][3]["state"] = "Failed"
+        doc["steps"][7]["state"] = "Failed"
         gate.write(path, doc)
         with self.assertRaisesRegex(ValueError, "filler state"):
             self.verify()
 
     def test_sta_corner_contract(self):
-        step = self.ws / "5-sta"
+        step = self.ws / "13-sta"
         path = step / "feature/sta_published_corners.json"
         doc = gate.load(path)
         for corners in (
@@ -1231,7 +1323,7 @@ class SiliconTests(Fixture):
             gate.sta(step)
 
     def test_sta_structured_qor(self):
-        step = self.ws / "5-sta"
+        step = self.ws / "13-sta"
         path = step / "feature/ss_125/WORST/qor_summary.json"
         doc = gate.load(path)
         setup = doc["summary"]["setup"]
@@ -1260,7 +1352,7 @@ class SiliconTests(Fixture):
             gate.sta(step)
 
     def test_sta_timing_paths(self):
-        step = self.ws / "5-sta"
+        step = self.ws / "13-sta"
         path = step / "feature/ss_125/WORST/timing_paths.json"
         doc = gate.load(path)
         setup, hold = doc["paths"]
@@ -1305,13 +1397,13 @@ class SiliconTests(Fixture):
             ),
             {"a_b_m23p5/__", "a_b_m23p5/rc_x"},
         )
-        for kind, step in (("sta", "5-sta"), ("rcx", "4-rcx")):
+        for kind, step in (("sta", "13-sta"), ("rcx", "12-rcx")):
             gate.write(self.ws / f"config/{kind}_ecc.json", {})
             with self.assertRaisesRegex(ValueError, "no configured"):
                 getattr(gate, kind)(self.ws / step)
 
     def test_rcx_strict_json_and_gzip(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         summary = step / "feature/rcx_summary.json"
         raw = summary.read_bytes()
         for extra in (b'"schema_version": 1,', b'"value": NaN,'):
@@ -1325,7 +1417,7 @@ class SiliconTests(Fixture):
             gate.rcx(step)
 
     def test_rcx_requires_electrical_data_and_gcd(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         summary = step / "feature/rcx_summary.json"
         doc = gate.load(summary)
         path = step / "output/gcd_TYPICAL_25C.spef.gz"
@@ -1361,7 +1453,7 @@ class SiliconTests(Fixture):
                     gate.rcx(step)
 
     def test_rcx_requires_positive_capacitance_and_resistance(self):
-        path = self.ws / "4-rcx/output/gcd_WORST_m40C.spef"
+        path = self.ws / "12-rcx/output/gcd_WORST_m40C.spef"
         for cap, res in ((0.0, 0.0), (0.0, 1.0), (1.0, 0.0)):
             net = f"*D_NET clk {cap}\n*CAP\n1 a {cap}\n*RES\n1 a b {res}\n*END\n"
             put(path, SPEF_HEADER + net.encode())
@@ -1372,7 +1464,7 @@ class SiliconTests(Fixture):
                 gate.check_spef(path, "gcd")
 
     def test_rcx_requires_summary_or_step(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         path = step / "feature/rcx.step.json"
         path.unlink()
         self.assertTrue(gate.rcx(step)["summary_verified"])
@@ -1385,7 +1477,7 @@ class SiliconTests(Fixture):
                 gate.rcx(step)
 
     def test_rcx_requires_complete_step_metrics(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         path = step / "feature/rcx.step.json"
         summary = step / "feature/rcx_summary.json"
         doc = gate.load(path)
@@ -1416,7 +1508,7 @@ class SiliconTests(Fixture):
                     gate.rcx(step)
 
     def test_rcx_rejects_swapped_corners_without_summary(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         (step / "feature/rcx_summary.json").unlink()
         typical = step / "output/gcd_TYPICAL_25C.spef.gz"
         worst = step / "output/gcd_WORST_m40C.spef"
@@ -1433,7 +1525,7 @@ class SiliconTests(Fixture):
             gate.rcx(step)
 
     def test_rcx_step_measurement_mismatches(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         path = step / "feature/rcx.step.json"
         facts = gate.load(path)["rcx"]
         electrical = facts["electrical_summary"]
@@ -1469,7 +1561,7 @@ class SiliconTests(Fixture):
                 gate.rcx(step)
 
     def test_rcx_reconciles_failure_records_and_corner_counts(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         path = step / "feature/rcx.step.json"
         doc = gate.load(path)
         facts = doc["rcx"]
@@ -1499,7 +1591,7 @@ class SiliconTests(Fixture):
             source[field] = valid
 
     def test_rcx_scaled_units(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         path = step / "output/gcd_WORST_m40C.spef"
         put(path, SPEF.replace(b"1 FF", b"0.002 PF").replace(b"1 OHM", b"0.002 KOHM"))
         summary = step / "feature/rcx_summary.json"
@@ -1509,7 +1601,7 @@ class SiliconTests(Fixture):
         self.assertTrue(gate.rcx(step)["summary_verified"])
 
     def test_rcx_summary_and_file_set(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         summary = step / "feature/rcx_summary.json"
         doc = gate.load(summary)
         self.assertTrue(gate.rcx(step)["summary_verified"])
@@ -1566,7 +1658,7 @@ class SiliconTests(Fixture):
             gate.rcx(step)
 
     def test_rcx_signoff_metrics(self):
-        step = self.ws / "4-rcx"
+        step = self.ws / "12-rcx"
         path = step / "feature/rcx.step.json"
         doc = gate.load(path)
         metrics = doc["rcx"]["signoff_metrics"]
@@ -1587,18 +1679,18 @@ class SiliconTests(Fixture):
         for path in (
             "0-synthesis/output/gcd_synthesis.v.gz",
             "0-synthesis/log/synthesis.log",
-            "1-preplace/output/gcd.def.gz",
-            "2-timing_optimization/output/gcd_timing_optimization.v",
-            "2-timing_optimization/log/run.log",
-            "4-rcx/output/gcd_TYPICAL_25C.spef.gz",
-            "5-sta/feature/sta_published_corners.json",
-            "5-sta/feature/ss_125/WORST/qor_summary.json",
-            "3-filler/output/gcd_filler.v.gz",
+            "4-placement/output/gcd_placement.def.gz",
+            "5-cts/output/gcd_cts.v",
+            "6-routing/log/run.log",
+            "12-rcx/output/gcd_TYPICAL_25C.spef.gz",
+            "13-sta/feature/sta_published_corners.json",
+            "13-sta/feature/ss_125/WORST/qor_summary.json",
+            "7-filler/output/gcd_filler.v.gz",
             "config/rcx_ecc.json",
             "config/sta_ecc.json",
-            "5-sta/feature/ss_125/WORST/timing_paths.json",
+            "13-sta/feature/ss_125/WORST/timing_paths.json",
             *(
-                f"5-sta/report/ss_125/WORST/{name}.rpt"
+                f"13-sta/report/ss_125/WORST/{name}.rpt"
                 for name in (
                     "qor_summary",
                     "timing_max_in2out",
@@ -1607,8 +1699,8 @@ class SiliconTests(Fixture):
                     "timing_max_reg2reg",
                 )
             ),
-            "6-post_route_lec/report/status.txt",
-            "7-harden/output/gcd.gds",
+            "11-post_route_lec/report/status.txt",
+            "16-harden/output/gcd.gds",
         ):
             with self.subTest(path=path):
                 file = self.ws / path
@@ -1650,7 +1742,7 @@ class SiliconTests(Fixture):
     def test_incomplete_step_or_proof(self):
         path = self.ws / "home/flow.json"
         doc = gate.load(path)
-        doc["steps"][6]["state"] = "incomplete"
+        doc["steps"][11]["state"] = "incomplete"
         gate.write(path, doc)
         with self.assertRaisesRegex(ValueError, "post_route_lec"):
             self.verify()
@@ -1698,6 +1790,310 @@ def library(path, *flags):
         input=b"int fixture(void) {return 0;}",
         check=True,
     )
+
+
+OPENSTA_UPSTREAM = "https://github.com/zhaoxueyan1/OpenSTA"
+GPL3 = (
+    b"GNU GENERAL PUBLIC LICENSE\n"
+    b"Version 3, 29 June 2007\n"
+    b"Copyright (C) 2007 Free Software Foundation, Inc.\n"
+    b"TERMS AND CONDITIONS\n"
+)
+
+
+def placeopt_tree(tree):
+    binary = tree / "bin/ecc-placeopt"
+    binary.parent.mkdir(parents=True)
+    shutil.copy("/usr/bin/true", binary)
+    share = tree / "share/ecc-placeopt"
+    gate.write(
+        share / "build-manifest.json",
+        {
+            "schema_version": 1,
+            "version": "0.1.0",
+            "profile": "cpu-opensta",
+            "opensta_linked": True,
+            "timing_backend_capabilities": ["opensta", "ista_inc"],
+            "elf_relpath": "bin/ecc-placeopt",
+            "elf_sha256": gate.sha256(binary),
+            "placeopt_commit": "a" * 40,
+            "ecc_tools_commit": "b" * 40,
+            "opensta_commit": "c" * 40,
+        },
+    )
+    put(share / "licenses/LICENSE.opensta", GPL3)
+    put(share / "licenses/NOTICE", b"OpenSTA is linked under GPL-3.0-or-later.\n")
+
+
+def opensta_archive(
+    license_text=GPL3,
+    source=b"int sta();",
+    source_name="src/Sta.hh",
+    cmake=b"project(OpenSTA)\n",
+    extra=None,
+):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as tar:
+        entries = [("COPYING", license_text), (source_name, source)]
+        if cmake is not None:
+            entries.append(("CMakeLists.txt", cmake))
+        for name, data in entries:
+            entry = tarfile.TarInfo(f"OpenSTA/{name}")
+            entry.size = len(data)
+            tar.addfile(entry, io.BytesIO(data))
+        if extra:
+            tar.addfile(extra)
+    return stream.getvalue()
+
+
+class PlaceOptAuditTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.tree = self.root / "placeopt"
+        placeopt_tree(self.tree)
+        self.share = self.tree / "share/ecc-placeopt"
+        self.manifest = self.share / "build-manifest.json"
+        self.component = self.snap["components"]["ecc-placeopt"]
+        self.url = "http://127.0.0.1/opensta.tar.gz"
+        self.policy = gate.StaticRedirects(True, {"127.0.0.1"})
+
+    def audit(self, verified=True, **kwargs):
+        return gate.placeopt_opensta_gpl_audit(
+            self.tree, self.component, verified, self.report, **kwargs
+        )
+
+    def test_submodule_provenance_and_license(self):
+        audit = self.audit(version_line="ecc-placeopt 0.1.0 (cpu-opensta)")
+        self.assertEqual(audit["source_binding"], "ecc_tools_submodule")
+        self.assertFalse(audit["source_verified"])
+        self.assertNotIn("retained_archive", audit)
+        self.assertEqual(audit["opensta_upstream"], OPENSTA_UPSTREAM)
+        self.assertEqual(audit["elf"][0]["sha256"], gate.sha256(self.tree / "bin/ecc-placeopt"))
+        licenses = self.report / "licenses"
+        self.assertEqual(gate.load(licenses / "placeopt-opensta-gpl-audit.json"), audit)
+        self.assertEqual(gate.load(self.report / "sources/placeopt-opensta-source.json"), audit)
+        self.assertEqual((licenses / "ecc-placeopt-opensta-LICENSE.txt").read_bytes(), GPL3)
+        if Path("/usr/share/common-licenses/GPL-3").exists():
+            self.assertTrue((licenses / "GPL-3.0.txt").stat().st_size)
+        notice = (licenses / "placeopt-opensta-GPL-3.0-or-later-notice.txt").read_text()
+        for name in ("placeopt", "ecc_tools", "opensta"):
+            commit = name + "_commit"
+            self.assertEqual(audit[commit], gate.load(self.manifest)[commit])
+            self.assertIn(audit[commit], notice)
+            self.assertIn(audit[name + "_upstream"], notice)
+        manifest = gate.load(self.manifest)
+        del manifest["opensta_commit"]
+        gate.write(self.manifest, manifest)
+        self.assertEqual(self.audit()["opensta_commit"], "NOASSERTION")
+
+    def test_unverified_stages_license_and_version(self):
+        for value in (False, 1, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "verified"):
+                self.audit(value)
+        for line in ("ecc-placeopt 0.2.0", "ecc-placeopt ", "other 0.1.0"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "version mismatch"):
+                self.audit(version_line=line)
+        for bad_license in ("MIT", "GPL-3.0-only", "LicenseRef-GPL-3.0-or-later"):
+            self.component["license"] = bad_license
+            with self.subTest(license=bad_license), self.assertRaisesRegex(ValueError, "GPL"):
+                self.audit()
+        self.component["license"] = "GPL-3.0-or-later"
+        self.component["version"] = "0.1.1-nightly.20261231"
+        self.assertEqual(self.audit()["version"], "0.1.0")
+        self.component["commit"] = "9" * 40
+        with self.assertRaisesRegex(ValueError, "commit mismatch"):
+            self.audit()
+        self.component["commit"] = "a" * 40
+        self.component["version"] = "0.1.0"
+
+    def test_build_manifest_and_elf_binding(self):
+        original = gate.load(self.manifest)
+        for change in (
+            {"schema_version": True},
+            {"opensta_linked": False},
+            {"opensta_linked": 1},
+            {"timing_backend_capabilities": ["ista_inc"]},
+            {"timing_backend_capabilities": "opensta"},
+            {"profile": "cpu"},
+            {"version": ""},
+            {"placeopt_commit": "unknown"},
+            {"placeopt_commit": "", "git_commit": "a" * 40},
+            {"placeopt_commit": False, "git_commit": "a" * 40},
+            {"ecc_tools_commit": ""},
+            {"opensta_commit": None},
+            {"opensta_commit": "not-a-commit"},
+            {"elf_sha256": "0" * 64},
+            {"elf_relpath": "../outside"},
+            {"elf_relpath": "share/ecc-placeopt/licenses/NOTICE"},
+            {"entrypoint_relpath": "../outside"},
+            {"entrypoint_relpath": "share/ecc-placeopt/licenses/NOTICE"},
+        ):
+            gate.write(self.manifest, original | change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.audit()
+        self.manifest.write_text('{"schema_version":1,"schema_version":1}')
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.audit()
+
+    def test_secondary_elf_paths_and_dependencies(self):
+        lib = self.tree / "lib/extra.so"
+        for option in ("--disable-new-dtags", "--enable-new-dtags"):
+            library(lib, f"-Wl,{option},-rpath,$ORIGIN:/nix/store/bad")
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "Nix store"):
+                self.audit()
+        for name in ("libpython3.11.so", "libTorch_Python.so", "PYBIND11.so"):
+            dep = self.root / name
+            library(dep, f"-Wl,-soname,{name}")
+            library(lib, "-Wl,--no-as-needed", dep)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "dependency"):
+                self.audit()
+
+    def test_license_and_notice_required(self):
+        for name, invalid in (
+            ("LICENSE.opensta", b"GNU GENERAL PUBLIC LICENSE Version 2"),
+            ("NOTICE", b"OpenSTA"),
+        ):
+            path = self.share / "licenses" / name
+            original = path.read_bytes()
+            path.unlink()
+            with self.subTest(missing=name), self.assertRaises(ValueError):
+                self.audit()
+            for data in (invalid, original + b"\xff", original + b"x" * (4 << 20)):
+                path.write_bytes(data)
+                with self.subTest(name=name, size=len(data)), self.assertRaises(ValueError):
+                    self.audit()
+            path.write_bytes(original)
+        (self.share / "licenses/NOTICE").rename(self.share / "licenses/NOTICE.opensta")
+        self.audit()
+
+    def test_symlink_escapes(self):
+        for path in (
+            self.tree,
+            self.manifest,
+            self.tree / "bin",
+            self.share / "licenses",
+            self.share / "licenses/LICENSE.opensta",
+            self.share / "licenses/NOTICE",
+        ):
+            outside = path.rename(self.root / "outside")
+            path.symlink_to(outside)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.audit()
+            path.unlink()
+            outside.rename(path)
+        destination = self.report / "licenses/ecc-placeopt-opensta-LICENSE.txt"
+        destination.parent.mkdir(parents=True)
+        destination.symlink_to(self.root / "outside")
+        with self.assertRaisesRegex(ValueError, "unsafe"):
+            self.audit()
+        self.assertFalse((self.root / "outside").exists())
+
+    def fetch(self, data, **kwargs):
+        response = io.BytesIO(data)
+        response.status = 200
+        response.headers = HTTPMessage()
+        response.headers["Content-Length"] = str(len(data))
+
+        def opener(request, timeout):
+            self.assertEqual(request.full_url, self.url)
+            self.assertEqual(request.addresses, ["127.0.0.1"])
+            return response
+
+        return self.audit(policy=self.policy, opener=opener, **kwargs)
+
+    def test_source_override_and_snapshot(self):
+        data = opensta_archive()
+        digest = hashlib.sha256(data).hexdigest()
+        override = {"source_url_override": self.url, "source_sha_override": digest}
+        with self.assertRaisesRegex(ValueError, "allow-insecure"):
+            self.audit(policy=gate.StaticRedirects(), **override)
+        for binding in ("test_override", "snapshot"):
+            if binding == "snapshot":
+                self.component.update(
+                    opensta_source_archive_url=self.url,
+                    opensta_source_archive_sha256=digest,
+                    opensta_source_archive_size=len(data),
+                )
+                override["source_sha_override"] = "0" * 64
+            audit = self.fetch(data, **override)
+            self.assertEqual(audit["source_binding"], binding)
+            self.assertTrue(audit["source_verified"])
+            self.assertEqual(audit["source_archive_size"], len(data))
+            self.assertEqual((self.report / audit["retained_archive"]).read_bytes(), data)
+            self.assertEqual(
+                (self.report / "licenses/opensta-SOURCE-LICENSE.txt").read_bytes(), GPL3
+            )
+            notice = (
+                self.report / "licenses/placeopt-opensta-GPL-3.0-or-later-notice.txt"
+            ).read_text()
+            self.assertIn(self.url, notice)
+            self.assertIn(digest, notice)
+
+    def test_opensta_override_arguments(self):
+        url = ["--opensta-source-url", self.url]
+        checksum = ["--opensta-source-sha256", HASH]
+        insecure = ["--allow-insecure-upstream"]
+        for args in (
+            url + checksum,
+            insecure + url,
+            insecure + checksum,
+            insecure + url + ["--opensta-source-sha256", "bad"],
+        ):
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "argv", ["run-gate.py", *args]),
+                patch.object(sys, "stderr", io.StringIO()) as stderr,
+                self.assertRaises(SystemExit) as error,
+            ):
+                gate.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("OpenSTA overrides require", stderr.getvalue())
+
+    def test_invalid_source_identity(self):
+        data = opensta_archive()
+        digest = hashlib.sha256(data).hexdigest()
+        for url, checksum, size in (
+            (None, digest, len(data)),
+            (self.url, None, len(data)),
+            (self.url + "#fragment", digest, len(data)),
+            (self.url, "invalid", len(data)),
+            (self.url, "0" * 64, len(data)),
+            (self.url, digest, len(data) + 1),
+            (self.url, digest, True),
+            (self.url, digest, 0),
+        ):
+            self.component.update(
+                opensta_source_archive_url=url,
+                opensta_source_archive_sha256=checksum,
+                opensta_source_archive_size=size,
+            )
+            with self.subTest(url=url, checksum=checksum, size=size), self.assertRaises(ValueError):
+                self.fetch(data)
+
+    def test_invalid_opensta_source_archives(self):
+        link = tarfile.TarInfo("link")
+        link.type, link.linkname = tarfile.SYMTYPE, "../outside"
+        fifo = tarfile.TarInfo("fifo")
+        fifo.type = tarfile.FIFOTYPE
+        for data in (
+            opensta_archive(license_text=b"MIT"),
+            opensta_archive(license_text=b"GNU GENERAL PUBLIC LICENSE\nVersion 3\n"),
+            opensta_archive(license_text=b"\xff\xfe"),
+            opensta_archive(license_text=b""),
+            opensta_archive(source=b""),
+            opensta_archive(cmake=b"project(Unrelated)\n", source_name="src/unrelated.c"),
+            opensta_archive(cmake=None),
+            opensta_archive(extra=link),
+            opensta_archive(extra=fifo),
+            *(
+                opensta_archive(extra=tarfile.TarInfo(path))
+                for path in ("../escape", "/root", "a\\b")
+            ),
+        ):
+            digest = hashlib.sha256(data).hexdigest()
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                self.fetch(data, source_url_override=self.url, source_sha_override=digest)
+            self.assertFalse(list(self.report.glob("sources/opensta-*.tar.gz")))
 
 
 class AuditTests(Fixture):
@@ -1965,12 +2361,20 @@ class AuditTests(Fixture):
                 "source_archive_url": "https://github.com/source.tgz",
                 "source_archive_sha256": ARCHIVE_HASH,
             },
+            {
+                "version": "0.1.0",
+                "ecc_tools_commit": "b" * 40,
+                "opensta_upstream": OPENSTA_UPSTREAM,
+            },
             self.report,
         )
         packages = gate.load(self.report / "sbom.spdx.json")["packages"]
         locations = {p["name"]: p["downloadLocation"] for p in packages}
         for name in self.snap["components"]:
             self.assertEqual(locations[name], "NOASSERTION")
+        opensta = next(p for p in packages if p["name"] == "opensta")
+        self.assertEqual(opensta["versionInfo"], "ecc-tools@" + "b" * 12)
+        self.assertNotIn("checksums", opensta)
 
     def klayout(self, tree, merged=True):
         policy = gate.StaticRedirects(True, {"127.0.0.1"})
@@ -2450,7 +2854,13 @@ sdist = {{ url = "{url}", hash = "sha256:{ARCHIVE_HASH}", size = {size} }}
         result = self.klayout(tree)
         self.assertEqual(result["version"], "0.30.2")
         self.assertEqual(result["shared_libraries"], 2)
-        gate.sbom(self.snap, HASH, result, self.report)
+        gate.sbom(
+            self.snap,
+            HASH,
+            result,
+            {"version": "0.1.0", "opensta_upstream": OPENSTA_UPSTREAM},
+            self.report,
+        )
         packages = gate.load(self.report / "sbom.spdx.json")["packages"]
         package = next(p for p in packages if p["SPDXID"] == "SPDXRef-KLayout")
         url = self.base + "/source.tar.gz"
@@ -2525,7 +2935,8 @@ if args[0] == "--mirror":
     trees = Path(os.environ["XDG_DATA_HOME"]) / "ecos/trees"
     components = doc["payload"]["components"]
     if profile == "cli":
-        ids = ["ecc", "kepler-formal"]
+        ids = ["ecc", "kepler-formal", "ecc-placeopt"]
+        assert ids == doc["payload"]["suites"]["backend_default"]
     else:
         assert (trees / components["ecc"]["tree_sha256"]).is_dir()
         ids = ["ecos-agent", "ecc-fe", "slang", "verilator"]
@@ -2552,6 +2963,8 @@ else:
     project = str(root / "work/gcd-project")
     if cmd == ["ecc", "version", "--json"]:
         print((root / "version.json").read_text())
+    elif cmd == ["ecc-placeopt", "--version"]:
+        print("ecc-placeopt 0.1.0 (cpu-opensta)")
     elif cmd == ["ecc", "pdk", "verify", "--profile", "standard", "--json"]:
         print((root / "verify.json").read_text())
     elif cmd == ["ecc", "init", project, "--example", "gcd"]:
@@ -2612,6 +3025,7 @@ class IntegrationTests(Fixture):
         klayout = self.root / "trees" / ("a" * 64) / "ecc/_internal/klayout"
         library(klayout / "dbcore.so")
         put(klayout / "_version.py", b"__version__ = '0.30.2'")
+        placeopt_tree(self.root / "trees" / self.snap["components"]["ecc-placeopt"]["tree_sha256"])
         self.binary = self.root / "ecosup"
         self.binary.write_text(f"#!{sys.executable}\n" + MOCK_ECOSUP)
         self.binary.chmod(0o755)
@@ -2685,6 +3099,9 @@ class IntegrationTests(Fixture):
         self.assertEqual(calls[0][:2], calls[1][:2])
         self.assertIn("--with-toolchain", calls[0])
         self.assertIn("--with-agent", calls[1])
+        self.assertIn(
+            ["--offline", "exec", "--profile", "cli", "--", "ecc-placeopt", "--version"], calls
+        )
         self.assertEqual(calls[2], ["--offline", "doctor", "--verify-integrity"])
         self.assertEqual(
             calls[5],
@@ -2728,9 +3145,27 @@ class IntegrationTests(Fixture):
         self.assertEqual(sbom["dataLicense"], "CC0-1.0")
         self.assertEqual(
             {p["name"] for p in sbom["packages"]},
-            {"ecos-snapshot", "klayout", *self.snap["components"]},
+            {"ecos-snapshot", "klayout", "opensta", *self.snap["components"]},
         )
         self.assertEqual(len(sbom["relationships"]), len(sbom["packages"]))
+        packages = {p["name"]: p for p in sbom["packages"]}
+        self.assertEqual(packages["opensta"]["SPDXID"], "SPDXRef-OpenSTA")
+        self.assertEqual(packages["opensta"]["licenseDeclared"], "GPL-3.0-or-later")
+        self.assertEqual(packages["opensta"]["versionInfo"], "c" * 40)
+        self.assertEqual(packages["opensta"]["downloadLocation"], OPENSTA_UPSTREAM)
+        self.assertNotIn("sourceInfo", packages["opensta"])
+        self.assertIn(
+            {
+                "spdxElementId": packages["ecc-placeopt"]["SPDXID"],
+                "relationshipType": "CONTAINS",
+                "relatedSpdxElement": "SPDXRef-OpenSTA",
+            },
+            sbom["relationships"],
+        )
+        self.assertEqual(
+            gate.load(self.report / "sources/placeopt-opensta-source.json"),
+            result["details"]["placeopt_opensta_gpl_audit"],
+        )
         sources = gate.load(self.report / "sources/snapshot-sources.json")
         self.assertEqual(sources["components"].keys(), self.snap["components"].keys())
         self.assertEqual(sources["components"]["ecc"]["archive_sha256"], HASH)
@@ -2738,6 +3173,12 @@ class IntegrationTests(Fixture):
             gate.load(self.report / "sources/klayout-source.json")["version"], "0.30.2"
         )
         for path in (
+            "components/ecc-placeopt/share/ecc-placeopt/licenses/NOTICE",
+            "ecc-placeopt/share/ecc-placeopt/licenses/LICENSE.opensta",
+            "ecc-placeopt/share/ecc-placeopt/licenses/NOTICE",
+            "ecc-placeopt-opensta-LICENSE.txt",
+            "placeopt-opensta-GPL-3.0-or-later-notice.txt",
+            "placeopt-opensta-gpl-audit.json",
             "components/kepler-formal/NOTICE",
             "kepler-formal/NOTICE",
             "kepler-formal-LICENSE.txt",
@@ -2760,6 +3201,49 @@ class IntegrationTests(Fixture):
             gate.load(self.report / "result.json")["compatibility"],
             self.snap["compatibility"],
         )
+
+    def test_opensta_cli_override(self):
+        data = self.server.opensta = opensta_archive()
+        run = self.launch(
+            "--opensta-source-url",
+            self.base + "/opensta.tar.gz",
+            "--opensta-source-sha256",
+            hashlib.sha256(data).hexdigest(),
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        audit = gate.load(self.report / "sources/placeopt-opensta-source.json")
+        self.assertEqual(audit["source_binding"], "test_override")
+        self.assertEqual((self.report / audit["retained_archive"]).read_bytes(), data)
+
+    def test_placeopt_runtime_version_must_match_manifest(self):
+        tree = self.root / "trees" / self.snap["components"]["ecc-placeopt"]["tree_sha256"]
+        path = tree / "share/ecc-placeopt/build-manifest.json"
+        gate.write(path, gate.load(path) | {"version": "0.2.0"})
+        run = self.launch()
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("ecc-placeopt version mismatch", run.stderr)
+        self.assertFalse(gate.load(self.report / "result.json")["placeopt_opensta_gpl_audit"])
+
+    def test_signed_opensta_source(self):
+        data = self.server.opensta = opensta_archive()
+        digest = hashlib.sha256(data).hexdigest()
+        url = self.base + "/opensta.tar.gz"
+        self.snap["components"]["ecc-placeopt"].update(
+            opensta_source_archive_url=url,
+            opensta_source_archive_sha256=digest,
+            opensta_source_archive_size=len(data),
+        )
+        self.sign_candidate()
+        run = self.launch()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        audit = gate.load(self.report / "sources/placeopt-opensta-source.json")
+        self.assertEqual(audit["source_binding"], "snapshot")
+        self.assertEqual((self.report / audit["retained_archive"]).read_bytes(), data)
+        packages = gate.load(self.report / "sbom.spdx.json")["packages"]
+        opensta = next(p for p in packages if p["SPDXID"] == "SPDXRef-OpenSTA")
+        self.assertEqual(opensta["downloadLocation"], url)
+        self.assertEqual(opensta["checksums"], [{"algorithm": "SHA256", "checksumValue": digest}])
+        self.assertIn(audit["retained_archive"], opensta["sourceInfo"])
 
     def test_signed_klayout_source(self):
         self.snap["components"]["ecc"].update(

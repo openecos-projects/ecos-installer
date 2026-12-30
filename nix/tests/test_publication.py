@@ -1933,6 +1933,7 @@ class Publication(unittest.TestCase):
             cid: "Apache-2.0"
             for cid in set(tools) | set(snapshot.BACKEND + snapshot.FRONTEND + snapshot.AGENT)
         }
+        licenses["ecc-placeopt"] = "GPL-3.0-or-later"
         plan = {"tag": "v0.1.0-nightly.20261215", "tools": tools, "oss": oss}
         return registry, plan, licenses
 
@@ -2135,7 +2136,7 @@ class Publication(unittest.TestCase):
         ecc = next(tool for tool in registry["tools"] if tool["name"] == "ecc")["versions"][0]
         ecc["version"] = label
         lock = ecc["platforms"]["linux-x86_64"]
-        distributions = [("ecc_dreamplace", "1"), ("ecc", "0.2.0a1"), ("ecc_tools_bin", "2")]
+        distributions = [("ecc_placeopt", "1"), ("ecc", "0.2.0a1"), ("ecc_tools_bin", "2")]
         data = archive(
             {
                 f"./_internal/{name}-{version}.dist-info/METADATA": (
