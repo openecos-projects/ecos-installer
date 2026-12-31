@@ -205,13 +205,15 @@ CLI 和 Studio 共享不可变对象、文件树与视图。任一端先安装�
 
 签名输入为规范紧凑 UTF-8 payload，v1 数值为整数。Snapshot 文件名为该 payload 的 SHA-256。根文件的 `keys` 按 key_id 索引，每项有 `role` 和 `public_key`（原始 32 字节 Ed25519 公钥的 Base64）。`revoked_key_ids` 列出撤销项。`stable` 签发 Alpha 与 stable 别名，`nightly`、`mirrors`、`root` 各用独立密钥。通道和路由表检查过期时间、单调版本及同版本内容一致性。根轮换用 `verify-manifest` 提交版本加一、由新旧根双签的 root 信封，已撤销项不得恢复。
 
-生产构建必须从独立可信的发布渠道取得根公钥集，包含上述角色。仓库内 `bootstrap-root.json` 只有开发根公钥，不信任任何发行签名。编译时通过 `ECOSUP_TRUST_ROOT_JSON` 嵌入发布公钥集。禁止把私钥置于源代码或构建环境。以下命令在 crate 目录执行，示例使用 Linux GNU 静态链接，需安装静态 C 库。使用 musl 时请预装对应目标与交叉编译工具。
+生产构建必须从独立可信的发布渠道取得根公钥集，包含上述角色。仓库内 `bootstrap-root.json` 只有开发根公钥，不信任任何发行签名。编译时通过 `ECOSUP_TRUST_ROOT_JSON` 嵌入发布公钥集。禁止把私钥置于源代码或构建环境。Linux x86_64 发布版使用 musl 静态链接，避免 DNS 查询时加载宿主机的 glibc NSS 模块。以下命令在 crate 目录执行，需预装 `musl-gcc`（Ubuntu 上安装 `musl-tools`）。
 
 ```sh
 cargo fmt -- --check
 cargo test --offline
+rustup target add x86_64-unknown-linux-musl
 ECOSUP_TRUST_ROOT_JSON="$(cat /trusted/root.json)" RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --offline --locked --release --target x86_64-unknown-linux-gnu
+  CC_x86_64_unknown_linux_musl=musl-gcc \
+  cargo build --offline --locked --release --target x86_64-unknown-linux-musl
 ecosup verify-manifest /tmp/channel.json --trust-root /tmp/test-public-keys.json
 ```
 

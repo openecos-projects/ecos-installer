@@ -65,15 +65,17 @@ fn exchange(sibling: &Path, dest: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let a = CString::new(sibling.as_os_str().as_bytes())?;
     let b = CString::new(dest.as_os_str().as_bytes())?;
-    // SAFETY: these NUL-terminated paths live for the entire syscall.
-    // Exchange keeps a running reader from seeing an absent view.
+    // Use the syscall directly because musl lacks a renameat2 wrapper.
+    // SAFETY: the arguments follow the Linux renameat2 ABI and both
+    // NUL-terminated paths remain valid for the duration of the call.
     let rc = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD as libc::c_long,
             a.as_ptr(),
-            libc::AT_FDCWD,
+            libc::AT_FDCWD as libc::c_long,
             b.as_ptr(),
-            libc::RENAME_EXCHANGE,
+            libc::RENAME_EXCHANGE as libc::c_ulong,
         )
     };
     if rc == 0 {
@@ -534,6 +536,30 @@ mod tests {
             assert!(tree_hash(root, false).is_err(), "{target}");
             fs::remove_file(path)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn exchange_swaps_directory_contents() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let sibling = temp.path().join("sibling");
+        let dest = temp.path().join("dest");
+        fs::create_dir(&sibling)?;
+        fs::create_dir(&dest)?;
+        fs::write(sibling.join("version"), b"new")?;
+        fs::write(dest.join("version"), b"old")?;
+
+        if let Err(e) = exchange(&sibling, &dest) {
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+            ) {
+                return Ok(());
+            }
+            return Err(e.into());
+        }
+        assert_eq!(fs::read(sibling.join("version"))?, b"old");
+        assert_eq!(fs::read(dest.join("version"))?, b"new");
         Ok(())
     }
 
