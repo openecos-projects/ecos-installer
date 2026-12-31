@@ -40,30 +40,43 @@ jq -r '.[] | [.key, .url, .sha256, .size] | @tsv' "$FRONTEND_ASSETS" >"$workdir/
 while IFS=$'\t' read -r object source digest size; do
   public="${public_base}/${object}"
   file="$workdir/asset"
-  status="$(curl -sSL -A "ecos-installer/1.0" -o "$file" -w '%{http_code}' "$public")"
-  case "$status" in
-  200) ;;
-  404)
+  # Probe the origin before any public read to avoid caching a 404.
+  rc=0
+  object_exists "$object" || rc=$?
+  case "$rc" in
+  0) ;;
+  1)
+    fetched=0
     # Reuse the pre-v1 frozen pool before consulting mutable upstream tags.
     if [[ $object == v1/objects/sha256/*-latest.tar.gz ]]; then
-      legacy="${public_base}/tools/assets/$digest/${object##*/}"
-      status="$(curl -sSL -A "ecos-installer/1.0" -o "$file" -w '%{http_code}' "$legacy")"
-      [[ $status == 404 || $status == 200 ]] || exit 1
+      legacy_key="tools/assets/$digest/${object##*/}"
+      legacy_rc=0
+      object_exists "$legacy_key" || legacy_rc=$?
+      case "$legacy_rc" in
+      0)
+        _r2_fetch_public "${public_base}/${legacy_key}" "$file"
+        fetched=1
+        ;;
+      1) ;;
+      *) exit "$legacy_rc" ;;
+      esac
     fi
-    if [[ $status == 404 ]]; then curl -fsSL -A "ecos-installer/1.0" --retry 3 "$source" -o "$file"; fi
+    if ((fetched == 0)); then
+      curl -fsSL -A "ecos-installer/1.0" --retry 3 \
+        --connect-timeout "${R2_CONNECT_TIMEOUT:-30}" \
+        --speed-time "${R2_SPEED_TIME:-60}" --speed-limit "${R2_SPEED_LIMIT:-1024}" \
+        "$source" -o "$file"
+    fi
     echo "$digest  $file" | sha256sum --check --status
     test "$(stat -c %s "$file")" = "$size"
-    # An overlapping or retried upload is safe if the public bytes agree.
-    if ! put_object "$object" "$file" application/octet-stream 'public, max-age=31536000, immutable' 1; then
-      echo "checking existing object at $public" >&2
-    fi
-    curl -fsSL -A "ecos-installer/1.0" --retry 3 "$public" -o "$file"
+    # A competing create is safe only if the public bytes agree.
+    put_rc=0
+    put_object "$object" "$file" application/octet-stream 'public, max-age=31536000, immutable' 1 || put_rc=$?
+    if ((put_rc != 0 && put_rc != 3)); then exit "$put_rc"; fi
     ;;
-  *)
-    echo "reading $public failed: HTTP $status" >&2
-    exit 1
-    ;;
+  *) exit "$rc" ;;
   esac
+  _r2_fetch_public "$public" "$file"
   echo "$digest  $file" | sha256sum --check --status
   test "$(stat -c %s "$file")" = "$size"
 done <"$workdir/assets"
@@ -72,7 +85,10 @@ done <"$workdir/assets"
 # The legacy CNB git archive is confined to upstream-registry.
 jq -r '.. | objects | select(.cnb_url?) | [.cnb_url, .sha256, .size] | @tsv' "$registry" >"$workdir/mirrors"
 while IFS=$'\t' read -r url digest size; do
-  curl -fsSL -A "ecos-installer/1.0" --retry 3 "$url" -o "$workdir/mirror"
+  curl -fsSL -A "ecos-installer/1.0" --retry 3 \
+    --connect-timeout "${R2_CONNECT_TIMEOUT:-30}" \
+    --speed-time "${R2_SPEED_TIME:-60}" --speed-limit "${R2_SPEED_LIMIT:-1024}" \
+    "$url" -o "$workdir/mirror"
   echo "$digest  $workdir/mirror" | sha256sum --check --status
   test "$(stat -c %s "$workdir/mirror")" = "$size"
 done <"$workdir/mirrors"
@@ -81,7 +97,7 @@ put_object "$key" "$registry" "application/json" "no-cache" 0
 
 # Compare exact bytes: routing a body through a shell variable strips the
 # trailing newline and would break the equality check.
-curl -fsS -A "ecos-installer/1.0" "${public_base}/${key}" -o "$workdir/anon"
+_r2_fetch_public "${public_base}/${key}" "$workdir/anon"
 if ! cmp -s "$registry" "$workdir/anon"; then
   echo "anonymous read of $key did not match" >&2
   exit 1

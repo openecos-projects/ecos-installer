@@ -107,6 +107,12 @@ CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选
 5. 手工运行 `publish-ecosup.yml`。工作流使用 `v1-alpha` 环境，构建时嵌入 `ECOS_TRUST_ROOT`，校验静态链接与版本，生成 `ecosup-linux-x86_64` 和同名 `.sha256`。工作流保留这两个文件作为 Actions 产物，依次发布到滚动更新的 GitHub Release `ecosup-bootstrap`、Cloudflare R2 的 `v1/bootstrap/` 和 GitHub Pages 的 `v1/bootstrap/`。Pages 由 `github-pages` 环境部署。确认三处文件的 SHA-256 一致后再分发引导脚本。
 6. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再通过 `publish-installer.yml` 发布 Alpha，并通过 `nightly.yml` 执行首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，R2 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 R2 指针与分支内容一致。两端无跨服务事务，若 R2 已更新而 Pages 失败，应暂停发布，验签 R2 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
 
+**迁移到空 R2 桶或灾后恢复**时，按顺序运行 `publish-ecosup.yml` → `publish-v1.yml`（手动选择 `sync-r2`）→ `publish-registry.yml` → `publish-installer.yml`。`sync-r2` 使用 `v1-alpha` 环境，无需签名私钥。命令行运行 `python3 nix/scripts/publish.py sync-r2 --site site --trust-root root.json` 可预演，添加 `--apply` 才会写入 R2。
+
+预检会按信任根验证 `gh-pages` 的签名和历史，要求所有通道指针有效且未过期，并通过签名请求核对 R2 源站已有的元数据。若元数据与分支不一致，上传前就会停止。引导程序和 `.sha256` 必须成对存在且校验通过，R2 上较新的有效文件对会保留。若只存在一个文件或校验失败，请重新运行 `publish-ecosup.yml`。
+
+执行恢复时，先匿名回读并校验所有已有对象，再优先从 `global-github` 下载并校验缺失对象。发布通道指针前，所有对象、快照和兼容列表都须通过匿名回读校验。随后依次校验通道、镜像配置和引导文件。恢复只创建缺失文件，每次写入后都要回读，不会覆盖并发发布的内容。
+
 ## 信任、验签与轮换
 
 离线保管根信任材料。每个在线角色分别生成 Ed25519 密钥，并通过独立渠道把经离线核准的公钥分发给客户端及 CI。示例命令仅用于受控机器，私钥禁止提交。
@@ -144,9 +150,9 @@ python3 nix/scripts/envelope.py verify snapshot nightly "site/v1/snapshots/$dige
 
 ## 双通道流水线
 
-- **Alpha** 由 `publish-installer.yml` 发布。`main` 分支上改动安装器相关文件的 `push` 使用锁定的 ECC 标签，手动 `workflow_dispatch` 通过 `update-ecc` 固定指定标签。两种入口都先核对 OSS CAD 日期和 SHA，执行 `nix flake check`，构建 `ecc-installer.sh` 并在隔离环境中测试，再用同一份源码构建 `upstream-registry`。随后调用 `publish-v1.yml`，在 `v1-alpha` 环境完成组合验收、签名和发布。有变更时由 `github-pages` 环境部署 Pages。最后在 `installer-deploy` 环境核对脚本的 `ECC_VERSION` 与所选标签，再将脚本发布到 OSS。一个标签只能绑定一个快照，输入改变应使用新标签。
-- **兼容 Registry** 由 `publish-registry.yml` 发布。无论自动还是手动触发，`deploy` 作业都使用 `registry-deploy` 环境。可为该环境配置审批，覆盖 OSS 发布以及后续的旧版 Registry 同步 PR。
-- **Nightly** 保留 `41 18 * * *`（UTC，每日北京时间次日 02:41）。标签为 `v<base>-nightly.<yyyymmdd>[.N]`，同日冲突自动递增。先验签上一指针和快照，再依据绿灯 commit、配方和锁记录准备组件。只改变 ECC 时沿用原 PDK 和其他未变对象。所有组件一致则不创建日期 Release。手动 `force` 可重建，`bundle=true` 配合 all 可附带过渡期 CLI 与 Studio 整包，`latest` 仅同步最近一次整包。历史 GitHub 标签和 OSS 快照持续保留。
+- **Alpha** 由 `publish-installer.yml` 发布。`main` 分支上改动安装器相关文件的 `push` 使用锁定的 ECC 标签，手动 `workflow_dispatch` 通过 `update-ecc` 固定指定标签。两种入口都先核对 OSS CAD 日期和 SHA，执行 `nix flake check`，构建 `ecc-installer.sh` 并在隔离环境中测试，再用同一份源码构建 `upstream-registry`。随后调用 `publish-v1.yml`，在 `v1-alpha` 环境完成组合验收、签名和发布。有变更时由 `github-pages` 环境部署 Pages。最后在 `installer-deploy` 环境核对脚本的 `ECC_VERSION` 与所选标签，再将脚本发布到 Cloudflare R2。一个标签只能绑定一个快照，输入改变应使用新标签。
+- **兼容 Registry** 由 `publish-registry.yml` 发布。无论自动还是手动触发，`deploy` 作业都使用 `registry-deploy` 环境。可为该环境配置审批，覆盖 Cloudflare R2 发布以及后续的旧版 Registry 同步 PR。
+- **Nightly** 保留 `41 18 * * *`（UTC，每日北京时间次日 02:41）。标签为 `v<base>-nightly.<yyyymmdd>[.N]`，同日冲突自动递增。先验签上一指针和快照，再依据绿灯 commit、配方和锁记录准备组件。只改变 ECC 时沿用原 PDK 和其他未变对象。所有组件一致则不创建日期 Release。手动 `force` 可重建，`bundle=true` 配合 all 可附带过渡期 CLI 与 Studio 整包，`latest` 仅同步最近一次整包。历史 GitHub 标签和 R2 快照持续保留。
 - **Slim Yosys** 发布工作流对 Alpha 和 Nightly 启用 `--build-slim-yosys`，按锁下载并校验 OSS CAD Suite，构建精简包并运行综合、ABC 和等价性自检。仅精简包进入本次快照的镜像对象池，`provenance.yosys` 保留源 URL、版本和 SHA-256。切换已有 Alpha 的归档须使用新标签。
 - 手工运行 `nix/scripts/publish.py` 时可传 `--build-slim-yosys "$OSS_ARCHIVE"` 使用本地锁定归档，或传 `--slim-yosys "$out/yosys/slim-yosys.tar.gz"` 使用[打包工具](packaging-optimization.md#slim-yosys)的产物。预构建包必须附带同目录的可信 `provenance.json`，发布时重新校验归档和树并运行自检。自检会执行包内程序，只能使用可信构建环境的产物。省略两个选项时沿用完整套件。
 - **9T** 唯一基线为 `ics55-v2`。Nix 的旧版 Registry 保留 base 加七个上游补包，对应 full。签名快照从锁定的 base 读取 `sha256/` 下的 `release-assets.sha256`、`release-ccs-lib-archives.sha256`、`release-files.sha256` 和 `release-ccs-lib-files.sha256`，校验 16 个归档和 101 个文件后分层。较早的 9T 快照使用根目录的 `release-assets.sha256` 和 `release-files.sha256`。两种布局不可混用。Nightly 兼容包仅用对应布局的 `release-assets.sha256` 校验七个 NLDM/GDS 补包。lite 包含 base、四组共五个 GDS 和九个核心 NLDM，默认 standard 增加六个 WCL/ML，full 再增加 33 个角文件。CCS 为 HVT/LVT/SVT 与 ff/ss/tt 组合的九个可叠加层。Sizer、Kepler 与 Yosys 均为显式后端依赖。前端按需选择。
@@ -166,9 +172,9 @@ python3 nix/scripts/publish.py suite --site site --trust-root root.json --date "
 
 ## CNB 配额与扩展
 
-按历史快照去重估算 100 GiB 预算。工作流以 90 GiB 为默认清理目标，可通过 `quota_gib` 调整。手动执行 `prune` 默认预演，核对候选后勾选 `apply_prune`。保护全部 Alpha、最近 14 期 Nightly 和共享对象，按最旧优先处理。删除前逐对象匿名验证 OSS **和** GitHub 两份完整备份。任一失败即停止。另设 CNB 实际用量告警，预留下一次上传、未晋级对象及其他项目占用空间。
+按历史快照去重估算 100 GiB 预算。工作流以 90 GiB 为默认清理目标，可通过 `quota_gib` 调整。手动执行 `prune` 默认预演，核对候选后勾选 `apply_prune`。保护全部 Alpha、最近 14 期 Nightly 和共享对象，按最旧优先处理。删除前逐对象匿名验证 R2 **和** GitHub 两份完整备份。任一失败即停止。另设 CNB 实际用量告警，预留下一次上传、未晋级对象及其他项目占用空间。
 
-新增 R2 等静态源时，先按 OSS 对象路径预同步并保持后续同步。在 `nix/scripts/mirrors.json` 增加 ID、HTTPS base_url、region、weight 和 enabled，加入对应区域的 data_plane 或 control_plane，执行 mirrors 重新签发。数据路径不同可配置带 `{sha256}` 与 `{name}` 的 object_path。新源需在发布前就绪，发布端负责匿名回读，不要求修改客户端或重签历史快照。故障时禁用该源并重新签发路由。严格区域模式由客户端禁止跨区回退。
+新增静态源时，先按 R2 对象路径预同步并保持后续同步。在 `nix/scripts/mirrors.json` 增加 ID、HTTPS base_url、region、weight 和 enabled，加入对应区域的 data_plane 或 control_plane，执行 mirrors 重新签发。数据路径不同可配置带 `{sha256}` 与 `{name}` 的 object_path。新源需在发布前就绪，发布端负责匿名回读，不要求修改客户端或重签历史快照。故障时禁用该源并重新签发路由。严格区域模式由客户端禁止跨区回退。
 
 ## 本地检查
 

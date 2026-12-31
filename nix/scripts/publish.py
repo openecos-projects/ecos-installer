@@ -1,6 +1,7 @@
 """Build a candidate, gate the combination, then promote immutable-first to R2 and Pages."""
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -9,7 +10,6 @@ import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.error import HTTPError
 
 from envelope import (
     digest,
@@ -22,7 +22,20 @@ from envelope import (
     verify,
     write,
 )
-from objects import fetch, freeze, hash_stream, prune, readback, routes, transfer
+from objects import (
+    check,
+    exists,
+    fetch,
+    fetch_origin,
+    freeze,
+    hash_stream,
+    https,
+    object_key,
+    prune,
+    readback,
+    routes,
+    transfer,
+)
 from snapshot import alpha_plan, compose, prepare_slim, suite_lock
 
 GATES = (
@@ -39,6 +52,17 @@ GATES = (
     "klayout_gpl_audit",
 )
 MIRRORS = Path(__file__).with_name("mirrors.json")
+MUTABLE_CONTROL_KEYS = (
+    "v1/channels/alpha.json",
+    "v1/channels/stable.json",
+    "v1/channels/nightly.json",
+    "v1/compat/nightly-releases.json",
+    "v1/mirrors.json",
+)
+BOOTSTRAP_KEYS = (
+    "v1/bootstrap/ecosup-linux-x86_64",
+    "v1/bootstrap/ecosup-linux-x86_64.sha256",
+)
 
 
 def previous(site, channel, root):
@@ -195,6 +219,16 @@ def compliance(report, snap):
         )
 
 
+def file_identity(path):
+    with path.open("rb") as stream:
+        return hash_stream(stream)
+
+
+def check_origin(key, expected):
+    with tempfile.TemporaryDirectory() as tmp:
+        check(fetch_origin("cn-oss", key, Path(tmp) / "origin"), expected)
+
+
 def check_control_copy(site, config, mode):
     # The protected Pages branch is our version ledger. Refuse to advance
     # from a missing/stale checkout after a partial R2 or Pages deployment.
@@ -203,22 +237,214 @@ def check_control_copy(site, config, mode):
         "nightly": ["channels/nightly"],
         "mirrors": ["mirrors"],
     }
-    base = config["mirrors"]["cn-oss"]["base_url"].rstrip("/")
     for name in paths[mode]:
         relative = f"v1/{name}.json"
         path = site / relative
-        expected = {}
-        if path.exists():
-            with path.open("rb") as file:
-                expected = hash_stream(file)
-        try:
-            fetch(f"{base}/{relative}", expected)
-        except HTTPError as exc:
-            if exc.code == 404 and not expected:
+        expected = file_identity(path) if path.exists() else {}
+        if not exists("cn-oss", relative):
+            if not expected:
                 continue
-            raise
+            if mode != "mirrors":
+                raise ValueError(
+                    f"cn-oss missing {relative} while gh-pages ledger exists; run sync-r2 --apply first"
+                )
+            print(
+                f"Warning: cn-oss missing {relative}; proceeding from gh-pages ledger",
+                file=sys.stderr,
+            )
+            continue
         if not expected:
             raise ValueError(f"missing version ledger for {relative}")
+        check_origin(relative, expected)
+
+
+def verified_snapshot(path, root):
+    doc = load(path)
+    role = "nightly" if doc["payload"]["channel"] == "nightly" else "stable"
+    snap = verify(doc, root, "snapshot", role)
+    if path.stem != digest(snap):
+        raise ValueError("incorrect snapshot digest")
+    return snap
+
+
+def valid_bootstrap(info, name, checksum):
+    return (
+        info["size"] > 0 and checksum.read_bytes() == f"{info['archive_sha256']}  {name}\n".encode()
+    )
+
+
+def backfill_manifest(site, root, route):
+    """Check every signed reference and local file before the first transfer."""
+    channels = sorted((site / "v1/channels").glob("*.json"))
+    for path in channels:
+        if path.stem not in {"alpha", "stable", "nightly"}:
+            raise ValueError(f"unknown channel {path.stem}")
+        pointer, _ = read_channel(site, path.stem, root)
+        role = "nightly" if path.stem == "nightly" else "stable"
+        for item in pointer.get("history", []):
+            read_snapshot(site, item, root, role)
+
+    snapshots = sorted((site / "v1/snapshots").glob("*.json"))
+    components = {}
+    identity = ("archive_sha256", "size", "chunk_size", "chunk_sha256s")
+    for path in snapshots:
+        snap = verified_snapshot(path, root)
+        for comp in snap["components"].values():
+            key = object_key(route, comp)
+            # Historical snapshots can list different subsets of the same mirrors.
+            prior = components.setdefault(key, comp | {"mirrors": {}})
+            if any(prior[field] != comp[field] for field in identity):
+                raise ValueError(f"conflicting object identity for {key}")
+            for entry in comp["mirrors"]:
+                mid, url = entry["mirror_id"], entry["url"]
+                if mid == "cn-oss" and url != https(route["base_url"].rstrip("/") + "/" + key):
+                    raise ValueError(f"incorrect cn-oss URL for {key}")
+                if prior["mirrors"].setdefault(mid, url) != url:
+                    raise ValueError(f"conflicting {mid} URLs for {key}")
+
+    files = snapshots.copy()
+    compat = site / "v1/compat/nightly-releases.json"
+    if compat.is_file():
+        if not isinstance(load(compat), list):
+            raise ValueError("invalid nightly compatibility list")
+        files.append(compat)
+    files.extend(channels)
+    files.append(site / "v1/mirrors.json")
+
+    binary, checksum = (site / key for key in BOOTSTRAP_KEYS)
+    bootstrap = []
+    if binary.exists() or checksum.exists():
+        if not binary.is_file() or not checksum.is_file():
+            raise ValueError("incomplete bootstrap pair")
+        if not valid_bootstrap(file_identity(binary), binary.name, checksum):
+            raise ValueError("invalid bootstrap binary or checksum")
+        bootstrap = [binary, checksum]
+    return components, files, bootstrap
+
+
+def backfill_source(key, comp, config):
+    sources = []
+    for mid, url in comp["mirrors"].items():
+        mirror = config["mirrors"].get(mid)
+        if mid == "cn-oss" or not mirror or not mirror["enabled"]:
+            continue
+        expected = https(mirror["base_url"].rstrip("/") + "/" + object_key(mirror, comp))
+        if url != expected:
+            raise ValueError(f"incorrect {mid} URL for {key}")
+        sources.append((mid != "global-github", mid, url))
+    if not sources:
+        raise ValueError(f"no enabled source mirror to backfill {key}")
+    return min(sources)[2]
+
+
+def preflight_files(site, files, bootstrap):
+    # Keep the manifest order for publication. Existing bootstrap bytes may be newer.
+    existing, missing = {}, {}
+    for path in files:
+        key = path.relative_to(site).as_posix()
+        expected = file_identity(path)
+        if exists("cn-oss", key):
+            check_origin(key, expected)
+            existing[path] = (key, expected)
+        else:
+            missing[path] = (key, expected)
+
+    local_keys = {path.relative_to(site).as_posix() for path in files}
+    for key in MUTABLE_CONTROL_KEYS:
+        if key not in local_keys and exists("cn-oss", key):
+            raise ValueError(f"missing version ledger for {key}")
+
+    bin_key, sha_key = BOOTSTRAP_KEYS
+    binary, checksum = site / bin_key, site / sha_key
+    bin_exists = exists("cn-oss", bin_key)
+    sha_exists = exists("cn-oss", sha_key)
+    if bin_exists != sha_exists:
+        raise ValueError("incomplete bootstrap pair on cn-oss; rerun publish-ecosup.yml")
+    if bin_exists:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_sha = Path(tmp) / checksum.name
+            bin_info = fetch_origin("cn-oss", bin_key, Path(tmp) / binary.name)
+            sha_info = fetch_origin("cn-oss", sha_key, tmp_sha)
+            if not valid_bootstrap(bin_info, binary.name, tmp_sha):
+                raise ValueError("inconsistent bootstrap pair on cn-oss; rerun publish-ecosup.yml")
+            existing[binary] = (bin_key, bin_info)
+            existing[checksum] = (sha_key, sha_info)
+    elif bootstrap:
+        missing[binary] = (bin_key, file_identity(binary))
+        missing[checksum] = (sha_key, file_identity(checksum))
+    return existing, missing
+
+
+def sync_r2(site, root, work, config, *, apply=False):
+    if "cn-oss" not in routes(config):
+        raise ValueError("inactive cn-oss route")
+    route = config["mirrors"]["cn-oss"]
+    base = route["base_url"].rstrip("/")
+    components, files, bootstrap = backfill_manifest(site, root, route)
+    existing_files, missing_files = preflight_files(site, files, bootstrap)
+    existing_objects, missing_objects = [], []
+    for key, comp in sorted(components.items()):
+        if exists("cn-oss", key):
+            existing_objects.append((key, comp))
+        else:
+            missing_objects.append((key, comp, backfill_source(key, comp, config)))
+
+    summary = dict(
+        dry_run=not apply,
+        objects_uploaded=0,
+        objects_skipped=len(existing_objects),
+        objects_missing=len(missing_objects) if not apply else 0,
+        files_uploaded=0,
+        files_skipped=len(existing_files),
+        files_missing=len(missing_files) if not apply else 0,
+    )
+    if not apply:
+        return summary
+
+    # An earlier upload may have succeeded without ever passing public readback.
+    for key, comp in existing_objects:
+        readback(f"{base}/{key}", comp)
+    for key, comp, src_url in missing_objects:
+        tmp_file = work / f"backfill-{comp['archive_sha256']}-{comp['archive_name']}"
+        try:
+            fetch(src_url, comp, tmp_file)
+            transfer("cn-oss-create", key, tmp_file)
+        finally:
+            tmp_file.unlink(missing_ok=True)
+        readback(f"{base}/{key}", comp)
+        summary["objects_uploaded"] += 1
+
+    # Signed metadata may have expired during object transfers.
+    verify(load(site / "v1/mirrors.json"), root, "mirrors", "mirrors")
+    for path in files:
+        if path.parent.name == "channels":
+            read_channel(site, path.stem, root)
+
+    # Publish dependencies before pointers and check each public URL before proceeding.
+    for path in files:
+        if path in existing_files:
+            key, expected = existing_files[path]
+        else:
+            key, expected = missing_files[path]
+            transfer("cn-oss-create", key, path)
+            summary["files_uploaded"] += 1
+        readback(f"{base}/{key}", expected, fetcher=fetch)
+
+    # Finish the pair before a public readback failure can interrupt publication.
+    bootstrap_paths = [
+        site / key
+        for key in BOOTSTRAP_KEYS
+        if site / key in existing_files or site / key in missing_files
+    ]
+    for path in bootstrap_paths:
+        if path in missing_files:
+            key, _ = missing_files[path]
+            transfer("cn-oss-create", key, path)
+            summary["files_uploaded"] += 1
+    for path in bootstrap_paths:
+        key, expected = existing_files.get(path) or missing_files[path]
+        readback(f"{base}/{key}", expected, fetcher=fetch)
+    return summary
 
 
 def promote(site, files, config):
@@ -338,7 +564,17 @@ def dated_release(assets, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "mode", choices=["alpha", "nightly", "mirrors", "prior", "prune", "suite", "renew-alpha"]
+        "mode",
+        choices=[
+            "alpha",
+            "nightly",
+            "mirrors",
+            "prior",
+            "prune",
+            "suite",
+            "renew-alpha",
+            "sync-r2",
+        ],
     )
     parser.add_argument("--site", type=Path, default=Path("site"))
     parser.add_argument("--assets", type=Path, default=Path("assets"))
@@ -376,7 +612,9 @@ def main():
     key = (args.key_id, args.private)
     if args.mode == "suite" and not (args.date and args.sha256):
         parser.error("suite requires --date and --sha256")
-    if args.mode not in ("prior", "suite", "prune") and not (args.key_id and args.private):
+    if args.mode not in ("prior", "suite", "prune", "sync-r2") and not (
+        args.key_id and args.private
+    ):
         parser.error("signing requires --private and --key-id")
     if args.mode == "prior":
         write(args.assets, previous(site, "nightly", root)[1])
@@ -390,15 +628,15 @@ def main():
             files = sign_routes(site, root, key, config)
         else:
             config = verify(load(site / "v1/mirrors.json"), root, "mirrors", "mirrors")
+            if args.mode == "sync-r2":
+                print(
+                    json.dumps(sync_r2(site, root, work, config, apply=args.apply), sort_keys=True)
+                )
+                return
             if args.mode == "prune":
-                snaps = []
-                for path in (site / "v1/snapshots").glob("*.json"):
-                    doc = load(path)
-                    role = "nightly" if doc["payload"]["channel"] == "nightly" else "stable"
-                    snap = verify(doc, root, "snapshot", role)
-                    if path.stem != digest(snap):
-                        raise ValueError("incorrect snapshot digest")
-                    snaps.append(snap)
+                snaps = [
+                    verified_snapshot(path, root) for path in (site / "v1/snapshots").glob("*.json")
+                ]
                 print(
                     prune(
                         sorted(snaps, key=lambda s: s["published_at"], reverse=True),

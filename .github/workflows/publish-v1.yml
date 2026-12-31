@@ -9,7 +9,7 @@ on:
     inputs:
       channel:
         type: choice
-        options: [mirrors, prune, renew-alpha]
+        options: [mirrors, prune, renew-alpha, sync-r2]
         required: true
       quota_gib:
         description: CNB target GiB after pruning (1 to 100)
@@ -31,7 +31,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 300
-    environment: v1-${{ inputs.channel == 'renew-alpha' && 'alpha' || inputs.channel || 'mirrors' }}
+    environment: v1-${{ (inputs.channel == 'renew-alpha' || inputs.channel == 'sync-r2') && 'alpha' || inputs.channel || 'mirrors' }}
     outputs:
       changed: ${{ steps.save.outputs.changed }}
       deploy: ${{ steps.save.outputs.deploy }}
@@ -56,7 +56,7 @@ jobs:
           LICENSES: ${{ vars.COMPONENT_LICENSES }}
           GCD_GATE_IMAGE: ${{ vars.GCD_GATE_IMAGE }}
           KEY_ID: ${{ vars.SIGNING_KEY_ID }}
-          PRIVATE_KEY: ${{ secrets.SIGNING_KEY_PEM }}
+          PRIVATE_KEY: ${{ inputs.channel != 'sync-r2' && inputs.channel != 'prune' && secrets.SIGNING_KEY_PEM || '' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           CNB_REPO: ${{ vars.CNB_REPO || 'ecoslab/ecos-installer' }}
@@ -72,17 +72,22 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          key="$(mktemp)"
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$PRIVATE_KEY" > "$key"
+          flags=()
+          if [[ "$MODE" != sync-r2 && "$MODE" != prune ]]; then
+            key="$(mktemp)"
+            trap 'rm -f "$key"' EXIT
+            printf '%s\n' "$PRIVATE_KEY" > "$key"
+            flags+=(--private "$key" --key-id "$KEY_ID")
+          fi
           unset PRIVATE_KEY
-          mkdir -p assets
-          printf '%s\n' "$LICENSES" > assets/licenses.json
+          if [[ -n "${LICENSES:-}" ]]; then
+            mkdir -p assets
+            printf '%s\n' "$LICENSES" > assets/licenses.json
+          fi
           printf '%s\n' "$ROOT_JSON" > root.json
-          flags=(--apply)
+          if [[ "$MODE" != prune || "$PRUNE" == true ]]; then flags+=(--apply); fi
           if [[ "$MODE" == alpha || "$MODE" == nightly ]]; then flags+=(--build-slim-yosys); fi
-          if [[ "$MODE" == prune && "$PRUNE" != true ]]; then flags=(); fi
-          python3 nix/scripts/publish.py "$MODE" --trust-root root.json --private "$key" --key-id "$KEY_ID" --quota-gib "$QUOTA_GIB" "${flags[@]}"
+          python3 nix/scripts/publish.py "$MODE" --trust-root root.json --quota-gib "$QUOTA_GIB" "${flags[@]}"
       - name: Save the complete verified Pages history
         id: save
         working-directory: site

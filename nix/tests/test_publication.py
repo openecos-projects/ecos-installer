@@ -3,11 +3,14 @@
 import base64
 import errno
 import hashlib
+import hmac
 import http.client
 import io
 import json
 import os
+import re
 import runpy
+import shutil
 import ssl
 import subprocess
 import sys
@@ -17,6 +20,7 @@ import textwrap
 import threading
 import unittest
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError, URLError
@@ -239,7 +243,7 @@ class FetchRetries(unittest.TestCase):
                 self.sleep.assert_called_once_with(1)
 
     def test_readback_has_one_retry_budget(self):
-        delays = (1, 2, 4, 8, 15, 20, 30, 30, 30)
+        delays = (1, 2, 4, 8, 15, 20, 30, 30, 30, 30, 30)
         for code in (404, 522):
             with self.subTest(code=code):
                 self.request.reset_mock()
@@ -248,7 +252,7 @@ class FetchRetries(unittest.TestCase):
                 with self.assertRaises(HTTPError) as error:
                     objects.readback(self.url, self.expected)
                 self.assertEqual(error.exception.code, code)
-                self.assertEqual(self.request.call_count, 10)
+                self.assertEqual(self.request.call_count, len(delays) + 1)
                 self.assertEqual(self.sleep.call_args_list, [call(d) for d in delays])
 
     def test_readback_injected_fetcher_and_sleep(self):
@@ -280,6 +284,30 @@ class FetchRetries(unittest.TestCase):
         response = self.response()
         response.read = Mock(side_effect=[b"longer than payload", http.client.IncompleteRead(b"")])
         return response
+
+    def test_fetch_retries_truncated_content_length(self):
+        def response(data):
+            reply = self.response(data)
+            reply.headers = {"Content-Length": " 10 "}
+            return reply
+
+        data = b"0123456789"
+        expected = objects.hash_stream(io.BytesIO(data))
+        self.request.side_effect = [response(data[:4]), response(data)]
+        self.sleep.side_effect = lambda _: self.assertFalse(self.output.exists())
+        self.assertEqual(objects.fetch(self.url, expected, self.output), expected)
+        self.assertEqual(self.output.read_bytes(), data)
+        self.assertEqual(self.request.call_count, 2)
+        self.sleep.assert_called_once_with(1)
+
+        self.request.reset_mock()
+        self.sleep.reset_mock()
+        self.request.side_effect = [response(b"x" * 10)]
+        with self.assertRaisesRegex(ValueError, "archive_sha256 mismatch"):
+            objects.fetch(self.url, expected, self.output)
+        self.request.assert_called_once()
+        self.sleep.assert_not_called()
+        self.assertFalse(self.output.exists())
 
     def test_fetch_restarts_partial_output(self):
         self.request.side_effect = [self.partial(), self.response()]
@@ -544,10 +572,26 @@ set -eu
 read -ra replies <<< "$RESPONSES"
 mapfile -t prior < "$REQUESTS"
 IFS=$'\\t'
+if [[ $* == *$'\\t@-\\t'* ]]; then
+  read -r auth
+  printf '%s\\t' "$auth" >> "$REQUESTS"
+fi
 echo "$*" >> "$REQUESTS"
 reply="${replies[${#prior[@]}]}"
-if [[ $* == *$'\\tPUT\\t'* ]]; then
-  printf 'R2 response body\\n'
+output=/dev/stdout
+method=GET
+while (($#)); do
+  case "$1" in
+    --output|-o) output="$2"; shift ;;
+    --head) method=HEAD ;;
+    -X) method="$2"; shift ;;
+  esac
+  shift
+done
+if [[ $method == PUT && $reply != 2* ]]; then
+  printf 'R2 response body\\n' > "$output"
+elif [[ $method == GET ]]; then
+  printf '%s' "$GET_BODY" > "$output"
 fi
 printf '%s' "${reply%:*}"
 if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
@@ -555,33 +599,50 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
         )
         curl.chmod(0o755)
 
-    def run_oss(self, key, responses, *, probe=False, delays=""):
-        # One HTTP status per request, optionally followed by :curl_exit_code.
+    def curl_env(self, responses, body, delays=""):
         self.log.write_text("")
+        return dict(
+            os.environ,
+            PATH=f"{self.work}:{os.environ['PATH']}",
+            R2_ACCESS_KEY_ID="test",
+            R2_ACCESS_KEY_SECRET="secret",
+            R2_BUCKET="bucket",
+            R2_ENDPOINT="https://r2.example",
+            REQUESTS=str(self.log),
+            RESPONSES=responses,
+            GET_BODY=body,
+            TMPDIR=str(self.work),
+            R2_RETRY_DELAYS=delays,
+            R2_READBACK_DELAYS=delays,
+            R2_CONNECT_TIMEOUT="",
+            R2_SPEED_TIME="",
+            R2_SPEED_LIMIT="",
+        )
+
+    def assert_timeouts(self, args, connect="30", seconds="60", limit="1024"):
+        self.assertEqual(args[args.index("--connect-timeout") + 1], connect)
+        self.assertEqual(args[args.index("--speed-time") + 1], seconds)
+        self.assertEqual(args[args.index("--speed-limit") + 1], limit)
+
+    def run_oss(self, key, responses, *, probe=False, delays="", body="payload", provider="cn-oss"):
+        # One HTTP status per request, optionally followed by :curl_exit_code.
         if probe:
             cmd = ["bash", objects.TRANSFER, "cn-oss-exists", key]
         else:
-            cmd = ["bash", objects.TRANSFER, "cn-oss", key, self.file]
+            cmd = ["bash", objects.TRANSFER, provider, key, self.file]
         result = subprocess.run(
             cmd,
             check=False,
-            env=dict(
-                os.environ,
-                PATH=f"{self.work}:{os.environ['PATH']}",
-                R2_ACCESS_KEY_ID="test",
-                R2_ACCESS_KEY_SECRET="secret",
-                R2_BUCKET="bucket",
-                R2_ENDPOINT="https://r2.example",
-                REQUESTS=str(self.log),
-                RESPONSES=responses,
-                R2_RETRY_DELAYS=delays,
-            ),
+            env=self.curl_env(responses, body, delays),
             capture_output=True,
             text=True,
         )
         self.assertEqual(result.stdout, "")
         requests = [line.split("\t") for line in self.log.read_text().splitlines()]
         for args in requests:
+            self.assert_timeouts(args)
+            if "PUT" in args:
+                self.assertIn("Expect:", args)
             self.assertEqual(args[-1], f"https://r2.example/bucket/{key}")
             self.assertTrue(
                 any(arg.startswith("x-amz-date: ") and arg.endswith("Z") for arg in args)
@@ -593,6 +654,7 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
                     for arg in args
                 )
             )
+        self.assertEqual(list(self.work.glob("tmp.*")), [])
         return result, requests
 
     @patch("objects.subprocess.run")
@@ -641,6 +703,7 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
 
     def test_head_retries(self):
         for replies, rc, attempts in (
+            ("522 000:92 200", 0, 3),
             ("503 200", 0, 2),
             ("503 404", 1, 2),
             ("000:28 200", 0, 2),
@@ -661,12 +724,12 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
 
     def test_immutable_put_retries(self):
         for replies, rc, attempts in (
+            ("522 000:92 200", 0, 3),
             ("503 200", 0, 2),
             ("000:56 201", 0, 2),
             ("429 504 204", 0, 3),
             ("503 503 503", 1, 3),
-            ("409", 1, 1),
-            ("412", 1, 1),
+            ("412:28", 1, 1),
             ("403", 1, 1),
         ):
             with self.subTest(replies=replies):
@@ -679,8 +742,235 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
                     self.assertIn("PUT", args)
                     self.assertIn("If-None-Match: *", args)
                 if rc:
-                    self.assertIn(f"HTTP {replies.split()[-1]}", result.stderr)
+                    self.assertIn(f"HTTP {replies.split()[-1].split(':')[0]}", result.stderr)
                     self.assertIn("R2 response body", result.stderr)
+
+    def test_immutable_create_races(self):
+        for conflict in (409, 412):
+            for replies, body, expected in (
+                ("200", "payload", 0),
+                ("200", "different", 1),
+                ("403", "payload", 1),
+                ("503 200", "payload", 0),
+                ("200:18 200:18", "payload", 1),
+            ):
+                with self.subTest(conflict=conflict, replies=replies, body=body):
+                    result, requests = self.run_oss(
+                        "v1/objects/key", f"404 {conflict} {replies}", delays="0", body=body
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    head, put, *gets = requests
+                    self.assertIn("--head", head)
+                    self.assertIn("PUT", put)
+                    self.assertIn("R2 response body", result.stderr)
+                    self.assertEqual(len(gets), len(replies.split()))
+                    for args in gets:
+                        self.assertNotIn("PUT", args)
+                        self.assertNotIn("--head", args)
+
+    def test_signed_origin_get(self):
+        key = "v1/mirrors.json"
+        result, requests = self.run_oss(
+            key, "522 200:92 200", provider="cn-oss-get", delays="0 0", body="origin\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(self.file.read_bytes(), b"origin\n")
+        for args in requests:
+            self.assertNotIn("--head", args)
+            self.assertNotIn("PUT", args)
+
+    def test_create_only_routes(self):
+        for key, content_type in (
+            ("v1/mirrors.json", "application/json"),
+            ("v1/bootstrap/ecosup", "application/octet-stream"),
+            ("v1/bootstrap/ecosup.sha256", "text/plain"),
+        ):
+            for status, rc in (("201", 0), ("409", 3), ("412", 3)):
+                with self.subTest(key=key, status=status):
+                    result, requests = self.run_oss(key, status, provider="cn-oss-create")
+                    self.assertEqual(result.returncode, rc, result.stderr)
+                    (put,) = requests
+                    self.assertIn("PUT", put)
+                    self.assertIn(f"Content-Type: {content_type}", put)
+                    self.assertIn("Cache-Control: no-cache", put)
+                    self.assertIn("If-None-Match: *", put)
+        for key in ("v1/objects/key", "v1/snapshots/hash.json"):
+            result, requests = self.run_oss(key, "404 412 200", provider="cn-oss-create")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            head, put, get = requests
+            self.assertIn("--head", head)
+            self.assertIn("If-None-Match: *", put)
+            self.assertNotIn("PUT", get)
+
+    def test_interrupted_transfers_preserve_caller_trap(self):
+        # Signal the subshell that owns the temporary file during retry backoff.
+        setup = """
+        trap 'echo caller' EXIT
+        sleep() { kill -s "$SIGNAL" "$BASHPID"; }
+        source "$0"
+        """
+        for signal, rc in (("INT", 130), ("TERM", 143)):
+            for key, responses in (
+                ("v1/mirrors.json", "522"),
+                ("v1/objects/key", "404 412 522"),
+                ("stdout", "522"),
+            ):
+                with self.subTest(signal=signal, key=key):
+                    script = objects.TRANSFER
+                    command = setup
+                    if key == "stdout":
+                        script = NIX / "scripts/r2-lib.sh"
+                        command += "get_signed key"
+                    result = subprocess.run(
+                        ["bash", "-ec", command, script, "cn-oss", key, self.file],
+                        env=self.curl_env(responses, "data", "1") | dict(SIGNAL=signal),
+                        capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, rc, result.stderr)
+                    self.assertEqual(result.stdout, b"caller\n")
+                    self.assertFalse(list(self.work.glob("tmp.*")))
+
+    def test_public_readback_default_delays(self):
+        delays = [1, 2, 4, 8, 15, 30, 30, 30, 30, 30, 30]
+        env = self.curl_env("404 " * len(delays) + "200", "data")
+        del env["R2_READBACK_DELAYS"]
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'source "$0"; sleep() { echo "$1"; }; _r2_fetch_public https://public/key "$1"',
+                NIX / "scripts/r2-lib.sh",
+                self.file,
+            ],
+            check=True,
+            env=env,
+            capture_output=True,
+        )
+        self.assertEqual(list(map(int, result.stdout.split())), delays)
+        self.assertEqual(self.file.read_bytes(), b"data")
+
+    def test_readback_retries_and_cleans_up(self):
+        for public, replies, expected in (
+            (True, "522 200:92 200", 0),
+            (True, "404 520 524 200", 0),
+            (True, "000:7 429 503 200", 0),
+            (True, "404 404 404 404", 1),
+            (True, "403", 1),
+            (True, "000:60", 1),
+            (False, "404", 1),
+            (False, "200:18 500 200", 0),
+            (False, "200:18 403", 1),
+        ):
+            with self.subTest(public=public, replies=replies):
+                dest = self.work / "download"
+                command = '_r2_fetch_public https://public/key "$2"' if public else "get_signed key"
+                result = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        'source "$1"; ' + command,
+                        "test",
+                        NIX / "scripts/r2-lib.sh",
+                        dest,
+                    ],
+                    env=self.curl_env(replies, "data", "0 0 0")
+                    | dict(R2_CONNECT_TIMEOUT="5", R2_SPEED_TIME="10", R2_SPEED_LIMIT="512"),
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual(len(self.log.read_text().splitlines()), len(replies.split()))
+                for line in self.log.read_text().splitlines():
+                    self.assert_timeouts(line.split("\t"), "5", "10", "512")
+                self.assertEqual(result.stdout, b"data" if not public and not expected else b"")
+                if public and not expected:
+                    self.assertEqual(dest.read_bytes(), b"data")
+                else:
+                    self.assertFalse(dest.exists())
+                self.assertFalse(list(self.work.glob("tmp.*")))
+
+    def test_installer_checks_origin_before_readback(self):
+        self.file.write_text('ECC_VERSION="1.2.3"\nINSTALLER_REVISION="1"\n')
+        decide = self.work / "decide"
+        decide.write_text(
+            "#!/usr/bin/env bash\nif [[ -z $1 ]]; then echo advance; "
+            'elif cmp -s "$1" "$2"; then echo keep; else exit 1; fi\n'
+        )
+        decide.chmod(0o755)
+        for responses, rc, methods in (
+            ("201 200 404 200 200", 0, ["PUT", "public", "HEAD", "PUT", "public"]),
+            ("412 200 200 200 200 200", 0, ["PUT", "GET", "public", "HEAD", "GET", "public"]),
+            ("200 200 200 200 403", 1, ["PUT", "public", "HEAD", "GET", "public"]),
+            ("409 403", 1, ["PUT", "GET"]),
+            ("403", 1, ["PUT"]),
+            ("500", 1, ["PUT"]),
+            ("200 200 503", 2, ["PUT", "public", "HEAD"]),
+        ):
+            with self.subTest(responses=responses):
+                result = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        'source "$0"; script="$1"; shift; source "$script"',
+                        NIX / "scripts/r2-lib.sh",
+                        NIX / "scripts/publish-r2.sh",
+                        self.file,
+                    ],
+                    env=self.curl_env(responses, self.file.read_text())
+                    | dict(R2_PUBLIC_BASE="https://public.example", PUBLISH_DECIDE=str(decide)),
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode, rc, result.stderr)
+                actual = []
+                for line in self.log.read_text().splitlines():
+                    args = line.split("\t")
+                    if args[-1].startswith("https://public.example/"):
+                        self.assertNotIn("@-", args)
+                        actual.append("public")
+                    elif "--head" in args:
+                        actual.append("HEAD")
+                    else:
+                        actual.append("PUT" if "PUT" in args else "GET")
+                self.assertEqual(actual, methods)
+                self.assertFalse(list(self.work.glob("tmp.*")))
+
+    def test_registry_download_timeouts(self):
+        source = "https://upstream.example/tool"
+        mirror = "https://legacy.example/tool"
+        info = dict(sha256=sha(b"payload"), size=7)
+        assets = self.work / "assets.json"
+        registry = self.work / "registry.json"
+        env.write(assets, [dict(key="tool", url=source, **info)])
+        env.write(registry, dict(cnb_url=mirror, **info))
+        shell = """
+            object_exists() { return 1; }
+            put_object() { :; }
+            _r2_fetch_public() {
+              if [[ $1 == */registry.json ]]; then cp "$TOOL_REGISTRY" "$2"
+              else printf '%s' "$GET_BODY" > "$2"
+              fi
+            }
+            source "$0"
+        """
+        for settings in ({}, dict(R2_CONNECT_TIMEOUT="5", R2_SPEED_TIME="6", R2_SPEED_LIMIT="7")):
+            with self.subTest(settings=settings):
+                result = subprocess.run(
+                    ["bash", "-c", shell, NIX / "scripts/publish-registry-r2.sh"],
+                    env=self.curl_env("200 200", "payload")
+                    | dict(
+                        R2_PUBLIC_BASE="https://public.example",
+                        FRONTEND_ASSETS=str(assets),
+                        TOOL_REGISTRY=str(registry),
+                    )
+                    | settings,
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                requests = [line.split("\t") for line in self.log.read_text().splitlines()]
+                self.assertEqual(len(requests), 2)
+                for args, url in zip(requests, (source, mirror)):
+                    self.assertIn(url, args)
+                    self.assert_timeouts(args, *settings.values())
 
     def test_snapshot_and_mutable_routes(self):
         result, requests = self.run_oss("v1/snapshots/hash.json", "404 200")
@@ -704,6 +994,254 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
                 self.assertIn(f"Content-Type: {content_type}", put)
                 self.assertIn("Cache-Control: no-cache", put)
                 self.assertNotIn("If-None-Match: *", put)
+
+
+class R2Handler(BaseHTTPRequestHandler):
+    access_id = "local-r2-access-id"
+    secret = 's3cr+et/with=eq"quote:colon$bang! ~'
+    signed_headers = "host;x-amz-content-sha256;x-amz-date"
+
+    @classmethod
+    def authenticate(cls, method, path, headers, body_hash):
+        payload = headers.get("x-amz-content-sha256")
+        if not payload:
+            return 400
+        date = headers.get("x-amz-date", "")
+        if payload != body_hash or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", date):
+            return 403
+        canonical = [method, path, ""]
+        for name in cls.signed_headers.split(";"):
+            canonical.append(f"{name}:{headers[name]}")
+        canonical.extend(["", cls.signed_headers, payload])
+        scope = date[:8] + "/auto/s3/aws4_request"
+        message = "\n".join(["AWS4-HMAC-SHA256", date, scope, sha("\n".join(canonical).encode())])
+
+        def mac(key, value):
+            return hmac.new(key, value.encode(), hashlib.sha256).digest()
+
+        day = mac(b"AWS4" + cls.secret.encode(), date[:8])
+        signing = mac(mac(mac(day, "auto"), "s3"), "aws4_request")
+        signature = mac(signing, message).hex()
+        expected = (
+            f"AWS4-HMAC-SHA256 Credential={cls.access_id}/{scope}, "
+            f"SignedHeaders={cls.signed_headers}, Signature={signature}"
+        )
+        return 200 if hmac.compare_digest(headers.get("Authorization", ""), expected) else 403
+
+    def handle_object(self):
+        digest = hashlib.sha256()
+        if self.command == "PUT":
+            remaining = int(self.headers["Content-Length"])
+            with tempfile.NamedTemporaryFile(dir=self.server.work, delete=False) as body:
+                while remaining:
+                    block = self.rfile.read(min(remaining, 65536))
+                    if not block:
+                        return self.send_error(400)
+                    digest.update(block)
+                    body.write(block)
+                    remaining -= len(block)
+        data = self.server.data
+        status = self.authenticate(self.command, self.path, self.headers, digest.hexdigest())
+        if status == 200:
+            if self.command == "PUT":
+                if "Expect" in self.headers:
+                    status = 417
+                elif self.headers.get("If-None-Match") == "*" and self.path in data:
+                    status = 412
+                else:
+                    data[self.path] = Path(body.name)
+            elif self.command == "HEAD" and self.server.head_status:
+                status = self.server.head_status
+            elif self.path not in data:
+                status = 404
+        self.server.requests.append((self.command, self.path, status))
+        self.send_response(status)
+        self.end_headers()
+        if self.command == "GET" and status == 200:
+            with data[self.path].open("rb") as src:
+                shutil.copyfileobj(src, self.wfile, length=65536)
+
+    do_HEAD = do_GET = do_PUT = handle_object
+
+    def log_message(self, *args):
+        pass
+
+
+class R2SigV4Cryptographic(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.argv = self.work / "argv"
+        for name in ("python3", "curl"):
+            wrapper = self.work / name
+            wrapper.write_text(
+                '#!/usr/bin/env bash\nprintf "%s\\0" "$0" "$@" >> "$ARGV_LOG"\n'
+                f'exec "{shutil.which(name)}" "$@"\n'
+            )
+            wrapper.chmod(0o755)
+        self.env = dict(
+            os.environ,
+            PATH=f"{self.work}:{os.environ['PATH']}",
+            ARGV_LOG=str(self.argv),
+            R2_BUCKET="/bucket/",
+            R2_ACCESS_KEY_ID=R2Handler.access_id,
+            R2_ACCESS_KEY_SECRET=R2Handler.secret,
+            R2_RETRY_DELAYS="",
+            NO_PROXY="127.0.0.1",
+            no_proxy="127.0.0.1",
+        )
+
+    def start_server(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), R2Handler)
+        self.addCleanup(server.server_close)
+        server.requests = []
+        server.work = self.work
+        server.data = {}
+        server.head_status = None
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.env["R2_ENDPOINT"] = f"http://127.0.0.1:{server.server_port}/"
+        return server
+
+    def shell(self, *args, rc=0):
+        if args[0] == "transfer":
+            cmd = ["bash", objects.TRANSFER, "cn-oss", *args[1:]]
+        else:
+            cmd = [
+                "bash",
+                "-euo",
+                "pipefail",
+                "-c",
+                'source "$0"; "$@"',
+                NIX / "scripts/r2-lib.sh",
+                *args,
+            ]
+        result = subprocess.run(cmd, capture_output=True, env=self.env)
+        self.assertEqual(result.returncode, rc, (args, result.stderr))
+        return result.stdout
+
+    def test_endpoint_and_signature(self):
+        for endpoint, scheme, host in (
+            (
+                " https://ACC.R2.CloudflareStorage.com:443/ ",
+                "https",
+                "acc.r2.cloudflarestorage.com",
+            ),
+            ("acc.r2.cloudflarestorage.com", "https", "acc.r2.cloudflarestorage.com"),
+            ("http://example.com:80", "http", "example.com"),
+            ("HTTP://127.0.0.1:18080///", "http", "127.0.0.1:18080"),
+            ("https://[2001:DB8::1]:8443", "https", "[2001:db8::1]:8443"),
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.env["R2_ENDPOINT"] = endpoint
+                raw = self.shell("_r2_sign", "GET", "/a+b (x)/~", sha(b""))
+                url, date, payload, auth = raw.decode("ascii").splitlines()
+                path = "/bucket/a%2Bb%20%28x%29/~"
+                self.assertEqual(url, f"{scheme}://{host}{path}")
+                headers = {
+                    "host": host,
+                    "x-amz-date": date,
+                    "x-amz-content-sha256": payload,
+                    "Authorization": auth,
+                }
+                check = R2Handler.authenticate
+                self.assertEqual(check("GET", path, headers, sha(b"")), 200)
+                self.assertEqual(check("GET", path + "x", headers, sha(b"")), 403)
+                self.assertEqual(check("GET", path, headers, sha(b"modified")), 403)
+                del headers["x-amz-content-sha256"]
+                self.assertEqual(check("GET", path, headers, sha(b"")), 400)
+
+    def test_invalid_coordinates(self):
+        for endpoint in (
+            "ftp://example.com",
+            "https://",
+            "https://user:pass@host",
+            "https://@host",
+            "https://host/p",
+            "host?query",
+            "host#fragment",
+            "https://host:65536",
+            "",
+        ):
+            self.env["R2_ENDPOINT"] = endpoint
+            self.assertEqual(self.shell("_r2_sign", "HEAD", "key", sha(b""), rc=1), b"")
+        self.env["R2_ENDPOINT"] = "example.com"
+        for bucket, key in (("/", "key"), ("a/b", "key"), ("bucket", "///")):
+            self.env["R2_BUCKET"] = bucket
+            self.assertEqual(self.shell("_r2_sign", "HEAD", key, sha(b""), rc=1), b"")
+
+    def test_signed_round_trip_and_argv(self):
+        server = self.start_server()
+        source = self.work / "payload \\with spaces"
+        dest = self.work / "download"
+        for key, path in (
+            ("/v1/objects/sha256/abc/a.bin", "/bucket/v1/objects/sha256/abc/a.bin"),
+            (
+                "v1/objects/sha256/abc/tool+1.0 (test).tar.gz",
+                "/bucket/v1/objects/sha256/abc/tool%2B1.0%20%28test%29.tar.gz",
+            ),
+        ):
+            self.shell("object_exists", key, rc=1)
+            self.assertEqual(server.requests[-1], ("HEAD", path, 404))
+            for body in (b"", bytes(range(256))):
+                source.write_bytes(body)
+                self.shell("put_object", key, source, "application/octet-stream", "no-cache", "0")
+                self.assertEqual(server.data[path].read_bytes(), body)
+                self.shell("object_exists", key)
+                self.assertEqual(self.shell("get_signed", key), body)
+                self.assertEqual(self.shell("get_signed", key, dest), b"")
+                self.assertEqual(dest.read_bytes(), body)
+            self.env["R2_ENDPOINT"] = f"HTTP://127.0.0.1:{server.server_port}///"
+        server.head_status = 500
+        self.shell("object_exists", key, rc=2)
+        self.assertEqual(server.requests[-1], ("HEAD", path, 500))
+        self.env["R2_ACCESS_KEY_SECRET"] = "wrong"
+        self.assertEqual(self.shell("get_signed", key, dest, rc=1), b"")
+        self.assertEqual(server.requests[-1], ("GET", path, 403))
+        self.assertFalse(dest.exists())
+        argv = self.argv.read_bytes()
+        for name in (b"/python3", b"/curl"):
+            self.assertIn(name + b"\0", argv)
+        for value in (R2Handler.secret, R2Handler.secret.encode().hex(), R2Handler.access_id):
+            self.assertNotIn(value.encode(), argv)
+
+    def test_streamed_signed_round_trip(self):
+        server = self.start_server()
+        source = self.work / "large"
+        dest = self.work / "download"
+        key = "v1/bootstrap/large"
+        block = bytes(range(256)) * 256
+        expected = hashlib.sha256()
+        with source.open("wb") as output:
+            for _ in range(32):
+                output.write(block)
+                expected.update(block)
+        with patch.dict(os.environ, self.env):
+            objects.transfer("cn-oss-create", key, source)
+            actual = objects.fetch_origin("cn-oss", key, dest)
+        self.assertEqual(actual["size"], 2 * 1024**2)
+        self.assertEqual(actual["archive_sha256"], expected.hexdigest())
+        path = "/bucket/" + key
+        self.assertEqual(server.requests, [("PUT", path, 200), ("GET", path, 200)])
+
+    def test_conditional_put_races(self):
+        server = self.start_server()
+        source = self.work / "payload"
+        source.write_bytes(b"original")
+        key = "v1/objects/key"
+        path = "/bucket/" + key
+        self.shell("transfer", key, source)
+        self.assertEqual(server.requests, [("HEAD", path, 404), ("PUT", path, 200)])
+        # Simulate another creator winning after each successful absence probe.
+        server.head_status = 404
+        for body, rc in ((b"original", 0), (b"changed", 1)):
+            source.write_bytes(body)
+            self.shell("transfer", key, source, rc=rc)
+            self.assertEqual(
+                server.requests[-3:], [("HEAD", path, 404), ("PUT", path, 412), ("GET", path, 200)]
+            )
+            self.assertEqual(server.data[path].read_bytes(), b"original")
 
 
 class Publication(unittest.TestCase):
@@ -1858,23 +2396,496 @@ class Publication(unittest.TestCase):
             self.assertFalse((self.work / "unchanged").exists())
 
     def test_control_copy_rejects_split_brain(self):
-        url = "https://release.openecos.com/v1/channels/nightly.json"
+        key = "v1/channels/nightly.json"
+        url = "https://release.openecos.com/" + key
 
-        def guard():
-            publish.check_control_copy(self.site, self.config, "nightly")
+        def guard(mode="nightly"):
+            publish.check_control_copy(self.site, self.config, mode)
 
-        with patch.object(publish, "fetch", self.fetch):
+        with (
+            patch("publish.exists", return_value=False) as exists,
+            patch("publish.fetch_origin") as origin,
+            patch("publish.fetch", side_effect=self.fetch) as public,
+        ):
             guard()
-            self.remote[url] = b"existing version"
-            with self.assertRaises(ValueError):
+            exists.assert_called_once_with("cn-oss", key)
+            exists.return_value = True
+            with self.assertRaisesRegex(ValueError, "missing version ledger"):
                 guard()
-            path = self.site / "v1/channels/nightly.json"
+            origin.assert_not_called()
+
+            self.remote[url] = b"existing version"
+            path = self.site / key
             path.parent.mkdir(parents=True)
             path.write_bytes(self.remote[url])
+            origin.return_value = objects.hash_stream(io.BytesIO(self.remote[url]))
             guard()
-            self.remote[url] = b"advanced on OSS"
-            with self.assertRaises(ValueError):
+            self.assertEqual(origin.call_args.args[:2], ("cn-oss", key))
+            # The CDN still serves the ledger bytes after the origin advances.
+            origin.return_value = objects.hash_stream(io.BytesIO(b"advanced on R2"))
+            with self.assertRaisesRegex(ValueError, "mismatch"):
                 guard()
+
+            origin.reset_mock()
+            exists.return_value = False
+            (path.parent / "alpha.json").write_bytes(b"alpha")
+            for mode in ("alpha", "nightly"):
+                with self.assertRaisesRegex(ValueError, "run sync-r2 --apply first"):
+                    guard(mode)
+            (self.site / "v1/mirrors.json").write_bytes(b"mirrors")
+            with patch("sys.stderr", new_callable=io.StringIO) as warnings:
+                guard("mirrors")
+                self.assertIn("Warning: cn-oss missing v1/mirrors.json", warnings.getvalue())
+            exists.side_effect = subprocess.CalledProcessError(2, "probe")
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                guard()
+            self.assertEqual(error.exception.returncode, 2)
+            origin.assert_not_called()
+            public.assert_not_called()
+
+    def backfill_fixture(self):
+        publish.sign_routes(self.site, self.root, self.keys["mirrors"], self.config)
+        self.r2 = self.config["mirrors"]["cn-oss"]["base_url"] + "/"
+        self.object_keys = []
+        self.sources = []
+        components = {}
+        for name in ("core", "tool"):
+            data = name.encode()
+            comp = dict(archive_name=name + ".tar.gz", **objects.hash_stream(io.BytesIO(data)))
+            mirrors = []
+            for mid in ("cn-oss", "global-github"):
+                route = self.config["mirrors"][mid]
+                key = objects.object_key(route, comp)
+                url = route["base_url"] + "/" + key
+                mirrors.append(dict(mirror_id=mid, url=url))
+                if mid == "global-github":
+                    self.remote[url] = data
+                    self.sources.append(url)
+                else:
+                    self.object_keys.append(key)
+            components[name] = comp | {"mirrors": mirrors}
+        self.object_keys.sort()
+        for channel, tag in (("alpha", "v1"), ("nightly", "n1"), ("nightly", "n2")):
+            snap = dict(
+                channel=channel,
+                release_tag=tag,
+                published_at=env.stamp(env.now()),
+                compatibility=dict(ecc_version="1", ecc_commit="a" * 40),
+                provenance={},
+                components=components if tag == "n2" else {"core": components["core"]},
+            )
+            old, _ = publish.previous(self.site, channel, self.root)
+            role = "stable" if channel == "alpha" else channel
+            publish.point(self.site, snap, old, self.root, self.keys[role])
+        binary = self.site / "v1/bootstrap/ecosup-linux-x86_64"
+        binary.parent.mkdir()
+        binary.write_bytes(b"bootstrap")
+        binary.with_suffix(".sha256").write_bytes(checksums({binary.name: binary.read_bytes()}))
+        self.bootstrap = [f"v1/bootstrap/{binary.name}{ext}" for ext in ("", ".sha256")]
+        self.snapshots = sorted(self.site.glob("v1/snapshots/*.json"))
+        self.file_keys = [p.relative_to(self.site).as_posix() for p in self.snapshots] + [
+            "v1/compat/nightly-releases.json",
+            "v1/channels/alpha.json",
+            "v1/channels/nightly.json",
+            "v1/channels/stable.json",
+            "v1/mirrors.json",
+            *self.bootstrap,
+        ]
+        self.downloads = []
+        self.readbacks = []
+        self.origin_overrides = {}
+
+        def exists(mid, key):
+            self.assertEqual(mid, "cn-oss")
+            return key in self.origin_overrides or self.r2 + key in self.remote
+
+        def fetch_origin(mid, key, output):
+            self.assertEqual(mid, "cn-oss")
+            data = self.origin_overrides.get(key, self.remote.get(self.r2 + key))
+            output.write_bytes(data)
+            return objects.hash_stream(io.BytesIO(data))
+
+        def create(mid, key, path):
+            self.assertEqual(mid, "cn-oss-create")
+            self.assertFalse(exists("cn-oss", key))
+            self.transfer("cn-oss", key, path)
+
+        def fetch(url, expected, output=None):
+            if output is not None:
+                self.downloads.append(url)
+            else:
+                self.assertIn(url, self.remote, "anonymous probe of absent object")
+            return self.fetch(url, expected, output)
+
+        def readback(url, expected, **kwargs):
+            self.assertEqual(list(self.work.glob("backfill-*")), [])
+            self.readbacks.append(url)
+            return objects.readback(url, expected, **kwargs)
+
+        self.enterContext(patch("publish.exists", side_effect=exists))
+        self.origin_mock = self.enterContext(
+            patch("publish.fetch_origin", side_effect=fetch_origin)
+        )
+        self.create_mock = self.enterContext(patch("publish.transfer", side_effect=create))
+        self.enterContext(patch("publish.readback", side_effect=readback))
+        self.enterContext(patch("objects.fetch", side_effect=fetch))
+        self.fetch_mock = self.enterContext(patch("publish.fetch", side_effect=fetch))
+
+    def sync(self, apply=True):
+        return publish.sync_r2(self.site, self.root, self.work, self.config, apply=apply)
+
+    def test_sync_r2_empty_then_idempotent(self):
+        self.backfill_fixture()
+        original = {key: (self.site / key).read_bytes() for key in self.file_keys}
+        empty = dict(
+            dry_run=True,
+            objects_uploaded=0,
+            objects_skipped=0,
+            objects_missing=2,
+            files_uploaded=0,
+            files_skipped=0,
+            files_missing=10,
+        )
+        self.assertEqual(self.sync(False), empty)
+        self.assertEqual(self.puts, [])
+        self.fetch_mock.assert_not_called()
+        self.assertEqual(
+            self.sync(),
+            dict(
+                dry_run=False,
+                objects_uploaded=2,
+                objects_skipped=0,
+                objects_missing=0,
+                files_uploaded=10,
+                files_skipped=0,
+                files_missing=0,
+            ),
+        )
+        keys = self.object_keys + self.file_keys
+        self.assertEqual(self.puts, [("cn-oss", key) for key in keys])
+        self.assertCountEqual(self.downloads, self.sources)
+        self.assertEqual(self.readbacks, [self.r2 + key for key in keys])
+        self.assertEqual(list(self.work.glob("backfill-*")), [])
+        self.puts.clear()
+        self.downloads.clear()
+        self.readbacks.clear()
+        self.assertEqual(
+            self.sync(),
+            dict(
+                dry_run=False,
+                objects_uploaded=0,
+                objects_skipped=2,
+                objects_missing=0,
+                files_uploaded=0,
+                files_skipped=10,
+                files_missing=0,
+            ),
+        )
+        self.assertEqual((self.puts, self.downloads), ([], []))
+        self.assertEqual(self.readbacks, [self.r2 + key for key in keys])
+        self.assertEqual([c.args[1] for c in self.origin_mock.call_args_list], self.file_keys)
+        for mode in ("alpha", "nightly", "mirrors"):
+            publish.check_control_copy(self.site, self.config, mode)
+        for key, data in original.items():
+            self.assertEqual((self.site / key).read_bytes(), data)
+            self.assertEqual(self.remote[self.r2 + key], data)
+        url = self.r2 + "v1/channels/alpha.json"
+        self.remote[url] = b"newer"
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            self.sync()
+        self.assertEqual(self.puts, [])
+        self.assertEqual(self.remote[url], b"newer")
+
+    def test_sync_r2_cli_preserves_newer_bootstrap(self):
+        self.backfill_fixture()
+        binary, checksum = self.bootstrap
+        newer = {binary: b"newer", checksum: checksums({Path(binary).name: b"newer"})}
+        for key, data in newer.items():
+            self.remote[self.r2 + key] = data
+        trust = self.work / "trust.json"
+        env.write(trust, self.root)
+        argv = ["publish.py", "sync-r2", "--site", str(self.site), "--trust-root", str(trust)]
+        for apply in (False, True):
+            with (
+                patch.object(sys, "argv", argv + (["--apply"] if apply else [])),
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+            ):
+                publish.main()
+                summary = json.loads(output.getvalue())
+                self.assertEqual(summary["dry_run"], not apply)
+                self.assertEqual(summary["files_skipped"], 2)
+                self.assertEqual(summary["files_uploaded" if apply else "files_missing"], 8)
+                if not apply:
+                    self.assertEqual(self.readbacks, [])
+        for key, data in newer.items():
+            self.assertEqual(self.remote[self.r2 + key], data)
+            self.assertNotIn(("cn-oss", key), self.puts)
+        self.assertEqual(self.readbacks[-2:], [self.r2 + key for key in self.bootstrap])
+
+    def test_sync_r2_rejects_broken_existing_object_before_upload(self):
+        self.backfill_fixture()
+        url = self.r2 + self.object_keys[-1]
+        self.remote[url] = b"corrupt"
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            self.sync()
+        self.assertEqual(self.readbacks, [url])
+        self.assertEqual(self.downloads, [])
+        self.create_mock.assert_not_called()
+
+    def test_sync_r2_checks_origin_before_any_upload(self):
+        self.backfill_fixture()
+        for key in ("v1/channels/stable.json", "v1/mirrors.json"):
+            with self.subTest(key=key):
+                self.remote[self.r2 + key] = (self.site / key).read_bytes()
+                self.origin_overrides = {key: b"advanced on R2"}
+                with self.assertRaisesRegex(ValueError, "mismatch"):
+                    self.sync()
+                self.assertEqual(self.origin_mock.call_args.args[:2], ("cn-oss", key))
+                self.assertEqual(self.readbacks, [])
+                self.fetch_mock.assert_not_called()
+                self.create_mock.assert_not_called()
+
+    def test_sync_r2_rejects_remote_only_control_before_upload(self):
+        self.backfill_fixture()
+        key = "v1/channels/stable.json"
+        self.remote[self.r2 + key] = (self.site / key).read_bytes()
+        (self.site / key).unlink()
+        with self.assertRaisesRegex(ValueError, f"missing version ledger for {key}"):
+            self.sync()
+        self.create_mock.assert_not_called()
+        self.fetch_mock.assert_not_called()
+
+    def test_sync_r2_rejects_remote_only_half_bootstrap_before_upload(self):
+        self.backfill_fixture()
+        shutil.rmtree(self.site / "v1/bootstrap")
+        self.origin_overrides[self.bootstrap[0]] = b"binary"
+        with self.assertRaisesRegex(ValueError, "incomplete bootstrap pair on cn-oss"):
+            self.sync()
+        self.create_mock.assert_not_called()
+        self.fetch_mock.assert_not_called()
+
+    def test_sync_r2_verifies_remote_only_bootstrap(self):
+        self.backfill_fixture()
+        for key in self.bootstrap:
+            self.remote[self.r2 + key] = (self.site / key).read_bytes()
+        shutil.rmtree(self.site / "v1/bootstrap")
+        self.assertEqual(self.sync()["files_skipped"], 2)
+        self.assertEqual([c.args[1] for c in self.origin_mock.call_args_list], self.bootstrap)
+        self.assertEqual(self.readbacks[-2:], [self.r2 + key for key in self.bootstrap])
+        for key in self.bootstrap:
+            self.assertNotIn(("cn-oss", key), self.puts)
+        self.assertFalse((self.site / "v1/bootstrap").exists())
+
+    def test_sync_r2_uploads_bootstrap_pair_before_readback(self):
+        self.backfill_fixture()
+        binary, checksum = self.bootstrap
+        fetch = self.fetch_mock.side_effect
+
+        def fail_binary(url, expected, output=None):
+            if url == self.r2 + binary:
+                raise ValueError("binary readback failed")
+            return fetch(url, expected, output)
+
+        self.fetch_mock.side_effect = fail_binary
+        with self.assertRaisesRegex(ValueError, "binary readback failed"):
+            self.sync()
+        self.assertEqual(self.puts[-2:], [("cn-oss", binary), ("cn-oss", checksum)])
+        self.assertEqual(self.readbacks[-1], self.r2 + binary)
+
+    def test_sync_r2_rejects_broken_origin_bootstrap_before_upload(self):
+        self.backfill_fixture()
+        binary, checksum = self.bootstrap
+        for pair, reason in (
+            ({binary: b"newer"}, "incomplete"),
+            ({checksum: b"checksum"}, "incomplete"),
+            ({binary: b"newer", checksum: (self.site / checksum).read_bytes()}, "inconsistent"),
+            ({binary: b"", checksum: checksums({Path(binary).name: b""})}, "inconsistent"),
+        ):
+            with self.subTest(pair=pair):
+                self.origin_overrides = pair
+                with self.assertRaisesRegex(ValueError, f"{reason} bootstrap pair on cn-oss"):
+                    self.sync()
+                self.assertEqual(self.readbacks, [])
+                self.fetch_mock.assert_not_called()
+                self.create_mock.assert_not_called()
+
+    def test_sync_r2_rejects_expired_channel_before_upload(self):
+        self.backfill_fixture()
+        with (
+            patch.object(env, "now", return_value=env.now() + timedelta(days=32)),
+            self.assertRaisesRegex(ValueError, "expired metadata"),
+        ):
+            self.sync()
+        self.origin_mock.assert_not_called()
+        self.create_mock.assert_not_called()
+
+    def check_expiry_during_transfer(self, key, role):
+        self.backfill_fixture()
+        path = self.site / key
+        doc = env.load(path)
+        start = env.now()
+        doc["payload"]["expires_at"] = env.stamp(start + timedelta(hours=1))
+        env.write(path, env.sign(doc["kind"], doc["payload"], self.root, *self.keys[role]))
+
+        def clock():
+            return start + timedelta(hours=2) if self.downloads else start
+
+        with (
+            patch.object(env, "now", side_effect=clock),
+            self.assertRaisesRegex(ValueError, "expired metadata"),
+        ):
+            self.sync()
+        self.assertEqual(self.puts, [("cn-oss", key) for key in self.object_keys])
+        self.assertEqual(self.readbacks, [self.r2 + key for key in self.object_keys])
+
+    def test_sync_r2_rejects_channel_expiring_during_transfer(self):
+        self.check_expiry_during_transfer("v1/channels/stable.json", "stable")
+
+    def test_sync_r2_rejects_mirrors_expiring_during_transfer(self):
+        self.check_expiry_during_transfer("v1/mirrors.json", "mirrors")
+
+    def test_sync_r2_preflights_every_missing_source(self):
+        self.backfill_fixture()
+        with (
+            patch(
+                "publish.backfill_source", side_effect=[self.sources[0], ValueError("no source")]
+            ),
+            self.assertRaisesRegex(ValueError, "no source"),
+        ):
+            self.sync()
+        self.fetch_mock.assert_not_called()
+        self.create_mock.assert_not_called()
+
+    def test_sync_r2_rejects_bad_public_snapshot_before_pointers(self):
+        self.backfill_fixture()
+        key = self.file_keys[0]
+        self.origin_overrides[key] = (self.site / key).read_bytes()
+        self.remote[self.r2 + key] = b"corrupt"
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            self.sync()
+        self.assertEqual(self.readbacks[-1], self.r2 + key)
+        self.assertEqual(self.puts, [("cn-oss", key) for key in self.object_keys])
+
+    def test_sync_r2_preflight_fails_before_upload(self):
+        self.backfill_fixture()
+        binary, checksum = [self.site / key for key in self.bootstrap]
+        snapshot = self.snapshots[-1]
+        doc = env.load(snapshot)
+        doc["signatures"][0]["sig"] = "AAAA"
+        for path, data in (
+            (snapshot, env.canonical(doc)),
+            (snapshot.with_name("wrong.json"), snapshot.read_bytes()),
+            (self.site / "v1/channels/unknown.json", b"{}"),
+            (self.site / "v1/compat/nightly-releases.json", b"{}"),
+            (checksum, b"bad"),
+            (binary, b""),
+            (checksum, None),
+            (binary, None),
+        ):
+            with self.subTest(path=path, missing=data is None):
+                original = path.read_bytes() if path.exists() else None
+                if data is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    self.sync()
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(original)
+                self.assertEqual(self.puts, [])
+                self.fetch_mock.assert_not_called()
+        pointer, _ = env.read_channel(self.site, "nightly", self.root)
+        pointer["history"][0]["tag"] = "wrong"
+        env.write(
+            self.site / "v1/channels/nightly.json",
+            env.sign("channel", pointer, self.root, *self.keys["nightly"]),
+        )
+        with self.assertRaisesRegex(ValueError, "snapshot pointer mismatch"):
+            self.sync()
+        self.assertEqual(self.puts, [])
+
+    def test_sync_r2_rejects_bad_source_or_readback(self):
+        self.backfill_fixture()
+        self.remote[self.sources[0]] = b"tampered"
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            self.sync()
+        self.assertEqual(list(self.work.glob("backfill-*")), [])
+        self.assertTrue(all(key in self.object_keys for _, key in self.puts))
+        self.remote[self.sources[0]] = b"core"
+        with patch("objects.fetch", side_effect=ValueError("corrupt readback")):
+            with self.assertRaisesRegex(ValueError, "corrupt readback"):
+                self.sync()
+        self.assertTrue(all(key in self.object_keys for _, key in self.puts))
+        self.assertEqual(list(self.work.glob("backfill-*")), [])
+
+    def test_backfill_manifest_rejects_incorrect_signed_cn_oss_url(self):
+        self.backfill_fixture()
+        route = self.config["mirrors"]["cn-oss"]
+        snap = env.read_channel(self.site, "alpha", self.root)[1]
+        core = snap["components"]["core"]
+        core["archive_name"] = "other.tar.gz"
+        key = objects.object_key(route, core)
+        core["mirrors"] = [dict(mirror_id="cn-oss", url=f"https://wrong.example/{key}")]
+        path = self.site / f"v1/snapshots/{env.digest(snap)}.json"
+        env.write(path, env.sign("snapshot", snap, self.root, *self.keys["stable"]))
+        with self.assertRaisesRegex(ValueError, f"incorrect cn-oss URL for {key}"):
+            publish.backfill_manifest(self.site, self.root, route)
+
+    def test_sync_r2_source_selection_and_conflicts(self):
+        self.backfill_fixture()
+        route = self.config["mirrors"]["cn-oss"]
+        components, _, _ = publish.backfill_manifest(self.site, self.root, route)
+        key, comp = next(iter(components.items()))
+        github = comp["mirrors"].pop("global-github")
+        with self.assertRaisesRegex(ValueError, "no enabled source"):
+            publish.backfill_source(key, comp, self.config)
+        cnb = self.config["mirrors"]["cn-cnb"]
+        comp["mirrors"]["cn-cnb"] = cnb["base_url"] + "/" + objects.object_key(cnb, comp)
+        with self.assertRaisesRegex(ValueError, "no enabled source"):
+            publish.backfill_source(key, comp, self.config)
+        cnb["enabled"] = True
+        self.assertEqual(publish.backfill_source(key, comp, self.config), comp["mirrors"]["cn-cnb"])
+        comp["mirrors"]["global-github"] = github
+        self.assertEqual(publish.backfill_source(key, comp, self.config), github)
+        self.config["mirrors"]["global-github"]["base_url"] = "https://other.example.com"
+        with self.assertRaisesRegex(ValueError, "incorrect global-github URL"):
+            self.sync(False)
+        snap = env.read_channel(self.site, "alpha", self.root)[1]
+        core = snap["components"]["core"]
+        for override in (
+            {"size": 0},
+            {"chunk_sha256s": []},
+            {"mirrors": [{"mirror_id": "global-github", "url": "https://bad"}]},
+        ):
+            extra = snap | {"components": {"core": core | override}}
+            path = self.site / f"v1/snapshots/{env.digest(extra)}.json"
+            env.write(path, env.sign("snapshot", extra, self.root, *self.keys["stable"]))
+            with self.assertRaisesRegex(ValueError, "conflicting"):
+                self.sync()
+            path.unlink()
+        self.assertEqual(self.puts, [])
+
+    def test_sync_r2_workflow(self):
+        workflow = (NIX.parent / ".github/workflows/publish-v1.yml").read_text()
+        self.assertIn("options: [mirrors, prune, renew-alpha, sync-r2]", workflow)
+        self.assertIn(
+            "environment: v1-${{ (inputs.channel == 'renew-alpha' || "
+            "inputs.channel == 'sync-r2') && 'alpha'",
+            workflow,
+        )
+        guarded = workflow.split('if [[ "$MODE" != sync-r2 && "$MODE" != prune ]]; then')[1].split(
+            "fi\n"
+        )[0]
+        self.assertIn('key="$(mktemp)"', guarded)
+        self.assertIn('--private "$key" --key-id "$KEY_ID"', guarded)
+        self.assertEqual(workflow.count("--private"), 1)
+        self.assertEqual(workflow.count("--key-id"), 1)
+        self.assertIn(
+            'if [[ "$MODE" != prune || "$PRUNE" == true ]]; then flags+=(--apply)', workflow
+        )
+        self.assertIn("unset PRIVATE_KEY", workflow)
 
     def test_bad_pdk_file(self):
         name = "gds/demo.gds"
