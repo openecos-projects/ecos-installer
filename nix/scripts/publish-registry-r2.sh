@@ -82,13 +82,25 @@ while IFS=$'\t' read -r object source digest size; do
 done <"$workdir/assets"
 
 # Reject a divergent legacy release mirror before making the registry visible.
-# The legacy CNB git archive is confined to upstream-registry.
+# The CNB mirror is disabled; missing upstream CNB releases are tolerated, but
+# any reachable copy still has to match the registry exactly.
 jq -r '.. | objects | select(.cnb_url?) | [.cnb_url, .sha256, .size] | @tsv' "$registry" >"$workdir/mirrors"
 while IFS=$'\t' read -r url digest size; do
-  curl -fsSL -A "ecos-installer/1.0" --retry 3 \
+  mirror_status="$(curl -sSL -A "ecos-installer/1.0" --retry 3 \
     --connect-timeout "${R2_CONNECT_TIMEOUT:-30}" \
     --speed-time "${R2_SPEED_TIME:-60}" --speed-limit "${R2_SPEED_LIMIT:-1024}" \
-    "$url" -o "$workdir/mirror"
+    --output "$workdir/mirror" --write-out '%{http_code}' "$url")"
+  case "$mirror_status" in
+  404)
+    echo "warning: CNB mirror $url is missing; skipping verification" >&2
+    continue
+    ;;
+  200) ;;
+  *)
+    echo "reading CNB mirror $url failed: HTTP $mirror_status" >&2
+    exit 1
+    ;;
+  esac
   echo "$digest  $workdir/mirror" | sha256sum --check --status
   test "$(stat -c %s "$workdir/mirror")" = "$size"
 done <"$workdir/mirrors"

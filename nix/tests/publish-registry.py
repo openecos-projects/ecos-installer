@@ -139,6 +139,24 @@ with tempfile.TemporaryDirectory() as temp:
     obj.parent.mkdir(parents=True, exist_ok=True)
     obj.write_bytes(b"damaged mirror")
     assert run() != 0 and public.read_bytes() == b"previous registry"
+    assert not any(method == "GET" and code == 404 for method, _, code in requests), requests
+    obj.unlink()
+    before = len(requests)
+    registry.write_text(
+        json.dumps(
+            {
+                "tools": [
+                    {
+                        "cnb_url": f"{base}/missing.tar.gz",
+                        "sha256": digest,
+                        "size": 1,
+                    }
+                ]
+            }
+        )
+    )
+    public.write_bytes(b"previous registry")
+    assert run() == 0 and public.read_bytes() == registry.read_bytes()
+    assert ("GET", "/missing.tar.gz", 404) in requests[before:]
     server.shutdown()
     server.server_close()
-    assert not any(method == "GET" and code == 404 for method, _, code in requests), requests
