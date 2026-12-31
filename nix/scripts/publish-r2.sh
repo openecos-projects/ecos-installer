@@ -46,46 +46,56 @@ trap 'rm -rf "$workdir"' EXIT
 
 # Compare exact bytes: routing a body through a shell variable strips the
 # trailing newline and would break every equality check below.
-if ! put_object "$versioned" "$installer" "text/x-sh" "public, max-age=31536000, immutable" 1; then
-  get_signed "$versioned" >"$workdir/existing" || true
+rc=0
+put_object "$versioned" "$installer" "text/x-sh" "public, max-age=31536000, immutable" 1 || rc=$?
+if ((rc == 3)); then
+  get_signed "$versioned" "$workdir/existing"
   if ! cmp -s "$installer" "$workdir/existing"; then
     echo "refusing to overwrite $versioned with different bytes" >&2
     exit 1
   fi
+elif ((rc != 0)); then
+  exit "$rc"
 fi
 
-curl -fsS -A "ecos-installer/1.0" "${public_base}/${versioned}" -o "$workdir/anon-versioned"
+_r2_fetch_public "${public_base}/${versioned}" "$workdir/anon-versioned"
 if ! cmp -s "$installer" "$workdir/anon-versioned"; then
   echo "anonymous read of $versioned did not match" >&2
   exit 1
 fi
 
 current_file="$workdir/current"
-status="$(curl -sS -A "ecos-installer/1.0" -w '%{http_code}' "${public_base}/${latest}" -o "$current_file")"
-case "$status" in
-200) decision="$("$PUBLISH_DECIDE" "$current_file" "$installer")" ;;
-404) decision="$("$PUBLISH_DECIDE" "" "$installer")" ;;
-*)
-  echo "reading latest failed: HTTP $status" >&2
-  exit 1
+# A public miss before the first upload can cache a 404 at the edge.
+rc=0
+object_exists "$latest" || rc=$?
+case "$rc" in
+0)
+  get_signed "$latest" "$current_file"
+  decision="$("$PUBLISH_DECIDE" "$current_file" "$installer")"
   ;;
+1) decision="$("$PUBLISH_DECIDE" "" "$installer")" ;;
+*) exit "$rc" ;;
 esac
 
 case "$decision" in
 advance)
   put_object "$latest" "$installer" "text/x-sh" "no-cache" 0
-  curl -fsS -A "ecos-installer/1.0" "${public_base}/${latest}" -o "$workdir/anon-latest"
-  if ! cmp -s "$installer" "$workdir/anon-latest"; then
-    echo "anonymous read of latest did not match" >&2
-    exit 1
-  fi
-  echo "published $versioned (latest advanced)"
+  expected_latest="$installer"
+  action=advanced
   ;;
 keep)
-  echo "published $versioned (latest kept)"
+  expected_latest="$current_file"
+  action=kept
   ;;
 *)
   echo "publication rejected: ${decision:-empty}" >&2
   exit 1
   ;;
 esac
+
+_r2_fetch_public "${public_base}/${latest}" "$workdir/anon-latest"
+if ! cmp -s "$expected_latest" "$workdir/anon-latest"; then
+  echo "anonymous read of latest did not match" >&2
+  exit 1
+fi
+echo "published $versioned (latest $action)"

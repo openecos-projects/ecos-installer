@@ -20,7 +20,7 @@ USER_AGENT = "ecos-installer/1.0"
 TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
 READBACK_HTTP_CODES = TRANSIENT_HTTP_CODES | {404}
 FETCH_DELAYS = (1, 2, 4, 8)
-READBACK_DELAYS = (1, 2, 4, 8, 15, 20, 30, 30, 30)
+READBACK_DELAYS = (1, 2, 4, 8, 15, 20, 30, 30, 30, 30, 30)
 sleep = time.sleep
 
 
@@ -110,6 +110,8 @@ def _fetch_once(url, expected, output=None):
             https(response.geturl())
             if response.status != 200:
                 raise ValueError("expected complete response")
+            headers = getattr(response, "headers", None)
+            content_length = headers.get("Content-Length") if headers is not None else None
             if output is None:
                 actual = hash_stream(response)
             else:
@@ -118,6 +120,10 @@ def _fetch_once(url, expected, output=None):
                     actual = hash_stream(response, _LocalWriter(dest))
                 finally:
                     _local_output(dest.close)
+        if content_length is not None:
+            length = content_length.strip()
+            if length.isdigit() and actual["size"] < int(length):
+                raise http.client.IncompleteRead(b"", int(length) - actual["size"])
         check(actual, expected)
     except BaseException:
         if dest is not None:
@@ -248,6 +254,12 @@ def routes(config):
 
 def transfer(mid, key, file):
     subprocess.run(["bash", str(TRANSFER), mid, key, str(file)], check=True)
+
+
+def fetch_origin(mid, key, output):
+    subprocess.run(["bash", str(TRANSFER), f"{mid}-get", key, str(output)], check=True)
+    with Path(output).open("rb") as src:
+        return hash_stream(src)
 
 
 def exists(mid, key):

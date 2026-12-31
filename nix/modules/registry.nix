@@ -29,7 +29,7 @@
         runtimeInputs = [
           pkgs.jq
           pkgs.curl
-          pkgs.openssl
+          pkgs.python3
           pkgs.coreutils
           pkgs.diffutils
           pkgs.gnused
@@ -84,7 +84,7 @@
               ];
             }
             ''
-              python3 ${../tests/publish-registry.py} ${../scripts/publish-registry-r2.sh}
+              python3 ${../tests/publish-registry.py} ${../scripts/publish-registry-r2.sh} ${../scripts/r2-lib.sh}
               touch "$out"
             '';
         registry-url-tests =

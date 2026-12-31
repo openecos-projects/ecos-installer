@@ -35,7 +35,7 @@
         name = "publish-r2";
         runtimeInputs = [
           pkgs.curl
-          pkgs.openssl
+          pkgs.python3
           pkgs.coreutils
           pkgs.diffutils
           pkgs.gnused

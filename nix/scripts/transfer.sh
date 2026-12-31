@@ -6,11 +6,29 @@ set -euo pipefail
 source "$(dirname "$0")/r2-lib.sh"
 
 put_immutable() {
-  local key="$1" file="$2" content_type="$3" rc=0
+  local key="$1" file="$2" content_type="$3" rc=0 existing=""
   object_exists "$key" || rc=$?
   case "$rc" in
   0) return 0 ;;
-  1) put_object "$key" "$file" "$content_type" 'public, max-age=31536000, immutable' 1 ;;
+  1)
+    rc=0
+    put_object "$key" "$file" "$content_type" 'public, max-age=31536000, immutable' 1 || rc=$?
+    if ((rc == 3)); then
+      (
+        existing="$(mktemp)" || exit 1
+        trap 'rm -f "$existing"' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        get_signed "$key" "$existing" || exit 1
+        if ! cmp -s "$file" "$existing"; then
+          echo "R2 immutable object $key already exists with different bytes" >&2
+          exit 1
+        fi
+      )
+      return $?
+    fi
+    return "$rc"
+    ;;
   *) return "$rc" ;;
   esac
 }
@@ -18,13 +36,18 @@ put_immutable() {
 provider="$1" key="$2" file="${3:-}"
 case "$provider" in
 # cn-oss is the stable signed mirror id; its backing store is Cloudflare R2.
-cn-oss)
+cn-oss-get)
+  get_signed "$key" "$file"
+  ;;
+cn-oss | cn-oss-create)
+  forbid=0
+  if [[ $provider == cn-oss-create ]]; then forbid=1; fi
   case "$key" in
-  v1/bootstrap/*.sha256) put_object "$key" "$file" text/plain no-cache 0 ;;
-  v1/bootstrap/*) put_object "$key" "$file" application/octet-stream no-cache 0 ;;
+  v1/bootstrap/*.sha256) put_object "$key" "$file" text/plain no-cache "$forbid" ;;
+  v1/bootstrap/*) put_object "$key" "$file" application/octet-stream no-cache "$forbid" ;;
   v1/objects/*) put_immutable "$key" "$file" application/octet-stream ;;
   v1/snapshots/*) put_immutable "$key" "$file" application/json ;;
-  *) put_object "$key" "$file" application/json no-cache 0 ;;
+  *) put_object "$key" "$file" application/json no-cache "$forbid" ;;
   esac
   ;;
 cn-oss-exists)
