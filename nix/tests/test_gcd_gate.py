@@ -1327,15 +1327,42 @@ class SiliconTests(Fixture):
         path = step / "feature/ss_125/WORST/qor_summary.json"
         doc = gate.load(path)
         setup = doc["summary"]["setup"]
+
+        def with_setup(metrics):
+            return doc | {"summary": doc["summary"] | {"setup": metrics}}
+
+        without_frequency = setup.copy()
+        del without_frequency["frequency_mhz"]
+        for metrics in (
+            setup,
+            setup | {"frequency_mhz": 125.5},
+            setup | {"frequency_mhz": 10**309},
+            setup | {"frequency_mhz": None},  # Cross-clock or IO worst setup path.
+            without_frequency,
+        ):
+            with self.subTest(setup=metrics):
+                gate.write(path, with_setup(metrics))
+                self.assertEqual(gate.sta(step)["corners"], 2)
+
+        for frequency in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(frequency=frequency):
+                data = with_setup(setup | {"frequency_mhz": frequency})
+                self.assertFalse(gate.valid_sta_qor(data))
+
         for data in (
             {},
             {"summary": doc["summary"]},
             doc | {"summary": {"setup": setup}},
             *(
-                doc | {"summary": doc["summary"] | {"setup": setup | change}}
+                with_setup(setup | change)
                 for change in (
                     {"frequency_mhz": 0},
                     {"frequency_mhz": -1},
+                    {"frequency_mhz": -(10**309)},
+                    {"frequency_mhz": "bad"},
+                    {"frequency_mhz": True},
+                    {"frequency_mhz": False},
+                    {"frequency_mhz": {}},
                     {"wns": True},
                     {"tns": "0"},
                     {"nvp": 0.1},

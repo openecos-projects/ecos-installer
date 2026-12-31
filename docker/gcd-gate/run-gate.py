@@ -863,7 +863,7 @@ STA_REPORTS = (
 
 
 def finite(n):
-    return type(n) in (float, int) and math.isfinite(n)
+    return type(n) is int or (type(n) is float and math.isfinite(n))
 
 
 def valid_sta_qor(data):
@@ -882,7 +882,7 @@ def valid_sta_qor(data):
         if count < 0 or count != int(count):
             return False
     frequency = summary["setup"].get("frequency_mhz")
-    return finite(frequency) and frequency > 0
+    return frequency is None or (finite(frequency) and frequency > 0)
 
 
 def valid_sta_timing_paths(data, label):
