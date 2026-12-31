@@ -1,4 +1,4 @@
-name: Verify registry URL parity
+name: Verify registry URL
 on:
   schedule:
     - cron: "23 4 * * *"
@@ -12,10 +12,10 @@ permissions:
   contents: read
 jobs:
   verify-urls:
-    name: Compare registry URL checksums
+    name: Verify registry checksum
     runs-on: ubuntu-latest
     steps:
-      - name: Compare URL checksums
+      - name: Verify registry URL
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
@@ -47,24 +47,14 @@ jobs:
               fi
             done
           }
-          oss_url="https://release.openecos.com/tools/registry.json"
-          old_url="https://emin017.github.io/ecos-registry/tool-registry.json"
+          registry_url="https://release.openecos.com/tools/registry.json"
           tmp="$(mktemp -d)"
-          if ! oss="$(fetch_sha "$oss_url" "$tmp/oss.json")"; then
-            echo "::error::failed to fetch $oss_url within 5 minutes"
+          if ! registry="$(fetch_sha "$registry_url" "$tmp/registry.json")"; then
+            echo "::error::failed to fetch $registry_url within 5 minutes"
             exit 1
           fi
-          if ! old="$(fetch_sha "$old_url" "$tmp/old.json")"; then
-            echo "::error::failed to fetch $old_url within 5 minutes"
-            exit 1
-          fi
-          echo "oss=$oss"
-          echo "old=$old"
-          if [ -n "$EXPECTED_SHA" ] && [ "$oss" != "$EXPECTED_SHA" ]; then
+          echo "registry=$registry"
+          if [ -n "$EXPECTED_SHA" ] && [ "$registry" != "$EXPECTED_SHA" ]; then
             echo "::error::official registry differs from the published artifact"
-            exit 1
-          fi
-          if [ "$oss" != "$old" ]; then
-            echo "::error::registry URLs diverge (oss=$oss old=$old)"
             exit 1
           fi

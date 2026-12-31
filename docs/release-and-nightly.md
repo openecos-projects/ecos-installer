@@ -151,7 +151,7 @@ python3 nix/scripts/envelope.py verify snapshot nightly "site/v1/snapshots/$dige
 ## 双通道流水线
 
 - **Alpha** 由 `publish-installer.yml` 发布。`main` 分支上改动安装器相关文件的 `push` 使用锁定的 ECC 标签，手动 `workflow_dispatch` 通过 `update-ecc` 固定指定标签。两种入口都先核对 OSS CAD 日期和 SHA，执行 `nix flake check`，构建 `ecc-installer.sh` 并在隔离环境中测试，再用同一份源码构建 `upstream-registry`。随后调用 `publish-v1.yml`，在 `v1-alpha` 环境完成组合验收、签名和发布。有变更时由 `github-pages` 环境部署 Pages。最后在 `installer-deploy` 环境核对脚本的 `ECC_VERSION` 与所选标签，再将脚本发布到 Cloudflare R2。一个标签只能绑定一个快照，输入改变应使用新标签。
-- **兼容 Registry** 由 `publish-registry.yml` 发布。无论自动还是手动触发，`deploy` 作业都使用 `registry-deploy` 环境。可为该环境配置审批，覆盖 Cloudflare R2 发布以及后续的旧版 Registry 同步 PR。
+- **兼容 Registry** 由 `publish-registry.yml` 发布。无论自动还是手动触发，`deploy` 作业都使用 `registry-deploy` 环境。可为该环境配置审批，覆盖 Cloudflare R2 发布。
 - **Nightly** 保留 `41 18 * * *`（UTC，每日北京时间次日 02:41）。标签为 `v<base>-nightly.<yyyymmdd>[.N]`，同日冲突自动递增。先验签上一指针和快照，再依据绿灯 commit、配方和锁记录准备组件。只改变 ECC 时沿用原 PDK 和其他未变对象。所有组件一致则不创建日期 Release。手动 `force` 可重建，`bundle=true` 配合 all 可附带过渡期 CLI 与 Studio 整包，`latest` 仅同步最近一次整包。历史 GitHub 标签和 R2 快照持续保留。
 - **Slim Yosys** 发布工作流对 Alpha 和 Nightly 启用 `--build-slim-yosys`，按锁下载并校验 OSS CAD Suite，构建精简包并运行综合、ABC 和等价性自检。仅精简包进入本次快照的镜像对象池，`provenance.yosys` 保留源 URL、版本和 SHA-256。切换已有 Alpha 的归档须使用新标签。
 - 手工运行 `nix/scripts/publish.py` 时可传 `--build-slim-yosys "$OSS_ARCHIVE"` 使用本地锁定归档，或传 `--slim-yosys "$out/yosys/slim-yosys.tar.gz"` 使用[打包工具](packaging-optimization.md#slim-yosys)的产物。预构建包必须附带同目录的可信 `provenance.json`，发布时重新校验归档和树并运行自检。自检会执行包内程序，只能使用可信构建环境的产物。省略两个选项时沿用完整套件。

@@ -273,19 +273,18 @@ The five `ecc-fe*` components use immutable `v0.2.0-alpha.1` archives and metada
 
 Registry assets with a CNB mirror carry `cnb_url` next to `url` so ECOS Studio can switch sources when GitHub is unreachable. The public registry uses a Cloudflare R2 copy of the pinned PDK main archive and includes the original GitHub URL in `mirrors` as a fallback. The upstream Git mirror can lag behind main. The seven GDS and NLDM release archives retain their byte-identical CNB mirrors. Components without a CNB mirror omit `cnb_url`.
 
-Two URLs serve the same bytes:
+The registry is served at:
 
-- Canonical: `https://release.openecos.com/tools/registry.json` (Cloudflare R2 bucket for compatibility clients)
-- Legacy: `https://emin017.github.io/ecos-registry/tool-registry.json` (still hardcoded in released Studio builds)
+- Canonical: `https://release.openecos.com/tools/registry.json` (Cloudflare R2 bucket)
 
-`publish-registry.yml` runs on manual dispatch and on pushes to `main` that touch `nix/**`, `lib/**`, `flake.nix` or the workflow itself. It builds the JSON, checks URLs against `upstream-registry`, publishes the registry to the Cloudflare R2 bucket (`nix run .#publish-registry-r2`, a mutable `tools/registry.json` object verified by anonymous read-back, like `installers/ecc/latest`), and polls the canonical URL until it serves the built SHA-256. If the legacy copy differs, the workflow force-pushes the fixed branch `bot/tool-registry-sync` in `Emin017/ecos-registry` and opens or updates a pull request whose body carries the artifact SHA-256.
+`publish-registry.yml` runs on manual dispatch and on pushes to `main` that touch `nix/**`, `lib/**`, `flake.nix` or the workflow itself. It builds the JSON, checks URLs against `upstream-registry`, publishes the registry to the Cloudflare R2 bucket (`nix run .#publish-registry-r2`, a mutable `tools/registry.json` object verified by anonymous read-back, like `installers/ecc/latest`), and polls the canonical URL until it serves the built SHA-256.
 
-The final verification checks both public endpoints against the built checksum. A pending legacy sync PR can leave this check red. Merge the sync and rerun the verification job after Pages deploys. The R2 publish reads the same five `R2_*` repository secrets as the installer publish. The workflow also needs the repository secret `REGISTRY_SYNC_TOKEN`, a fine-grained PAT scoped to `Emin017/ecos-registry` only, with read and write access to Contents and Pull requests.
+The final verification checks the canonical endpoint against the built checksum. The R2 publish reads the same five `R2_*` repository secrets as the installer publish.
 
-The `deploy` job always uses `registry-deploy`, including manual runs and merges of `bot/lock-bump` PRs. Configure a required reviewer there to gate both the R2 publish and the downstream legacy sync PR. The built JSON is uploaded as the `tool-registry` workflow artifact in the ungated build job, so the exact bytes are downloadable from the run page before approving.
+The `deploy` job always uses `registry-deploy`, including manual runs and merges of `bot/lock-bump` PRs. Configure a required reviewer there to gate the R2 publish. The built JSON is uploaded as the `tool-registry` workflow artifact in the ungated build job, so the exact bytes are downloadable from the run page before approving.
 
-`verify-urls.yml` runs daily and fails when the two URLs stop serving identical bytes (for example while a sync PR waits for review). `check.yml` runs `nix flake check` and probes every download URL on PRs and pushes to main.
+`verify-urls.yml` runs daily and fails when the canonical URL is unreachable or no longer matches the expected checksum. `check.yml` runs `nix flake check` and probes every download URL on PRs and pushes to main.
 
-Rollback: revert the offending commit on main and re-run `publish-registry.yml` — the R2 URL converges on the previous artifact immediately, and the legacy URL follows once the resulting sync PR is merged. In an emergency, revert `tool-registry.json` directly in `ecos-registry` main; the next sync PR restores the generated version. If a sync PR sits unmerged, the legacy URL stays on the old bytes and `verify-urls` fails until it merges.
+Rollback: revert the offending commit on main and re-run `publish-registry.yml` — the R2 URL converges on the previous artifact immediately.
 
 Bumps: `nix run .#bump` refreshes every lock entry; `nix run .#bump -- pin ecc v<tag>` locks an exact ecc tag. `mpc-frame` tracks its upstream branch automatically on every full bump (its published version advances from the 0.1.0 seed to the commit form).
