@@ -1,4 +1,4 @@
-"""Build a candidate, gate the combination, then promote immutable-first to OSS and Pages."""
+"""Build a candidate, gate the combination, then promote immutable-first to R2 and Pages."""
 
 import argparse
 import os
@@ -197,7 +197,7 @@ def compliance(report, snap):
 
 def check_control_copy(site, config, mode):
     # The protected Pages branch is our version ledger. Refuse to advance
-    # from a missing/stale checkout after a partial OSS or Pages deployment.
+    # from a missing/stale checkout after a partial R2 or Pages deployment.
     paths = {
         "alpha": ["channels/alpha", "channels/stable"],
         "nightly": ["channels/nightly"],

@@ -94,7 +94,7 @@ jobs:
       channel: alpha
     secrets: inherit
   publish:
-    name: Publish to OSS
+    name: Publish to Cloudflare R2
     needs: [resolve, build, alpha]
     runs-on: ubuntu-latest
     environment: installer-deploy
@@ -108,17 +108,17 @@ jobs:
         with:
           name: ecc-installer
           path: artifact
-      # publish-oss derives the tag from the script's ECC_VERSION when given a
+      # publish-r2 derives the tag from the script's ECC_VERSION when given a
       # file path; keep the lock-to-artifact consistency check explicit.
       - name: Verify the artifact matches the resolved tag
         run: |
           version="$(sed -n 's/^ECC_VERSION="\(.*\)"/\1/p' artifact/ecc-installer.sh | head -n1)"
           test "v$version" = "${{ needs.resolve.outputs.tag }}"
-      - name: Publish to OSS
+      - name: Publish to Cloudflare R2
         env:
-          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
-          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
-          OSS_PUBLIC_BASE: ${{ secrets.OSS_PUBLIC_BASE }}
-        run: nix run .#publish-oss -- artifact/ecc-installer.sh
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_ACCESS_KEY_SECRET: ${{ secrets.R2_ACCESS_KEY_SECRET }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_PUBLIC_BASE: ${{ secrets.R2_PUBLIC_BASE }}
+        run: nix run .#publish-r2 -- artifact/ecc-installer.sh

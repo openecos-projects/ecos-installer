@@ -45,11 +45,11 @@ with tempfile.TemporaryDirectory() as temp:
         **os.environ,
         "FRONTEND_ASSETS": str(snapshots),
         "TOOL_REGISTRY": str(registry),
-        "OSS_PUBLIC_BASE": base,
-        "OSS_BUCKET": "local",
-        "OSS_ENDPOINT": "local",
-        "OSS_ACCESS_KEY_ID": "test",
-        "OSS_ACCESS_KEY_SECRET": "test",
+        "R2_PUBLIC_BASE": base,
+        "R2_BUCKET": "local",
+        "R2_ENDPOINT": "http://local",
+        "R2_ACCESS_KEY_ID": "test",
+        "R2_ACCESS_KEY_SECRET": "test",
     }
     # Only the authenticated PUT is replaced. Reads exercise the public HTTP path.
     shell = """

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Authenticated transfers. The caller verifies every object via anonymous HTTPS.
+# Authenticated transfers to Cloudflare R2, GitHub Releases, and CNB. The
+# caller verifies every object via anonymous HTTPS.
 set -euo pipefail
 # shellcheck source=/dev/null
-source "$(dirname "$0")/oss-lib.sh"
+source "$(dirname "$0")/r2-lib.sh"
 
 put_immutable() {
   local key="$1" file="$2" content_type="$3" rc=0
@@ -16,6 +17,7 @@ put_immutable() {
 
 provider="$1" key="$2" file="${3:-}"
 case "$provider" in
+# cn-oss is the stable signed mirror id; its backing store is Cloudflare R2.
 cn-oss)
   case "$key" in
   v1/bootstrap/*.sha256) put_object "$key" "$file" text/plain no-cache 0 ;;

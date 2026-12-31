@@ -85,12 +85,12 @@ jobs:
               --title "ecosup bootstrap" --notes "Rolling Linux x86_64 bootstrap for ECOS Studio." \
               --prerelease --latest=false
           fi
-      - name: Publish to OSS and verify anonymous HTTPS downloads
+      - name: Publish to Cloudflare R2 and verify anonymous HTTPS downloads
         env:
-          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
-          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_ACCESS_KEY_SECRET: ${{ secrets.R2_ACCESS_KEY_SECRET }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: python3 nix/scripts/publish_bootstrap.py
       - name: Save both bootstrap files in the Pages history
         working-directory: site

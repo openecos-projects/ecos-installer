@@ -35,7 +35,7 @@ Linux x86_64 的 ECC CLI 与 ECOS Studio 共用一个安装内核。当前处于
 
 | 来源 | 二进制文件 | SHA-256 |
 | --- | --- | --- |
-| 中国大陆（阿里云 OSS/CDN） | [ecosup-linux-x86_64](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64.sha256) |
+| 中国大陆（Cloudflare R2/CDN） | [ecosup-linux-x86_64](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64.sha256) |
 | 海外（GitHub Pages） | [ecosup-linux-x86_64](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64.sha256) |
 | GitHub Release | [ecosup-linux-x86_64](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64) | [.sha256](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64.sha256) |
 
@@ -98,8 +98,8 @@ ecc() { ecosup exec --profile cli -- ecc "$@"; }
 ## 分区下载与离线使用
 
 - `--mirror auto` 根据语言环境选择首选区，按签名路由、最近成功记录和失败退避选源。无需 Cloudflare 账号。
-- `--mirror cn` 通过阿里云 OSS/CDN 获取索引，优先 CNB，备用 OSS/CDN。逐跳检查重定向，禁止访问 GitHub。
-- `--mirror global` 通过 GitHub Pages 静态索引、GitHub Releases 数据源与 OSS/CDN 备源下载，禁用 CNB。所有模式均禁用 GitHub API。
+- `--mirror cn` 通过 Cloudflare R2/CDN 获取索引，优先 CNB，备用 R2/CDN。逐跳检查重定向，禁止访问 GitHub。
+- `--mirror global` 通过 GitHub Pages 静态索引、GitHub Releases 数据源与 R2/CDN 备源下载，禁用 CNB。所有模式均禁用 GitHub API。
 - `--mirror https://mirror.example.org/ecos` 将控制面与数据面限定在指定站点，按 `v1/objects/sha256/<digest>/<name>` 获取对象。独立签名的 `v1/mirrors.json` 支持新增镜像、权重、启停和区域优先级。
 - `--offline` 禁止联网。断开网络前用 `fetch` 预取相同选择。跨主机传输时保留签名元数据、Snapshot、对象和本机可信版本下限。新安装仍需未过期的签名通道，已安装环境的 `exec` 无需通道或远端服务。
 

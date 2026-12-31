@@ -24,8 +24,8 @@
         '';
       };
 
-      publishRegistryOss = pkgs.writeShellApplication {
-        name = "publish-registry-oss";
+      publishRegistryR2 = pkgs.writeShellApplication {
+        name = "publish-registry-r2";
         runtimeInputs = [
           pkgs.jq
           pkgs.curl
@@ -37,8 +37,8 @@
         text = ''
           export FRONTEND_ASSETS=${ecos.frontendAssets}
           export TOOL_REGISTRY=${lib.escapeShellArg (toString ecos.toolRegistry)}
-          ${builtins.readFile ../scripts/oss-lib.sh}
-          ${builtins.readFile ../scripts/publish-registry-oss.sh}
+          ${builtins.readFile ../scripts/r2-lib.sh}
+          ${builtins.readFile ../scripts/publish-registry-r2.sh}
         '';
       };
     in
@@ -51,9 +51,14 @@
           type = "app";
           program = "${checkRegistryUrls}/bin/check-registry-urls";
         };
+        publish-registry-r2 = {
+          type = "app";
+          program = "${publishRegistryR2}/bin/publish-registry-r2";
+        };
+        # Keep the pre-migration CLI name working.
         publish-registry-oss = {
           type = "app";
-          program = "${publishRegistryOss}/bin/publish-registry-oss";
+          program = "${publishRegistryR2}/bin/publish-registry-r2";
         };
       };
 
@@ -79,7 +84,7 @@
               ];
             }
             ''
-              python3 ${../tests/publish-registry.py} ${../scripts/publish-registry-oss.sh}
+              python3 ${../tests/publish-registry.py} ${../scripts/publish-registry-r2.sh}
               touch "$out"
             '';
         registry-url-tests =

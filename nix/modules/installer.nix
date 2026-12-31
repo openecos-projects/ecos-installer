@@ -1,4 +1,4 @@
-# Installer domain: the ecc-installer package and OSS publishing, plus the
+# Installer domain: the ecc-installer package and R2 publishing, plus the
 # installer/semver/archive/publish checks.
 { ... }:
 
@@ -31,8 +31,8 @@
         '';
       };
 
-      publishOss = pkgs.writeShellApplication {
-        name = "publish-oss";
+      publishR2 = pkgs.writeShellApplication {
+        name = "publish-r2";
         runtimeInputs = [
           pkgs.curl
           pkgs.openssl
@@ -44,8 +44,8 @@
         text = ''
           export ECC_INSTALLER=${lib.escapeShellArg (toString ecos.eccInstaller)}
           export PUBLISH_DECIDE=${lib.escapeShellArg "${publishDecide}/bin/publish-decide"}
-          ${builtins.readFile ../scripts/oss-lib.sh}
-          ${builtins.readFile ../scripts/publish-oss.sh}
+          ${builtins.readFile ../scripts/r2-lib.sh}
+          ${builtins.readFile ../scripts/publish-r2.sh}
         '';
       };
 
@@ -61,9 +61,14 @@
         default = ecos.eccInstaller;
       };
 
+      apps.publish-r2 = {
+        type = "app";
+        program = "${publishR2}/bin/publish-r2";
+      };
+      # Keep the pre-migration CLI name working.
       apps.publish-oss = {
         type = "app";
-        program = "${publishOss}/bin/publish-oss";
+        program = "${publishR2}/bin/publish-r2";
       };
 
       checks = {

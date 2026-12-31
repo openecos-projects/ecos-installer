@@ -268,7 +268,7 @@ def freeze(component, config, path=None):
         print(f"Freezing {component['archive_name']} on {mid}", file=sys.stderr, flush=True)
         if mid in ("cn-oss", "global-github") and path is not None:
             # An anonymous miss before upload can cache a 404 at the edge for 4h on
-            # Cloudflare (cn-oss) or ~90s on GitHub Releases. Both transfers are idempotent.
+            # Cloudflare R2 (cn-oss) or ~90s on GitHub Releases. Both transfers are idempotent.
             transfer(mid, key, path)
             readback(url, component)
         else:

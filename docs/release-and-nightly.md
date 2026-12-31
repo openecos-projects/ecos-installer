@@ -35,11 +35,11 @@
 
 | 来源 | 二进制文件 | SHA-256 |
 | --- | --- | --- |
-| 中国大陆（阿里云 OSS/CDN） | [ecosup-linux-x86_64](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64.sha256) |
+| 中国大陆（Cloudflare R2/CDN） | [ecosup-linux-x86_64](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64.sha256) |
 | 海外（GitHub Pages） | [ecosup-linux-x86_64](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64.sha256) |
 | GitHub Release | [ecosup-linux-x86_64](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64) | [.sha256](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64.sha256) |
 
-在空目录中执行，按需将 `base` 设为 `$cn`、`$global` 或 `$github`。建议取消 `sha256sum` 前两行的注释，通过两个独立来源交叉核对校验文件，例如 OSS 和 GitHub Release 或 Pages。从 GitHub 下载时请设 `other=$cn`。若结果不一致，请停止安装。
+在空目录中执行，按需将 `base` 设为 `$cn`、`$global` 或 `$github`。建议取消 `sha256sum` 前两行的注释，通过两个独立来源交叉核对校验文件，例如 Cloudflare R2 和 GitHub Release 或 Pages。从 GitHub 下载时请设 `other=$cn`。若结果不一致，请停止安装。
 
 ```sh
 export PATH="${XDG_BIN_HOME:-$HOME/.local/bin}:$PATH"
@@ -100,12 +100,12 @@ CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选
 
 选取 ECC 包时运行 `ecc version --json`，确认 `pdk_schema` 为 `ics55-v2`，且 `supported_pdk_profiles` 含 `ics55-9t-standard`。从 `v0.2.0-alpha.1` 起，发布前均须核对这两项。
 
-1. 初始化并保护同仓库的 `gh-pages` 分支，保留完整历史，禁用强推，Pages 来源选择 GitHub Actions。工作流把该分支检出为 `site/`。OSS 端启用版本管理，给 CDN 配置可匿名读取、支持 Range 的 HTTPS 域名。禁止 CDN 转码或自动解压归档。可变指针使用 no-cache，快照与对象允许长期缓存，避免缓存 404。
-2. 核对 `nix/scripts/mirrors.json` 中的公开地址和路由。大陆控面为 `cn-oss`，数据依次为 `cn-cnb`、`cn-oss`。海外控面为 `global-gh-pages`、`cn-oss`，数据依次为 `global-github`、`cn-oss`。主机须与实际仓库、OSS 桶及 CNB 仓库一致。普通客户端只访问静态 URL。CI 使用 gh 查询上游绿灯、下载构建和创建 Release。
+1. 初始化并保护同仓库的 `gh-pages` 分支，保留完整历史，禁用强推，Pages 来源选择 GitHub Actions。工作流把该分支检出为 `site/`。Cloudflare R2 桶给自定义域配置可匿名读取、支持 Range 的 HTTPS 域名。禁止 CDN 转码或自动解压归档。可变指针使用 no-cache，快照与对象允许长期缓存，避免缓存 404。
+2. 核对 `nix/scripts/mirrors.json` 中的公开地址和路由。大陆控面为 `cn-oss`，数据依次为 `cn-cnb`、`cn-oss`。海外控面为 `global-gh-pages`、`cn-oss`，数据依次为 `global-github`、`cn-oss`。`cn-oss` 是保持签名协议兼容的镜像 ID，后端为 Cloudflare R2。主机须与实际仓库、R2 桶及 CNB 仓库一致。普通客户端只访问静态 URL。CI 使用 gh 查询上游绿灯、下载构建和创建 Release。
 3. 在仓库变量中设置 `ECOS_TRUST_ROOT`，包含公钥集合与撤销列表。创建 `v1-alpha`、`v1-nightly`、`v1-mirrors`、`v1-prune`、`github-pages`、`installer-deploy` 和 `registry-deploy` 环境，限制生产分支，Alpha 及清理环境配置审批。前三者各自设置变量 `SIGNING_KEY_ID` 和环境秘密 `SIGNING_KEY_PEM`，仅授予对应前缀的写权限。构建作业拿不到签名密钥。Nightly 构建还需只读 `NIGHTLY_READ_TOKEN` 读取上游 Actions。
-4. 发布环境配置 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`OSS_BUCKET`、`OSS_ENDPOINT`，后者只填域名。引导脚本和兼容 Registry 的 OSS 发布另需 `OSS_PUBLIC_BASE`。启用 CNB 时**无需自建中转网关**：在对应发布环境配置 `CNB_TOKEN`（CNB 访问令牌，需包含 `repo-release:rw` 权限）及仓库变量 `CNB_REPO`（默认 `ecoslab/ecos-installer`），`nix/scripts/cnb_api.py` 会直连官方 OpenAPI（`https://api.cnb.cool`）执行“查询/创建 `sha256-<digest>` Release → 申请 `overwrite=false, ttl=0` 预签名上传 URL → 流式无鉴权 PUT 上传 → 带 Bearer 令牌 `POST verify_url?ttl=0` 落库确认”；仅 `v1-prune` 清理环境执行附件与空 Release 删除。（如部署方有自建写网关，仍可通过设置可选 `CNB_WRITE_BASE` 覆盖。）CNB 权限未就绪时，先将 `nix/scripts/mirrors.json` 中 `cn-cnb.enabled` 设为 `false`，由阿里云 OSS 单独承担大陆数据。
-5. 手工运行 `publish-ecosup.yml`。工作流使用 `v1-alpha` 环境，构建时嵌入 `ECOS_TRUST_ROOT`，校验静态链接与版本，生成 `ecosup-linux-x86_64` 和同名 `.sha256`。工作流保留这两个文件作为 Actions 产物，依次发布到滚动更新的 GitHub Release `ecosup-bootstrap`、阿里云 OSS 的 `v1/bootstrap/` 和 GitHub Pages 的 `v1/bootstrap/`。Pages 由 `github-pages` 环境部署。确认三处文件的 SHA-256 一致后再分发引导脚本。
-6. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再通过 `publish-installer.yml` 发布 Alpha，并通过 `nightly.yml` 执行首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，OSS 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 OSS 指针与分支内容一致。两端无跨服务事务，若 OSS 已更新而 Pages 失败，应暂停发布，验签 OSS 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
+4. 发布环境配置 `R2_ACCESS_KEY_ID`、`R2_ACCESS_KEY_SECRET`、`R2_BUCKET`、`R2_ENDPOINT`，其中 `R2_ENDPOINT` 填完整账户端点 URL（`https://<account-id>.r2.cloudflarestorage.com`）。引导脚本和兼容 Registry 的 R2 发布另需 `R2_PUBLIC_BASE`。启用 CNB 时**无需自建中转网关**：在对应发布环境配置 `CNB_TOKEN`（CNB 访问令牌，需包含 `repo-release:rw` 权限）及仓库变量 `CNB_REPO`（默认 `ecoslab/ecos-installer`），`nix/scripts/cnb_api.py` 会直连官方 OpenAPI（`https://api.cnb.cool`）执行“查询/创建 `sha256-<digest>` Release → 申请 `overwrite=false, ttl=0` 预签名上传 URL → 流式无鉴权 PUT 上传 → 带 Bearer 令牌 `POST verify_url?ttl=0` 落库确认”；仅 `v1-prune` 清理环境执行附件与空 Release 删除。（如部署方有自建写网关，仍可通过设置可选 `CNB_WRITE_BASE` 覆盖。）CNB 权限未就绪时，先将 `nix/scripts/mirrors.json` 中 `cn-cnb.enabled` 设为 `false`，由 Cloudflare R2 单独承担大陆数据。
+5. 手工运行 `publish-ecosup.yml`。工作流使用 `v1-alpha` 环境，构建时嵌入 `ECOS_TRUST_ROOT`，校验静态链接与版本，生成 `ecosup-linux-x86_64` 和同名 `.sha256`。工作流保留这两个文件作为 Actions 产物，依次发布到滚动更新的 GitHub Release `ecosup-bootstrap`、Cloudflare R2 的 `v1/bootstrap/` 和 GitHub Pages 的 `v1/bootstrap/`。Pages 由 `github-pages` 环境部署。确认三处文件的 SHA-256 一致后再分发引导脚本。
+6. 配置下文的验收镜像和许可证变量。先手工执行 Signed v1 publication 的 `mirrors`，再通过 `publish-installer.yml` 发布 Alpha，并通过 `nightly.yml` 执行首次 Nightly（选 all）。每周一 UTC 03:17 刷新镜像签名。所有控制面写入串行，R2 匿名回读通过后才保存 Pages 分支并部署。部署后比较两端 `v1/mirrors.json` 和通道文件的 SHA，抽查最新 snapshot。每次签发前检查 R2 指针与分支内容一致。两端无跨服务事务，若 R2 已更新而 Pages 失败，应暂停发布，验签 R2 新指针及关联快照，按原字节补齐分支后重新部署，避免用旧分支重新签发同一版本号。
 
 ## 信任、验签与轮换
 

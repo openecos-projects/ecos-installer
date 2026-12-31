@@ -547,7 +547,7 @@ IFS=$'\\t'
 echo "$*" >> "$REQUESTS"
 reply="${replies[${#prior[@]}]}"
 if [[ $* == *$'\\tPUT\\t'* ]]; then
-  printf 'OSS response body\\n'
+  printf 'R2 response body\\n'
 fi
 printf '%s' "${reply%:*}"
 if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
@@ -568,13 +568,13 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
             env=dict(
                 os.environ,
                 PATH=f"{self.work}:{os.environ['PATH']}",
-                OSS_ACCESS_KEY_ID="test",
-                OSS_ACCESS_KEY_SECRET="secret",
-                OSS_BUCKET="bucket",
-                OSS_ENDPOINT="oss.example",
+                R2_ACCESS_KEY_ID="test",
+                R2_ACCESS_KEY_SECRET="secret",
+                R2_BUCKET="bucket",
+                R2_ENDPOINT="https://r2.example",
                 REQUESTS=str(self.log),
                 RESPONSES=responses,
-                OSS_RETRY_DELAYS=delays,
+                R2_RETRY_DELAYS=delays,
             ),
             capture_output=True,
             text=True,
@@ -582,9 +582,17 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
         self.assertEqual(result.stdout, "")
         requests = [line.split("\t") for line in self.log.read_text().splitlines()]
         for args in requests:
-            self.assertEqual(args[-1], f"https://bucket.oss.example/{key}")
-            self.assertTrue(any(arg.startswith("Date: ") and arg.endswith(" GMT") for arg in args))
-            self.assertTrue(any(arg.startswith("Authorization: OSS test:") for arg in args))
+            self.assertEqual(args[-1], f"https://r2.example/bucket/{key}")
+            self.assertTrue(
+                any(arg.startswith("x-amz-date: ") and arg.endswith("Z") for arg in args)
+            )
+            self.assertTrue(any(arg.startswith("x-amz-content-sha256: ") for arg in args))
+            self.assertTrue(
+                any(
+                    arg.startswith("Authorization: AWS4-HMAC-SHA256 Credential=test/")
+                    for arg in args
+                )
+            )
         return result, requests
 
     @patch("objects.subprocess.run")
@@ -617,7 +625,7 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
                     result, requests = self.run_oss(key, replies, probe=probe)
                     self.assertEqual(result.returncode, 0 if upload else expected, result.stderr)
                     if expected == 2:
-                        self.assertIn("OSS HEAD", result.stderr)
+                        self.assertIn("R2 HEAD", result.stderr)
                     self.assertEqual(len(requests), 2 if upload else 1)
                     head = requests[0]
                     self.assertIn("--head", head)
@@ -626,7 +634,7 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
                     if upload:
                         self.assertIn("PUT", requests[1])
                         self.assertIn("Content-Type: application/octet-stream", requests[1])
-                        self.assertIn("x-oss-forbid-overwrite: true", requests[1])
+                        self.assertIn("If-None-Match: *", requests[1])
                         self.assertIn(
                             "Cache-Control: public, max-age=31536000, immutable", requests[1]
                         )
@@ -649,7 +657,7 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
                 for args in requests:
                     self.assertIn("--head", args)
                 if rc == 2:
-                    self.assertIn("OSS HEAD", result.stderr)
+                    self.assertIn("R2 HEAD", result.stderr)
 
     def test_immutable_put_retries(self):
         for replies, rc, attempts in (
@@ -669,10 +677,10 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
                 self.assertEqual(len(puts), attempts)
                 for args in puts:
                     self.assertIn("PUT", args)
-                    self.assertIn("x-oss-forbid-overwrite: true", args)
+                    self.assertIn("If-None-Match: *", args)
                 if rc:
                     self.assertIn(f"HTTP {replies.split()[-1]}", result.stderr)
-                    self.assertIn("OSS response body", result.stderr)
+                    self.assertIn("R2 response body", result.stderr)
 
     def test_snapshot_and_mutable_routes(self):
         result, requests = self.run_oss("v1/snapshots/hash.json", "404 200")
@@ -681,7 +689,7 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
         self.assertIn("--head", head)
         self.assertIn("PUT", put)
         self.assertIn("Content-Type: application/json", put)
-        self.assertIn("x-oss-forbid-overwrite: true", put)
+        self.assertIn("If-None-Match: *", put)
         for key, content_type in (
             ("v1/channels/alpha.json", "application/json"),
             ("v1/bootstrap/ecosup", "application/octet-stream"),
@@ -695,7 +703,7 @@ if [[ $reply == *:* ]]; then exit "${reply#*:}"; fi
                 self.assertNotIn("--head", put)
                 self.assertIn(f"Content-Type: {content_type}", put)
                 self.assertIn("Cache-Control: no-cache", put)
-                self.assertNotIn("x-oss-forbid-overwrite: true", put)
+                self.assertNotIn("If-None-Match: *", put)
 
 
 class Publication(unittest.TestCase):

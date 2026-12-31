@@ -35,7 +35,7 @@ The quick commands execute the shell script before checking the binary. For stri
 
 | Source | Binary | SHA-256 |
 | --- | --- | --- |
-| CN (Aliyun OSS/CDN) | [ecosup-linux-x86_64](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64.sha256) |
+| CN (Cloudflare R2/CDN) | [ecosup-linux-x86_64](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://release.openecos.com/v1/bootstrap/ecosup-linux-x86_64.sha256) |
 | Global (GitHub Pages) | [ecosup-linux-x86_64](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64) | [.sha256](https://openecos-projects.github.io/ecos-installer/v1/bootstrap/ecosup-linux-x86_64.sha256) |
 | GitHub Release | [ecosup-linux-x86_64](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64) | [.sha256](https://github.com/openecos-projects/ecos-installer/releases/download/ecosup-bootstrap/ecosup-linux-x86_64.sha256) |
 
@@ -93,8 +93,8 @@ A fresh CLI install uses `backend_default` and skips Agent and frontend tools. U
 
 | Option | Signed control files | Component data |
 | --- | --- | --- |
-| `--mirror cn` | Aliyun OSS/CDN | CNB Release, then OSS/CDN. GitHub redirects are blocked. |
-| `--mirror global` | GitHub Pages, then OSS/CDN | GitHub Releases, then OSS/CDN |
+| `--mirror cn` | Cloudflare R2/CDN | CNB Release, then Cloudflare R2/CDN. GitHub redirects are blocked. |
+| `--mirror global` | GitHub Pages, then Cloudflare R2/CDN | GitHub Releases, then Cloudflare R2/CDN |
 | `--mirror auto` | Regional defaults and signed fallback policy | Remembers recent successes and failure cooldowns |
 | `--mirror https://mirror.example.org` | Private static v1 site | Same origin, content-addressed objects |
 | `--offline` | Locally verified metadata | Verified local objects, trees and seeds only |
@@ -218,8 +218,8 @@ nix run .#bump                   # check upstream for all components and refresh
 nix run .#bump -- --only slang   # bump one component exactly (others stay untouched)
 nix run .#bump -- --dry-run      # report drift without writing
 nix run .#bump -- pin ecc v0.2.0-alpha.1 # lock ecc to an exact tag for this run
-nix run .#publish-oss -- v0.2.0-alpha.1  # PUT the immutable versioned object; advance latest by SemVer 2.0.0
-nix run .#publish-registry-oss   # PUT the registry as the mutable tools/registry.json object; verify the anonymous read
+nix run .#publish-r2 -- v0.2.0-alpha.1  # PUT the immutable versioned object; advance latest by SemVer 2.0.0
+nix run .#publish-registry-r2   # PUT the registry as the mutable tools/registry.json object; verify the anonymous read
 ```
 
 `bump` rewrites only `nix/_sources/generated.json`. Edit rules and metadata in `nix/toolchain.toml`. All five `ecc-fe*` components are pinned to immutable `v0.2.0-alpha.1` releases. Update `src.manual` and `metadata_url` together for each release. Only `surfer` still uses a mutable `-latest` tag and is re-prefetched whenever selected.
@@ -228,7 +228,7 @@ A partial bump preserves entries outside the selection except when selecting ECC
 
 A full bump of the prerelease components (`ecc`, `sizer`, `ecos-agent` and `kepler-formal`) needs `GITHUB_TOKEN` (or `GH_TOKEN`) in the environment for nvchecker's GitHub API calls. A scheduled workflow (`auto-bump.yml`) runs a full bump daily and opens or updates the `bot/lock-bump` PR when locks drift. The workflow gates the PR on `nix flake check` and registry URL checks.
 
-Publishing needs `OSS_ACCESS_KEY_ID` and `OSS_ACCESS_KEY_SECRET` plus the bucket coordinates `OSS_BUCKET`, `OSS_ENDPOINT`, and `OSS_PUBLIC_BASE`; CI reads all five from repository secrets. A versioned object cannot be overwritten with different bytes. `latest` never moves to an older SemVer.
+Publishing needs `R2_ACCESS_KEY_ID` and `R2_ACCESS_KEY_SECRET` plus the bucket coordinates `R2_BUCKET`, `R2_ENDPOINT`, and `R2_PUBLIC_BASE`; CI reads all five from repository secrets. `R2_ENDPOINT` is the full account endpoint URL (`https://<account-id>.r2.cloudflarestorage.com`); requests use path-style addressing and AWS Signature Version 4 with region `auto`. A versioned object cannot be overwritten with different bytes: immutable PUTs carry `If-None-Match: *`. `latest` never moves to an older SemVer.
 
 ## Nightly builds
 
@@ -238,7 +238,7 @@ The v1 release unit is a signed component snapshot. Scheduled CI gathers success
 
 1. Verify the OSS CAD Suite lock, run `nix flake check`, build `ecc-installer.sh` and test it with isolated downloads. Build `upstream-registry` from the same checkout. Reviewers can download the `ecc-installer` and `v1-input` artifacts before approval.
 2. Run `publish-v1.yml` on `v1-alpha` to test the candidate and publish the signed Alpha snapshot. Changed Pages content deploys on `github-pages`.
-3. On `installer-deploy`, check that the artifact's `ECC_VERSION` matches the resolved tag and publish `ecc-installer.sh` to OSS. Configure a required reviewer on this environment to gate both triggers.
+3. On `installer-deploy`, check that the artifact's `ECC_VERSION` matches the resolved tag and publish `ecc-installer.sh` to Cloudflare R2. Configure a required reviewer on this environment to gate both triggers.
 
 The generated script carries an independent numeric `INSTALLER_REVISION` from the source commit timestamp. Each immutable revision is stored at `installers/ecc/v<ECC version>/r<revision>/ecc-installer.sh`. The stable latest URL advances by ECC SemVer and then by revision. Scripts published before revisions compare as revision zero. Previously published tag URLs remain available. Reverting a template change on main creates a newer revision for the same ECC.
 
@@ -271,21 +271,21 @@ Default checks do not download the real ECC, OSS CAD Suite, or PDK archives.
 
 The five `ecc-fe*` components use immutable `v0.2.0-alpha.1` archives and metadata from `openecos-projects/ecos-resource-assets`. Only `surfer` still tracks the mutable `surfer-latest` tag. The published registry points to immutable copies of these archives under `v1/objects/sha256/<sha256>/<name>`. For a missing `-latest` archive, the publisher checks the legacy `tools/assets/<sha256>/` pool before fetching upstream. Deploy verifies locked size and digest before uploading a missing asset and verifies the public copy before publishing the registry. Clients detect updates through changes to the registry digest. PR checks use `nix build .#upstream-registry` to probe source URLs before new snapshot objects exist.
 
-Registry assets with a CNB mirror carry `cnb_url` next to `url` so ECOS Studio can switch sources when GitHub is unreachable. The public registry uses an OSS copy of the pinned PDK main archive and includes the original GitHub URL in `mirrors` as a fallback. The upstream Git mirror can lag behind main. The seven GDS and NLDM release archives retain their byte-identical CNB mirrors. Components without a CNB mirror omit `cnb_url`.
+Registry assets with a CNB mirror carry `cnb_url` next to `url` so ECOS Studio can switch sources when GitHub is unreachable. The public registry uses a Cloudflare R2 copy of the pinned PDK main archive and includes the original GitHub URL in `mirrors` as a fallback. The upstream Git mirror can lag behind main. The seven GDS and NLDM release archives retain their byte-identical CNB mirrors. Components without a CNB mirror omit `cnb_url`.
 
 Two URLs serve the same bytes:
 
-- Canonical: `https://release.openecos.com/tools/registry.json` (OSS bucket for compatibility clients)
+- Canonical: `https://release.openecos.com/tools/registry.json` (Cloudflare R2 bucket for compatibility clients)
 - Legacy: `https://emin017.github.io/ecos-registry/tool-registry.json` (still hardcoded in released Studio builds)
 
-`publish-registry.yml` runs on manual dispatch and on pushes to `main` that touch `nix/**`, `lib/**`, `flake.nix` or the workflow itself. It builds the JSON, checks URLs against `upstream-registry`, publishes the registry to the OSS bucket (`nix run .#publish-registry-oss`, a mutable `tools/registry.json` object verified by anonymous read-back, like `installers/ecc/latest`), and polls the canonical URL until it serves the built SHA-256. If the legacy copy differs, the workflow force-pushes the fixed branch `bot/tool-registry-sync` in `Emin017/ecos-registry` and opens or updates a pull request whose body carries the artifact SHA-256.
+`publish-registry.yml` runs on manual dispatch and on pushes to `main` that touch `nix/**`, `lib/**`, `flake.nix` or the workflow itself. It builds the JSON, checks URLs against `upstream-registry`, publishes the registry to the Cloudflare R2 bucket (`nix run .#publish-registry-r2`, a mutable `tools/registry.json` object verified by anonymous read-back, like `installers/ecc/latest`), and polls the canonical URL until it serves the built SHA-256. If the legacy copy differs, the workflow force-pushes the fixed branch `bot/tool-registry-sync` in `Emin017/ecos-registry` and opens or updates a pull request whose body carries the artifact SHA-256.
 
-The final verification checks both public endpoints against the built checksum. A pending legacy sync PR can leave this check red. Merge the sync and rerun the verification job after Pages deploys. The OSS publish reads the same five `OSS_*` repository secrets as the installer publish. The workflow also needs the repository secret `REGISTRY_SYNC_TOKEN`, a fine-grained PAT scoped to `Emin017/ecos-registry` only, with read and write access to Contents and Pull requests.
+The final verification checks both public endpoints against the built checksum. A pending legacy sync PR can leave this check red. Merge the sync and rerun the verification job after Pages deploys. The R2 publish reads the same five `R2_*` repository secrets as the installer publish. The workflow also needs the repository secret `REGISTRY_SYNC_TOKEN`, a fine-grained PAT scoped to `Emin017/ecos-registry` only, with read and write access to Contents and Pull requests.
 
-The `deploy` job always uses `registry-deploy`, including manual runs and merges of `bot/lock-bump` PRs. Configure a required reviewer there to gate both the OSS publish and the downstream legacy sync PR. The built JSON is uploaded as the `tool-registry` workflow artifact in the ungated build job, so the exact bytes are downloadable from the run page before approving.
+The `deploy` job always uses `registry-deploy`, including manual runs and merges of `bot/lock-bump` PRs. Configure a required reviewer there to gate both the R2 publish and the downstream legacy sync PR. The built JSON is uploaded as the `tool-registry` workflow artifact in the ungated build job, so the exact bytes are downloadable from the run page before approving.
 
 `verify-urls.yml` runs daily and fails when the two URLs stop serving identical bytes (for example while a sync PR waits for review). `check.yml` runs `nix flake check` and probes every download URL on PRs and pushes to main.
 
-Rollback: revert the offending commit on main and re-run `publish-registry.yml` — the OSS URL converges on the previous artifact immediately, and the legacy URL follows once the resulting sync PR is merged. In an emergency, revert `tool-registry.json` directly in `ecos-registry` main; the next sync PR restores the generated version. If a sync PR sits unmerged, the legacy URL stays on the old bytes and `verify-urls` fails until it merges.
+Rollback: revert the offending commit on main and re-run `publish-registry.yml` — the R2 URL converges on the previous artifact immediately, and the legacy URL follows once the resulting sync PR is merged. In an emergency, revert `tool-registry.json` directly in `ecos-registry` main; the next sync PR restores the generated version. If a sync PR sits unmerged, the legacy URL stays on the old bytes and `verify-urls` fails until it merges.
 
 Bumps: `nix run .#bump` refreshes every lock entry; `nix run .#bump -- pin ecc v<tag>` locks an exact ecc tag. `mpc-frame` tracks its upstream branch automatically on every full bump (its published version advances from the 0.1.0 seed to the commit form).

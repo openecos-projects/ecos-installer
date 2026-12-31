@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${OSS_ACCESS_KEY_ID:?}"
-: "${OSS_ACCESS_KEY_SECRET:?}"
+: "${R2_ACCESS_KEY_ID:?}"
+: "${R2_ACCESS_KEY_SECRET:?}"
 : "${PUBLISH_DECIDE:?}"
 # Bucket coordinates are deployment configuration, not code: CI injects them
-# from repository variables.
-: "${OSS_BUCKET:?}"
-: "${OSS_ENDPOINT:?}"
-: "${OSS_PUBLIC_BASE:?}"
+# from repository secrets. R2_ENDPOINT is the full account endpoint URL.
+: "${R2_BUCKET:?}"
+: "${R2_ENDPOINT:?}"
+: "${R2_PUBLIC_BASE:?}"
 
 arg="${1:-}"
 if [[ -n $arg && -f $arg ]]; then
@@ -16,7 +16,7 @@ if [[ -n $arg && -f $arg ]]; then
 elif [[ -n ${ECC_INSTALLER:-} ]]; then
   installer="$ECC_INSTALLER"
 else
-  echo "usage: publish-oss [ecc-installer.sh|v<tag>]" >&2
+  echo "usage: publish-r2 [ecc-installer.sh|v<tag>]" >&2
   exit 1
 fi
 # decide-cli.nix reads the candidate through an absolute Nix path
@@ -39,6 +39,7 @@ revision="$(sed -n 's/^INSTALLER_REVISION="\([0-9]*\)"/\1/p' "$installer")"
 "$PUBLISH_DECIDE" "" "$installer" >/dev/null
 versioned="installers/ecc/${tag}/r${revision}/ecc-installer.sh"
 latest="installers/ecc/latest/ecc-installer.sh"
+public_base="${R2_PUBLIC_BASE%/}"
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
@@ -53,14 +54,14 @@ if ! put_object "$versioned" "$installer" "text/x-sh" "public, max-age=31536000,
   fi
 fi
 
-curl -fsS "${OSS_PUBLIC_BASE}/${versioned}" -o "$workdir/anon-versioned"
+curl -fsS -A "ecos-installer/1.0" "${public_base}/${versioned}" -o "$workdir/anon-versioned"
 if ! cmp -s "$installer" "$workdir/anon-versioned"; then
   echo "anonymous read of $versioned did not match" >&2
   exit 1
 fi
 
 current_file="$workdir/current"
-status="$(curl -sS -w '%{http_code}' "${OSS_PUBLIC_BASE}/${latest}" -o "$current_file")"
+status="$(curl -sS -A "ecos-installer/1.0" -w '%{http_code}' "${public_base}/${latest}" -o "$current_file")"
 case "$status" in
 200) decision="$("$PUBLISH_DECIDE" "$current_file" "$installer")" ;;
 404) decision="$("$PUBLISH_DECIDE" "" "$installer")" ;;
@@ -73,7 +74,7 @@ esac
 case "$decision" in
 advance)
   put_object "$latest" "$installer" "text/x-sh" "no-cache" 0
-  curl -fsS "${OSS_PUBLIC_BASE}/${latest}" -o "$workdir/anon-latest"
+  curl -fsS -A "ecos-installer/1.0" "${public_base}/${latest}" -o "$workdir/anon-latest"
   if ! cmp -s "$installer" "$workdir/anon-latest"; then
     echo "anonymous read of latest did not match" >&2
     exit 1

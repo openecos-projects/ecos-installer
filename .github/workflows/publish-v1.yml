@@ -63,10 +63,10 @@ jobs:
           CNB_API_BASE: ${{ vars.CNB_API_BASE || 'https://api.cnb.cool' }}
           CNB_TARGET_COMMITISH: ${{ vars.CNB_TARGET_COMMITISH || 'main' }}
           CNB_WRITE_BASE: ${{ secrets.CNB_WRITE_BASE }}
-          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
-          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
-          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
-          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_ACCESS_KEY_SECRET: ${{ secrets.R2_ACCESS_KEY_SECRET }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           QUOTA_GIB: ${{ inputs.quota_gib || 90 }}
           PRUNE: ${{ inputs.apply_prune }}
         run: |
