@@ -242,7 +242,9 @@ def compose(
     nightly = channel == "nightly"
     tag = plan["tag"]
     pattern = (
-        r"v\d+\.\d+\.\d+-nightly\.\d{8}(?:\.[1-9]\d*)?" if nightly else r"v\d+\.\d+\.\d+-alpha\.\d+"
+        r"v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}(?:\.[1-9][0-9]*)?"
+        if nightly
+        else r"v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+(?:\.post[1-9][0-9]*)?"
     )
     if not re.fullmatch(pattern, tag):
         raise ValueError("wrong tag for channel")

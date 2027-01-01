@@ -2161,6 +2161,67 @@ class Publication(unittest.TestCase):
         rebuilt = self.compose_fixture("alpha", registry, plan, licenses, snap)
         self.assertEqual(rebuilt["compatibility"]["ecc_version"], "0.2.0a1")
 
+    def test_alpha_post_release_tags_and_rejection(self):
+        registry, nightly, licenses = self.inputs()
+        placeopt = next(t for t in registry["tools"] if t["name"] == "ecc-placeopt")["versions"][0]
+        placeopt["version"] = "0.2.0-alpha.2.1"
+        ecc = next(t for t in registry["tools"] if t["name"] == "ecc")["versions"][0]
+        lock = ecc["platforms"]["linux-x86_64"]
+
+        for label, runtime in (
+            ("0.2.0-alpha.2.post1", "0.2.0a2.post1"),
+            ("0.2.0-alpha.2.post12", "0.2.0a2.post12"),
+        ):
+            with self.subTest(label=label):
+                tag = "v" + label
+                ecc["version"] = label
+                data = archive(
+                    {
+                        f"./_internal/ecc-{runtime}.dist-info/METADATA": (
+                            f"Name: ecc\nVersion: {runtime}\n".encode()
+                        )
+                    }
+                )
+                self.remote[lock["url"]] = data
+                lock.update(sha256=sha(data), size=len(data))
+                plan = {
+                    "tag": tag,
+                    "tools": {"ecc": {"commit": "a" * 40, "version": label}},
+                    "oss": nightly["oss"],
+                }
+                snap = self.compose_fixture("alpha", registry, plan, licenses)
+                self.assertEqual(snap["release_tag"], tag)
+                self.assertEqual(snap["provenance"]["tools"]["ecc"]["version"], label)
+                self.assertEqual(snap["compatibility"]["ecc_version"], runtime)
+                self.assertEqual(snap["components"]["ecc-placeopt"]["version"], "0.2.0-alpha.2.1")
+
+        # Verify channel publication accepts a post-release pointer cleanly.
+        publish.point(self.site, snap, {}, self.root, self.keys["stable"])
+        pointer, loaded = env.read_channel(self.site, "alpha", self.root)
+        self.assertEqual(pointer["latest"]["tag"], "v0.2.0-alpha.2.post12")
+        self.assertEqual(loaded["release_tag"], "v0.2.0-alpha.2.post12")
+
+        for bad_tag in (
+            "v0.2.0-alpha.2.post0",
+            "v0.2.0-alpha.2.post01",
+            "v0.2.0-alpha.2.post",
+            "v0.2.0-alpha.2.post1\uff12",
+            "v0.2.0-alpha.2.foo",
+            "v0.2.0-alpha.2.1",
+            "v0.2.0-alpha.2-post1",
+            "v0.2.0",
+            "v0.2.0-nightly.20261231",
+            "0.2.0-alpha.2.post1",
+        ):
+            with self.subTest(bad_tag=bad_tag):
+                plan = {
+                    "tag": bad_tag,
+                    "tools": {"ecc": {"commit": "a" * 40, "version": bad_tag.removeprefix("v")}},
+                    "oss": nightly["oss"],
+                }
+                with self.assertRaisesRegex(ValueError, "wrong tag for channel"):
+                    self.compose_fixture("alpha", registry, plan, licenses)
+
     def test_nightly_ecc_runtime_version_prefers_ci_then_metadata(self):
         registry, plan, licenses = self.inputs()
         path = self.assets / snapshot.PATTERNS["ecc"]

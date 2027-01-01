@@ -24,6 +24,12 @@ let
     PDK_SCHEMA="ics55-v2"
     url=https://example.org/v1/bootstrap/ecosup-linux-x86_64
   '';
+  bootstrapVersion = version: revision: ''
+    ECC_VERSION="${version}"
+    INSTALLER_REVISION="${toString revision}"
+    PDK_SCHEMA="ics55-v2"
+    url=https://example.org/v1/bootstrap/ecosup-linux-x86_64
+  '';
   rejected = candidate: !(builtins.tryEval (publish.decide { inherit candidate; })).success;
   rejectDiff = builtins.tryEval (
     publish.decide {
@@ -83,6 +89,54 @@ assert
     currentLatest = bootstrap 10;
     candidate = bootstrap 2;
   } == "keep";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.2.post1" 1;
+  } == "advance";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2.post1" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.2" 1;
+  } == "keep";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2.post1" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.3" 1;
+  } == "advance";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2.post9" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.2.post10" 1;
+  } == "advance";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2.post10" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.2.post9" 1;
+  } == "keep";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2.post2" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.2.post10" 1;
+  } == "advance";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2.post10" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.2.post2" 1;
+  } == "keep";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2.post9223372036854775807" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.2.post9223372036854775808" 1;
+  } == "advance";
+assert
+  publish.decide {
+    currentLatest = bootstrapVersion "0.2.0-alpha.2.post9223372036854775808" 1;
+    candidate = bootstrapVersion "0.2.0-alpha.2.post9223372036854775807" 1;
+  } == "keep";
+assert
+  publish.versionedKey "v0.2.0-alpha.2.post1" 1
+  == "installers/ecc/v0.2.0-alpha.2.post1/r1/ecc-installer.sh";
 assert publish.latestKey == "installers/ecc/latest/ecc-installer.sh";
 pkgs.runCommand "ecos-release-publish-check" { } ''
   set -euo pipefail
