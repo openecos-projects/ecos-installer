@@ -273,6 +273,8 @@ let
     ))
   ];
 
+  eccVersions = (builtins.head (builtins.filter (t: t.name == "ecc") registry.tools)).versions;
+  supported = builtins.fromJSON (builtins.readFile ../modules/core/ecc-supported.json);
   pdkVersions = (builtins.head registry.pdks).versions;
   pdkVersion = lib.last pdkVersions;
   pdkPlatform = pdkVersion.platforms.all-platform;
@@ -291,9 +293,7 @@ let
     );
     supportedEcc =
       let
-        versions = (builtins.head (builtins.filter (t: t.name == "ecc") registry.tools)).versions;
-        ids = map (v: v.version) versions;
-        supported = builtins.fromJSON (builtins.readFile ../modules/core/ecc-supported.json);
+        ids = map (v: v.version) eccVersions;
       in
       builtins.head ids == model.ecc.version
       && ids == lib.unique ids
@@ -302,9 +302,10 @@ let
         builtins.any (
           entry:
           entry.version == v.version
+          && entry.requires == v.requires
           && entry.platforms.linux-x86_64.sha256 == v.platforms.linux-x86_64.sha256
           && entry.platforms.linux-x86_64.size == v.platforms.linux-x86_64.size
-        ) versions
+        ) eccVersions
       ) supported;
     frontendSnapshots = builtins.all (
       t:
@@ -319,8 +320,15 @@ let
       && registry.pdk_schema == "ics55-v2"
       && builtins.length registry.pdk_profiles.ics55-9t-ccs == 9;
     completeBackend =
-      builtins.all (v: v.requires == toolchain.ecc.requires)
-        (builtins.head (builtins.filter (t: t.name == "ecc") registry.tools)).versions;
+      model.ecc.tool.requires == [
+        "tool:yosys"
+        "tool:ecc-placeopt"
+        "tool:kepler-formal"
+        "pdk:ics55"
+      ]
+      && builtins.all (
+        v: builtins.elem v.version (map (s: s.version) supported) || v.requires == toolchain.ecc.requires
+      ) eccVersions;
     allEntitiesPresent =
       builtins.sort builtins.lessThan (map (t: t.name) registry.tools) == [
         "ecc"
@@ -329,7 +337,7 @@ let
         "ecc-fe-difftest-ref"
         "ecc-fe-examples"
         "ecc-fe-soc-ysyx-am"
-        "ecc-sizer"
+        "ecc-placeopt"
         "ecos-agent"
         "kepler-formal"
         "riscv-toolchain"
@@ -379,7 +387,6 @@ let
         )
       ) == [
         "ecc"
-        "ecc-sizer"
         "kepler-formal"
       ];
     # The emitted mirror URLs resolve exactly from the locked model.
@@ -389,7 +396,6 @@ let
         entry = n: (builtins.head byName.${n}.versions).platforms.linux-x86_64;
       in
       (entry "ecc").cnb_url == model.ecc.cnbUrl
-      && (entry "ecc-sizer").cnb_url == model.sizer.cnbUrl
       && lib.hasPrefix "https://release.openecos.com/v1/objects/sha256/" (entry "yosys").url
       && (entry "kepler-formal").cnb_url == model.toolsByName."kepler-formal".cnbUrl;
     # Per-source overrides remain confined to the transitional upstream view.
@@ -408,7 +414,6 @@ let
           t:
           !(builtins.elem t.name [
             "ecc"
-            "ecc-sizer"
             "kepler-formal"
           ])
         ) registry.tools
@@ -423,7 +428,7 @@ let
     requiresClosed =
       let
         ids = map (t: t.name) registry.tools ++ map (p: p.id) registry.pdks;
-        deps = builtins.concatMap (t: (builtins.head t.versions).requires) registry.tools;
+        deps = builtins.concatMap (t: builtins.concatMap (v: v.requires) t.versions) registry.tools;
       in
       builtins.all (dep: builtins.elem (lib.removePrefix "tool:" (lib.removePrefix "pdk:" dep)) ids) deps;
   };
@@ -452,8 +457,8 @@ let
     jq -e '.schema_version == 2' "$json"
     jq -e '(.tools | length) == 14 and (.pdks | length) == 1 and (.mpcs | length) == 2' "$json"
     jq -e 'all((.tools[] | select(.name != "ecc")), .mpcs[]; (.versions | length) == 1)' "$json"
-    jq -e '[.tools[].name] | (index("ecc") and index("yosys") and index("kepler-formal") and index("ecc-sizer"))' "$json"
-    jq -e '[.tools[].name] | sort == ["ecc", "ecc-fe", "ecc-fe-cpu-rtl", "ecc-fe-difftest-ref", "ecc-fe-examples", "ecc-fe-soc-ysyx-am", "ecc-sizer", "ecos-agent", "kepler-formal", "riscv-toolchain", "slang", "surfer", "verilator", "yosys"]' "$json"
+    jq -e '[.tools[].name] | (index("ecc") and index("yosys") and index("kepler-formal") and index("ecc-placeopt"))' "$json"
+    jq -e '[.tools[].name] | sort == ["ecc", "ecc-fe", "ecc-fe-cpu-rtl", "ecc-fe-difftest-ref", "ecc-fe-examples", "ecc-fe-soc-ysyx-am", "ecc-placeopt", "ecos-agent", "kepler-formal", "riscv-toolchain", "slang", "surfer", "verilator", "yosys"]' "$json"
     jq -e '[.tools[] | select(.name == "kepler-formal") | .category] == ["formal"]' "$json"
     jq -e '[.tools[] | select(.name == "ecos-agent")] | length == 1 and (.[0] |
       .category == "agent" and .versions[0].requires == ["tool:ecc", "tool:ecc-fe", "tool:slang", "tool:verilator"] and
@@ -465,7 +470,7 @@ let
     jq -e '(.pdks[0].versions[-1].platforms["all-platform"].packages | length) == 7' "$json"
     jq -e 'all(.pdks[0].versions[-1].platforms["all-platform"].packages[]; has("path") and has("url") and has("cnb_url") and has("sha256") and has("size") and has("dest"))' "$json"
     jq -e '.pdks[0].versions[-1].platforms["all-platform"] | .url | contains("/v1/objects/sha256/")' "$json"
-    jq -e '[.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .name] | sort == ["ecc", "ecc-sizer", "kepler-formal"]' "$json"
+    jq -e '[.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .name] | sort == ["ecc", "kepler-formal"]' "$json"
     jq -e 'all(.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .versions[0].platforms["linux-x86_64"].cnb_url; startswith("https://cnb.cool/"))' "$json"
     jq -e '[.tools[] | .versions[0].platforms["linux-x86_64"] | select(has("cnb_sha256"))] | length == 0' "$json"
     jq -e 'all(.pdks[0].versions[-1].platforms["all-platform"].packages[]; has("cnb_sha256") | not)' "$json"

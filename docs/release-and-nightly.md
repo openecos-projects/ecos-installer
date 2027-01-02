@@ -94,7 +94,7 @@ ecosup --json resolve --channel nightly --version v0.2.0-nightly.20261230.2 --wi
 
 CLI 默认安装 `backend_default`，不含 Agent 和前端。`--with-agent` 选择 `studio_agent`，增加 ECOS Agent、ECC FE、Slang 和 Verilator。只有 `--with-cpu-sim` 会追加 `frontend_cpu_sim` 及 RISC-V 工具链。两项选择在升级时保留。
 
-`nix build .#runner-manifest` 为 `ecc_web` 单独生成 schema v1 清单，含四个运行组件、Slang 和 Verilator、ICS55 2.0.0 及七个补包、`mpc-frame` 和 `mpc-user-kit`。PDK 基础包按主线提交锁定，需包含 `techfile/itf/ICsprout55_lefdef.map`、五组 ITF 和 `techfile/signoff/` 下对应的电容表。清单不包含 Agent、ECC FE 或 RISC-V 工具链。
+`nix build .#runner-manifest` 为 `ecc_web` 单独生成 schema v1 清单，含四个运行组件（ECC、Yosys、ECC PlaceOpt、Kepler Formal）、Slang 和 Verilator、ICS55 2.0.0 及七个补包、`mpc-frame` 和 `mpc-user-kit`。PDK 基础包按主线提交锁定，需包含 `techfile/itf/ICsprout55_lefdef.map`、五组 ITF 和 `techfile/signoff/` 下对应的电容表。清单不包含 Agent、ECC FE 或 RISC-V 工具链。
 
 ## 首次部署
 
@@ -155,7 +155,7 @@ python3 nix/scripts/envelope.py verify snapshot nightly "site/v1/snapshots/$dige
 - **Nightly** 保留 `41 18 * * *`（UTC，每日北京时间次日 02:41）。标签为 `v<base>-nightly.<yyyymmdd>[.N]`，同日冲突自动递增。先验签上一指针和快照，再依据绿灯 commit、配方和锁记录准备组件。只改变 ECC 时沿用原 PDK 和其他未变对象。所有组件一致则不创建日期 Release。手动 `force` 可重建，`bundle=true` 配合 all 可附带过渡期 CLI 与 Studio 整包，`latest` 仅同步最近一次整包。历史 GitHub 标签和 R2 快照持续保留。
 - **Slim Yosys** 发布工作流对 Alpha 和 Nightly 启用 `--build-slim-yosys`，按锁下载并校验 OSS CAD Suite，构建精简包并运行综合、ABC 和等价性自检。仅精简包进入本次快照的镜像对象池，`provenance.yosys` 保留源 URL、版本和 SHA-256。切换已有 Alpha 的归档须使用新标签。
 - 手工运行 `nix/scripts/publish.py` 时可传 `--build-slim-yosys "$OSS_ARCHIVE"` 使用本地锁定归档，或传 `--slim-yosys "$out/yosys/slim-yosys.tar.gz"` 使用[打包工具](packaging-optimization.md#slim-yosys)的产物。预构建包必须附带同目录的可信 `provenance.json`，发布时重新校验归档和树并运行自检。自检会执行包内程序，只能使用可信构建环境的产物。省略两个选项时沿用完整套件。
-- **9T** 唯一基线为 `ics55-v2`。Nix 的旧版 Registry 保留 base 加七个上游补包，对应 full。签名快照从锁定的 base 读取 `sha256/` 下的 `release-assets.sha256`、`release-ccs-lib-archives.sha256`、`release-files.sha256` 和 `release-ccs-lib-files.sha256`，校验 16 个归档和 101 个文件后分层。较早的 9T 快照使用根目录的 `release-assets.sha256` 和 `release-files.sha256`。两种布局不可混用。Nightly 兼容包仅用对应布局的 `release-assets.sha256` 校验七个 NLDM/GDS 补包。lite 包含 base、四组共五个 GDS 和九个核心 NLDM，默认 standard 增加六个 WCL/ML，full 再增加 33 个角文件。CCS 为 HVT/LVT/SVT 与 ff/ss/tt 组合的九个可叠加层。Sizer、Kepler 与 Yosys 均为显式后端依赖。前端按需选择。
+- **9T** 唯一基线为 `ics55-v2`。Nix 的旧版 Registry 保留 base 加七个上游补包，对应 full。签名快照从锁定的 base 读取 `sha256/` 下的 `release-assets.sha256`、`release-ccs-lib-archives.sha256`、`release-files.sha256` 和 `release-ccs-lib-files.sha256`，校验 16 个归档和 101 个文件后分层。较早的 9T 快照使用根目录的 `release-assets.sha256` 和 `release-files.sha256`。两种布局不可混用。Nightly 兼容包仅用对应布局的 `release-assets.sha256` 校验七个 NLDM/GDS 补包。lite 包含 base、四组共五个 GDS 和九个核心 NLDM，默认 standard 增加六个 WCL/ML，full 再增加 33 个角文件。CCS 为 HVT/LVT/SVT 与 ff/ss/tt 组合的九个可叠加层。新快照的后端依赖为 ECC PlaceOpt、Kepler Formal 和 Yosys。前端按需选择。
 - **对象** 在 `v1/objects/sha256/<archive_sha256>/<name>` 冻结精确字节，GitHub/CNB 使用 `sha256-<digest>` 标签。所有声明启用的数据源须匿名整包读回，检查长度、8 MiB 分块和整包 SHA，国内外各有本区来源。任一错包阻断晋级。PDK 基础包在 GitHub 上按提交锁定，发布时将对应归档复制到各镜像。七个上游补包保留相同摘要的 CNB Release 镜像。历史 Yosys 可用下列命令逐个补镜像，日期和哈希从对应 ECC 锁取得。
 
 ```sh
@@ -164,9 +164,17 @@ python3 nix/scripts/publish.py suite --site site --trust-root root.json --date "
 
 ## 组合验收与合规
 
-发布环境变量 `COMPONENT_LICENSES` 为 JSON 对象，键是 Registry 中各工具名（含 `ecos-agent`）以及 `pdk`、`ecos-studio`，值为审核过的许可证表达式。Kepler Formal 使用 Apache-2.0。配置 `GCD_GATE_IMAGE` 为带 `@sha256:<64-hex>` 的受控验收镜像。镜像需预装发布版 ecosup、受信公钥、GCD 用例及审计材料。入口参数依次为通道、标签、候选摘要。工作流只挂载只读 `/candidate`（含 `v1/`）和可写 `/report`，使用空 HOME/XDG 以及系统 PATH。
+发布环境变量 `COMPONENT_LICENSES` 为 JSON 对象，键是 Registry 中各工具名（含 `ecos-agent`、`ecc-placeopt`）以及 `pdk`、`ecos-studio`，值为审核过的许可证表达式。Kepler Formal 使用 Apache-2.0。配置 `GCD_GATE_IMAGE` 为带 `@sha256:<64-hex>` 的受控验收镜像。镜像需预装发布版 ecosup、受信公钥、GCD 用例及审计材料。入口参数依次为通道、标签、候选摘要。工作流只挂载只读 `/candidate`（含 `v1/`）和可写 `/report`，使用空 HOME/XDG 以及系统 PATH。
 
-镜像必须用候选签名索引实际安装、核对 `ecc version --json`，运行 GCD RTL-to-GDS。向 `/report/result.json` 写入 `snapshot_digest`、由实测协议转换得到的 `compatibility`，以及全部布尔绿灯 `synthesis`、`read_slang`、`abc`、`preplace`、`timing_opt`、`rcx`、`sta`、`kepler_lec`、`harden_gds_merge`、`kepler_dependencies_audit`、`klayout_gpl_audit`。后两项需合规负责人确认 Kepler 传递依赖与 KLayout GPL-3.0-or-later 进程内集成。还需提供含 packages 的 `sbom.spdx.json`、`licenses/` 和 `sources/`，包括适用的对应源码或长期可取的来源和摘要。
+镜像必须用候选签名索引实际安装、核对 `ecc version --json` 和 `ecc-placeopt --version`，运行 17 步 GCD RTL-to-GDS 流程。向 `/report/result.json` 写入 `snapshot_digest`、由实测协议转换得到的 `compatibility`，以及 13 个布尔值。`synthesis`、`read_slang`、`abc`、`placement`、`cts`、`routing`、`rcx`、`sta`、`kepler_lec`、`harden_gds_merge`、`kepler_dependencies_audit`、`klayout_gpl_audit`、`placeopt_opensta_gpl_audit` 均须为 `true`。
+
+合规负责人需复核三项审计。
+
+- Kepler Formal（Apache-2.0）检查传递依赖是否完整，是否包含禁止的库。
+- KLayout（GPL-3.0-or-later）核对进程内 GDS 合并结果、共享库版本和留存的对应源码归档。
+- ECC PlaceOpt / OpenSTA（GPL-3.0-or-later）核对布局、时钟树综合和布线的执行工具、构建清单、ELF 依赖、许可证与声明。快照指定 OpenSTA 源码归档时，校验摘要并留存归档。否则记录三个上游仓库及提交，`source_verified` 为 `false`，发布前仍需确认对应源码可获取。
+
+镜像还需提供含 packages 的 `sbom.spdx.json`、`licenses/` 和 `sources/`，包括适用的对应源码或长期可取的来源和摘要。
 
 任一门禁失败不更新通道。通过后写入验收状态和报告摘要，重算最终 Snapshot 摘要并重新签名、验签。候选与最终摘要因此不同。归档 `manifest.json`、`provenance.json`、`THIRD_PARTY_NOTICES`、签名快照、验收及审计证据，需另行长期保存合规材料。先发布不可变快照，再发布兼容数组和通道指针。
 

@@ -8,11 +8,11 @@ pkgs.runCommand "ecos-runner-manifest-render-check" { nativeBuildInputs = [ pkgs
     keys == ["fastcheck_tools", "mpcs", "pdk", "platform", "runner_components", "schema_version", "toolchain_versions"] and
     .schema_version == 1 and
     .platform == {os: "linux", cpu: "x86_64", min_glibc: "2.34"} and
-    (.runner_components | keys) == ["ecc", "ecc-sizer", "kepler-formal", "oss-cad-suite"] and
+    (.runner_components | keys) == ["ecc", "ecc-placeopt", "kepler-formal", "oss-cad-suite"] and
     .toolchain_versions == (.runner_components | {
       ecc: .ecc.version,
       ossCadSuite: .["oss-cad-suite"].version,
-      eccSizer: .["ecc-sizer"].version,
+      eccPlaceopt: .["ecc-placeopt"].version,
       keplerFormal: .["kepler-formal"].version
     })
   ' "$json"
@@ -31,7 +31,8 @@ pkgs.runCommand "ecos-runner-manifest-render-check" { nativeBuildInputs = [ pkgs
       (.ecc | .tag == "v\(.version)" and .asset_name == "ecc-cli-linux-x86_64.tar.gz") and
       (.["oss-cad-suite"] | .asset_name == "oss-cad-suite-linux-x64-\(.version).tgz" and
         .strip_prefix == "oss-cad-suite") and
-      (.["ecc-sizer"] | .strip_prefix == "ecc-sizer-\(.version)" and .asset_name == "ecc-sizer-\(.version)-linux-x64.tar.gz") and
+      (.["ecc-placeopt"] | .strip_prefix == "ecc-placeopt-v\(.version)-linux-x86_64-cpu" and
+        .asset_name == "\(.strip_prefix).tar.gz" and (has("cnb_url") | not)) and
       (.["kepler-formal"] | .strip_prefix == "kepler-formal-\(.version)-linux-x86_64" and
         .asset_name == "\(.strip_prefix).tar.gz")) and
     (.fastcheck_tools | keys) == ["slang", "verilator"]

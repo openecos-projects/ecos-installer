@@ -1618,8 +1618,8 @@ class Publication(unittest.TestCase):
                 objects.prune(snaps, self.config, quota=0, keep=0, apply=True)
             transfer.assert_not_called()
 
-    def test_legacy_fixture_9t_and_per_source_hashes(self):
-        fixture = runpy.run_path(str(NIX / "tests/installer-e2e.py"))
+    def test_pdk_fixture_9t_and_per_source_hashes(self):
+        fixture = runpy.run_path(str(NIX / "tests/pdk_fixtures.py"))
         rules = tomllib.loads((NIX / "toolchain.toml").read_text())
         self.assertEqual(list(fixture["CELL_LEFS"]), rules["pdk"]["cell_lefs"])
         self.assertEqual(list(fixture["liberty_paths"]()), rules["pdk"]["liberty_files"])
@@ -1933,6 +1933,7 @@ class Publication(unittest.TestCase):
             cid: "Apache-2.0"
             for cid in set(tools) | set(snapshot.BACKEND + snapshot.FRONTEND + snapshot.AGENT)
         }
+        licenses["ecc-placeopt"] = "GPL-3.0-or-later"
         plan = {"tag": "v0.1.0-nightly.20261215", "tools": tools, "oss": oss}
         return registry, plan, licenses
 
@@ -2135,7 +2136,7 @@ class Publication(unittest.TestCase):
         ecc = next(tool for tool in registry["tools"] if tool["name"] == "ecc")["versions"][0]
         ecc["version"] = label
         lock = ecc["platforms"]["linux-x86_64"]
-        distributions = [("ecc_dreamplace", "1"), ("ecc", "0.2.0a1"), ("ecc_tools_bin", "2")]
+        distributions = [("ecc_placeopt", "1"), ("ecc", "0.2.0a1"), ("ecc_tools_bin", "2")]
         data = archive(
             {
                 f"./_internal/{name}-{version}.dist-info/METADATA": (
@@ -2159,6 +2160,67 @@ class Publication(unittest.TestCase):
         snap["compatibility"]["ecc_version"] = label
         rebuilt = self.compose_fixture("alpha", registry, plan, licenses, snap)
         self.assertEqual(rebuilt["compatibility"]["ecc_version"], "0.2.0a1")
+
+    def test_alpha_post_release_tags_and_rejection(self):
+        registry, nightly, licenses = self.inputs()
+        placeopt = next(t for t in registry["tools"] if t["name"] == "ecc-placeopt")["versions"][0]
+        placeopt["version"] = "0.2.0-alpha.2.1"
+        ecc = next(t for t in registry["tools"] if t["name"] == "ecc")["versions"][0]
+        lock = ecc["platforms"]["linux-x86_64"]
+
+        for label, runtime in (
+            ("0.2.0-alpha.2.post1", "0.2.0a2.post1"),
+            ("0.2.0-alpha.2.post12", "0.2.0a2.post12"),
+        ):
+            with self.subTest(label=label):
+                tag = "v" + label
+                ecc["version"] = label
+                data = archive(
+                    {
+                        f"./_internal/ecc-{runtime}.dist-info/METADATA": (
+                            f"Name: ecc\nVersion: {runtime}\n".encode()
+                        )
+                    }
+                )
+                self.remote[lock["url"]] = data
+                lock.update(sha256=sha(data), size=len(data))
+                plan = {
+                    "tag": tag,
+                    "tools": {"ecc": {"commit": "a" * 40, "version": label}},
+                    "oss": nightly["oss"],
+                }
+                snap = self.compose_fixture("alpha", registry, plan, licenses)
+                self.assertEqual(snap["release_tag"], tag)
+                self.assertEqual(snap["provenance"]["tools"]["ecc"]["version"], label)
+                self.assertEqual(snap["compatibility"]["ecc_version"], runtime)
+                self.assertEqual(snap["components"]["ecc-placeopt"]["version"], "0.2.0-alpha.2.1")
+
+        # Verify channel publication accepts a post-release pointer cleanly.
+        publish.point(self.site, snap, {}, self.root, self.keys["stable"])
+        pointer, loaded = env.read_channel(self.site, "alpha", self.root)
+        self.assertEqual(pointer["latest"]["tag"], "v0.2.0-alpha.2.post12")
+        self.assertEqual(loaded["release_tag"], "v0.2.0-alpha.2.post12")
+
+        for bad_tag in (
+            "v0.2.0-alpha.2.post0",
+            "v0.2.0-alpha.2.post01",
+            "v0.2.0-alpha.2.post",
+            "v0.2.0-alpha.2.post1\uff12",
+            "v0.2.0-alpha.2.foo",
+            "v0.2.0-alpha.2.1",
+            "v0.2.0-alpha.2-post1",
+            "v0.2.0",
+            "v0.2.0-nightly.20261231",
+            "0.2.0-alpha.2.post1",
+        ):
+            with self.subTest(bad_tag=bad_tag):
+                plan = {
+                    "tag": bad_tag,
+                    "tools": {"ecc": {"commit": "a" * 40, "version": bad_tag.removeprefix("v")}},
+                    "oss": nightly["oss"],
+                }
+                with self.assertRaisesRegex(ValueError, "wrong tag for channel"):
+                    self.compose_fixture("alpha", registry, plan, licenses)
 
     def test_nightly_ecc_runtime_version_prefers_ci_then_metadata(self):
         registry, plan, licenses = self.inputs()
@@ -2191,7 +2253,7 @@ class Publication(unittest.TestCase):
             patch.object(pdk, "fetch", self.fetch),
         ):
             snap = build({})
-            backend = ["ecc", "yosys", "ecc-sizer", "kepler-formal", "pdk:ics55-9t-standard"]
+            backend = ["ecc", "yosys", "ecc-placeopt", "kepler-formal", "pdk:ics55-9t-standard"]
             self.assertEqual(
                 snap["suites"],
                 {
@@ -2931,12 +2993,71 @@ class Publication(unittest.TestCase):
             for file in ("THIRD_PARTY_NOTICES", "manifest.json", "provenance.json"):
                 self.assertTrue((report / file).exists())
 
+    def test_placeopt_ci_and_studio_staging(self):
+        prefix = "ecc-placeopt-v0.1.0-linux-x86_64-cpu"
+        package = self.work / prefix
+        exe = package / "bin/ecc-placeopt"
+        manifest = package / "share/ecc-placeopt/build-manifest.json"
+        opensta_lic = package / "share/ecc-placeopt/licenses/LICENSE.opensta"
+        exe.parent.mkdir(parents=True)
+        manifest.parent.mkdir(parents=True)
+        opensta_lic.parent.mkdir(parents=True)
+        exe.write_text('#!/bin/sh\ntest "$*" = --version || test "$*" = --help\n')
+        exe.chmod(0o755)
+        manifest.write_text(
+            '{"opensta_linked":true,"profile":"cpu-opensta","timing_backend_capabilities":["opensta","ista_inc"]}'
+        )
+        opensta_lic.write_text("GNU GENERAL PUBLIC LICENSE Version 3\n")
+        tarball = self.work / (prefix + ".tar.gz")
+        with tarfile.open(tarball, "w:gz") as tar:
+            tar.add(package, arcname=prefix)
+        script = """
+        set -euo pipefail
+        source nightly/lib/common.sh
+        source nightly/scripts/ecc-placeopt.sh
+        source nightly/scripts/ecos-studio.sh
+        nightly_latest_green_run() { echo "42 $COMMIT"; }
+        nightly_gh_deps() {
+            test "$*" = "run download 42 --repo openecos-projects/ecc-placeopt --name ecc-placeopt-linux-x86_64-cpu --dir $9"
+            mkdir -p "$9"
+            cp "$ARCHIVE" "$9/"
+            nightly_sha256_sidecar "$9/$(basename "$ARCHIVE")"
+        }
+        git() { test "$1" = ls-remote; }
+        nightly_recipe_ecc_placeopt
+        nightly_studio_stage_placeopt "$WORK"
+        test "$ECC_PLACEOPT_BINARY" = "$CHIPCOMPILER_ECC_PLACEOPT_ROOT/bin/ecc-placeopt"
+        "$ECC_PLACEOPT_BINARY" --version
+        """
+        sha = "a" * 40
+        subprocess.run(
+            ["bash", "-c", script],
+            cwd=NIX.parent,
+            check=True,
+            env=os.environ
+            | dict(
+                NIGHTLY_DATE="20261215",
+                NIGHTLY_FORCE="1",
+                NIGHTLY_PREVIOUS="unused",
+                NIGHTLY_ASSETS_DIR=str(self.assets),
+                NIGHTLY_TAG_BODY_RE="fixture",
+                NIGHTLY_DEPS_TOKEN="fixture",
+                ARCHIVE=str(tarball),
+                WORK=str(self.work),
+                COMMIT=sha,
+            ),
+        )
+        staged, root = snapshot.nightly_file(self.assets, "ecc-placeopt", self.work)
+        self.assertEqual(root, prefix)
+        self.assertEqual(staged.read_bytes(), tarball.read_bytes())
+        self.assertEqual((self.assets / "ecc-placeopt.commit").read_text().strip(), sha)
+
     def test_shell_recipe_stages_plan_without_bundle(self):
         sha = "b" * 40
         prior = self.work / "prior.json"
         tools = {
             name: {"commit": sha, "version": "1.2.3"}
-            for name in ("ecc", "ecc-sizer", "kepler-formal", "ecos-studio", "pdk")
+            for name in ("ecc", "ecc-placeopt", "kepler-formal", "ecos-studio", "pdk")
         }
         env.write(prior, {"provenance": {"recipe_tree": "unchanged", "tools": tools}})
         lock = self.work / "oss-lock"

@@ -167,24 +167,6 @@
         map toolEntity (
           [
             {
-              name = "ecc-sizer";
-              displayName = "ECC Sizer";
-              description = "Portable preplacement and timing optimization runtime.";
-              category = "backend";
-              homepage = "https://github.com/${model.sizer.githubRepo}";
-              requires = [ ];
-              inherit (model.sizer)
-                version
-                url
-                cnbUrl
-                sha256
-                size
-                stripPrefix
-                ;
-              platform = "linux-x86_64";
-              metadataUrl = "";
-            }
-            {
               name = model.ecc.tool.name;
               displayName = model.ecc.tool.displayName;
               description = model.ecc.tool.description;
@@ -322,7 +304,7 @@
           inherit (model.ecc) tag;
         };
         oss-cad-suite = runnerComponent model.ossCadSuite.name model.ossCadSuite;
-        ecc-sizer = runnerComponent model.sizer.name model.sizer;
+        ecc-placeopt = manifestTool "ecc-placeopt";
         kepler-formal = manifestTool "kepler-formal";
       };
 
@@ -356,7 +338,7 @@
         toolchain_versions = {
           ecc = runnerComponents.ecc.version;
           ossCadSuite = runnerComponents.oss-cad-suite.version;
-          eccSizer = runnerComponents.ecc-sizer.version;
+          eccPlaceopt = runnerComponents.ecc-placeopt.version;
           keplerFormal = runnerComponents.kepler-formal.version;
         };
         runner_components = runnerComponents;

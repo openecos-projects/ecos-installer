@@ -54,6 +54,7 @@ let
     "slang"
     "verilator"
     "riscv-toolchain"
+    "ecc-placeopt"
     "kepler-formal"
     "surfer"
   ];
@@ -66,7 +67,6 @@ let
   platformRaw = requireSection "platform";
   ecc = requireSection "ecc";
   oss = requireSection "oss_cad_suite";
-  sizer = requireSection "sizer";
   pdkRaw = requireSection "pdk";
   nightlyRaw = requireSection "nightly";
 
@@ -99,9 +99,9 @@ let
 
   version = ecc.version or "";
   parsed = parse version;
+  placeoptParsed = parse ((requireSection "ecc-placeopt").version or "");
   tag = "v${version}";
   tagCheck = parseTag tag;
-  sizerParsed = parse (sizer.version or "");
 
   eccFields = [
     "name"
@@ -134,18 +134,6 @@ let
     "sha256"
     "size"
     "strip_prefix"
-  ];
-
-  sizerFields = [
-    "strip_prefix"
-    "github_repo"
-    "asset_name"
-    "version"
-    "url"
-    "cnb_url"
-    "cnb_sha256"
-    "sha256"
-    "size"
   ];
 
   toolFields = [
@@ -263,24 +251,6 @@ let
         githubUrl = "https://github.com/${repo}/releases/download";
         cnbUrl = "https://cnb.cool/${cnbRepo}/-/releases/download";
       };
-
-  sizerCheck = checkFields "sizer" sizerFields sizer;
-
-  sizerModel = {
-    stripPrefix = requireRelative "sizer.strip_prefix" sizer.strip_prefix;
-    version = sizer.version or "";
-    name = sizer.asset_name or "";
-    url = requireHttpsUrl "sizer.url" (sizer.url or "");
-    sha256 = requireHex "sizer" (sizer.sha256 or "");
-    cnbUrl =
-      let
-        u = sizer.cnb_url or "";
-      in
-      if u == "" then "" else requireHttpsUrl "sizer.cnb_url" u;
-    cnbSha256 = sizer.cnb_sha256 or "";
-    size = requireSize "sizer" (requireInt "sizer.size" (sizer.size or 0));
-    githubRepo = sizer.github_repo or "";
-  };
 
   parsePkg =
     section:
@@ -526,9 +496,7 @@ let
       assetName = requireNonEmpty "${key}.asset_name" (section.asset_name or "");
       platform = platformKey;
       url = requireSuffix "${key}.url" archiveSuffixes (requireHttpsUrl "${key}.url" (section.url or ""));
-      # Optional CNB mirror (only kepler-formal carries one today); like
-      # sizer the mirror serves byte-identical release assets, so no
-      # separate cnb_sha256 is needed.
+      # Optional CNB mirrors serve byte-identical release assets.
       cnbUrl =
         let
           u = section.cnb_url or "";
@@ -600,7 +568,6 @@ let
       ++ [
         "ecc"
         "yosys"
-        "ecc-sizer"
       ]
     )
     ++ [ "pdk:${pdkId}" ];
@@ -713,7 +680,6 @@ let
   model = {
     ecc = eccModel;
     ossCadSuite = ossModel;
-    sizer = sizerModel;
     pdk = pdkModel;
     nightly = nightlyModel;
     tools = tools;
@@ -729,7 +695,6 @@ let
 
   forcedChecks = [
     tagCheck
-    sizerCheck
     pkgIdCheck
     baseCountCheck
     nonBaseCountCheck
@@ -749,12 +714,12 @@ else if minGlibc.major != 2 || minGlibc.minor != 34 then
 else if model.ecc.name != "ecc-cli-linux-x86_64.tar.gz" then
   throwUn "ECC asset must be named ecc-cli-linux-x86_64.tar.gz"
 else if
-  !(builtins.all (dep: builtins.elem dep model.ecc.tool.requires) [
+  model.ecc.tool.requires != [
     "tool:yosys"
-    "tool:ecc-sizer"
+    "tool:ecc-placeopt"
     "tool:kepler-formal"
     "pdk:ics55"
-  ])
+  ]
 then
   throwUn "ECC requires the complete ICS55 9T backend"
 else if model.ecc.url == "" then
@@ -763,16 +728,6 @@ else if (requireCnb "ECC" model.ecc.cnbUrl) == "" then
   throwUn "missing ECC cnb_url"
 else if model.ossCadSuite.version == "" then
   throwUn "missing OSS CAD Suite version"
-else if model.sizer.version == "" then
-  throwUn "missing ecc-sizer version"
-else if model.sizer.name != "ecc-sizer-${model.sizer.version}-linux-x64.tar.gz" then
-  throwUn "ecc-sizer asset must be named ecc-sizer-${model.sizer.version}-linux-x64.tar.gz"
-else if model.sizer.url == "" then
-  throwUn "missing ecc-sizer url"
-else if model.sizer.cnbSha256 != "" && !(hexSha model.sizer.cnbSha256) then
-  throwUn "invalid SHA-256 for sizer cnb mirror: ${model.sizer.cnbSha256}"
-else if model.sizer.cnbUrl == "" && model.sizer.cnbSha256 != "" then
-  throwUn "sizer cnb_sha256 set without cnb_url"
 else if builtins.match "[0-9a-f]{40}" model.pdk.version == null then
   throwUn "ICS55 PDK version must be an exact main commit"
 else if model.pdk.libertyFiles == [ ] then
@@ -798,7 +753,7 @@ else
     forcedChecks
     ++ [
       parsed
-      sizerParsed
+      placeoptParsed
       model
     ]
   ) model

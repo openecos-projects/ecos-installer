@@ -49,7 +49,6 @@ let
   ];
 
   eccRuleFields = metadataFields ++ ruleFields;
-  sizerRuleFields = ruleFields;
   toolRuleFields =
     metadataFields
     ++ ruleFields
@@ -149,25 +148,6 @@ let
       strip_prefix = lock.stripPrefix;
     };
 
-  sizerSection =
-    let
-      section = checkFields "sizer" sizerRuleFields (requireSection "sizer");
-      src = checkSrc "sizer" section;
-      lock = builtins.deepSeq src (mergeLock "sizer" section);
-    in
-    {
-      github_repo = src.github or "";
-      asset_name = lock.assetName;
-      inherit (lock)
-        version
-        url
-        sha256
-        size
-        ;
-      cnb_url = lock.cnbUrl;
-      strip_prefix = lock.stripPrefix;
-    };
-
   toolSections = [
     "ecos-agent"
     "ecc-fe"
@@ -178,6 +158,7 @@ let
     "slang"
     "verilator"
     "riscv-toolchain"
+    "ecc-placeopt"
     "kepler-formal"
     "surfer"
   ];
@@ -323,7 +304,6 @@ let
   componentIds = [
     "ecc"
     "oss_cad_suite"
-    "sizer"
   ]
   ++ toolSections
   ++ mpcSections;
@@ -346,7 +326,6 @@ let
     "platform"
     "ecc"
     "oss_cad_suite"
-    "sizer"
     "pdk"
     # Not a locked component; passed through to the model verbatim.
     "nightly"
@@ -370,7 +349,6 @@ builtins.deepSeq [ topCheck closureCheck pdkVersion ] (
     platform = platformSection;
     ecc = eccSection;
     oss_cad_suite = ossSection;
-    sizer = sizerSection;
     pdk = pdkSection;
     pdk_pkg = pkgSections;
     nightly = rules.nightly;

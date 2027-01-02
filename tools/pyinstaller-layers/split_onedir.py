@@ -18,7 +18,6 @@ from ecos_archive import (
 )
 
 SCIENTIFIC = (
-    "torch",
     "numpy",
     "scipy",
     "pandas",
@@ -29,10 +28,15 @@ SCIENTIFIC = (
     "scikit_learn",
     "matplotlib",
     "shapely",
-    "nvidia",
-    "triton",
 )
-NATIVE = ("ecc_tools", "ecc-tools", "dreamplace", "ecc_dreamplace", "klayout", "thirdparty")
+NATIVE = (
+    "ecc_tools",
+    "ecc-tools",
+    "ecc_placeopt",
+    "ecc-placeopt",
+    "klayout",
+    "thirdparty",
+)
 APPLICATION = ("chipcompiler", "agent", "docs", "ecc", "worker.py")
 
 

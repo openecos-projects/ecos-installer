@@ -11,7 +11,7 @@ export LC_ALL=C
 
 nightly_usage() {
   cat >&2 <<'EOF'
-usage: nightly-build <all|ecc|ecc-sizer|kepler-formal|ecos-studio|pdk|release|latest>
+usage: nightly-build <all|ecc|ecc-placeopt|kepler-formal|ecos-studio|pdk|release|latest>
 
 Stage the selected tools and a dated release plan. The separate publisher
 verifies all objects, runs the combination gate and signs the channel.
@@ -21,9 +21,8 @@ environment:
   GH_TOKEN              required; contents:read for staging, write for latest
   NIGHTLY_ASSETS_DIR    required for builds and release; absolute path of the
                         run's asset staging directory (not needed for latest)
-  NIGHTLY_READ_TOKEN    required by the ecc and ecc-sizer recipes; read-only
-                        token with Actions:read on ecc (nightly CI gate +
-                        CI artifacts) and ecc-sizer (CI artifacts)
+  NIGHTLY_READ_TOKEN    read-only token with Actions:read on ecc and
+                        ecc-placeopt
   NIGHTLY_RECIPE_TREE   recipe tree hash for the skip check (default: the
                         caller's HEAD:nightly, else "unknown" = never skip)
   NIGHTLY_FORCE=1       build even when a nightly already covers HEAD
@@ -41,7 +40,7 @@ case "$nightly_target" in
   nightly_usage
   exit 0
   ;;
-all | ecc | ecc-sizer | kepler-formal | ecos-studio | pdk | release | latest) ;;
+all | ecc | ecc-placeopt | kepler-formal | ecos-studio | pdk | release | latest) ;;
 *)
   nightly_usage
   exit 1
@@ -68,11 +67,10 @@ if [ -n "${NIGHTLY_READ_TOKEN:-}" ]; then
 fi
 
 case "$nightly_target" in
-# ecc-sizer builds before ecos-studio: the studio AppImage bundles the sizer
-# runtime, preferably from this run's fresh build.
+# Stage PlaceOpt before Studio so the AppImage can reuse this run's runtime.
 all)
   nightly_recipe_ecc
-  nightly_recipe_ecc_sizer
+  nightly_recipe_ecc_placeopt
   nightly_recipe_kepler_formal
   nightly_recipe_ecos_studio
   nightly_recipe_pdk
@@ -82,8 +80,8 @@ ecc)
   nightly_recipe_ecc
   nightly_recipe_release
   ;;
-ecc-sizer)
-  nightly_recipe_ecc_sizer
+ecc-placeopt)
+  nightly_recipe_ecc_placeopt
   nightly_recipe_release
   ;;
 kepler-formal)

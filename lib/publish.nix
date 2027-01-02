@@ -3,6 +3,46 @@
 let
   inherit (semver) parse compare;
 
+  postDigits =
+    ident:
+    if builtins.isString ident then
+      let
+        m = builtins.match "post([1-9][0-9]*)" ident;
+      in
+      if m == null then null else builtins.head m
+    else
+      null;
+
+  compareDigits =
+    left: right:
+    let
+      lenCmp = lib.compare (builtins.stringLength left) (builtins.stringLength right);
+    in
+    if lenCmp != 0 then lenCmp else lib.compare left right;
+
+  # PEP 440 post-releases of prereleases (e.g. 0.2.0-alpha.2.post10) share a
+  # prerelease prefix with a numeric postN suffix; order postN numerically so
+  # post10 advances past post9 without relaxing SemVer 2.0.0 elsewhere.
+  compareRelease =
+    left: right:
+    let
+      leftLen = builtins.length left.prerelease;
+      rightLen = builtins.length right.prerelease;
+      leftPost = if leftLen > 0 then postDigits (builtins.elemAt left.prerelease (leftLen - 1)) else null;
+      rightPost =
+        if rightLen > 0 then postDigits (builtins.elemAt right.prerelease (rightLen - 1)) else null;
+      leftBase = left // {
+        prerelease = lib.init left.prerelease;
+      };
+      rightBase = right // {
+        prerelease = lib.init right.prerelease;
+      };
+    in
+    if leftPost != null && rightPost != null && compare leftBase rightBase == 0 then
+      compareDigits leftPost rightPost
+    else
+      compare left right;
+
   revision =
     text:
     let
@@ -72,7 +112,7 @@ let
             v = extractVersion currentLatest;
           in
           parse v;
-        versionCmp = compare incoming currentVersion;
+        versionCmp = compareRelease incoming currentVersion;
         cmp =
           if versionCmp == 0 then lib.compare (revision candidate) (revision currentLatest) else versionCmp;
       in

@@ -42,14 +42,16 @@ GATES = (
     "synthesis",
     "read_slang",
     "abc",
-    "preplace",
-    "timing_opt",
+    "placement",
+    "cts",
+    "routing",
     "rcx",
     "sta",
     "kepler_lec",
     "harden_gds_merge",
     "kepler_dependencies_audit",
     "klayout_gpl_audit",
+    "placeopt_opensta_gpl_audit",
 )
 MIRRORS = Path(__file__).with_name("mirrors.json")
 MUTABLE_CONTROL_KEYS = (
@@ -165,7 +167,7 @@ def combination(site, snap, report):
             "--security-opt=no-new-privileges",
             "-e",
             "HOME=/tmp/home",
-            # UID 1001 may be missing from /etc/passwd, breaking DreamPlace's getpass.getuser().
+            # UID 1001 may be missing from /etc/passwd, so provide a username for getpass.getuser().
             "-e",
             "USER=ecos",
             "-e",
@@ -214,7 +216,9 @@ def compliance(report, snap):
         for cid, c in sorted(snap["components"].items()):
             print(cid, c["version"], c["license"], c["archive_sha256"], file=notices)
         print(
-            "Kepler Formal (Apache-2.0) dependency audit and KLayout (GPL-3.0-or-later) in-process integration review: see result.json, licenses/ and sources/.",
+            "See result.json, licenses/ and sources/ for the Kepler Formal (Apache-2.0) "
+            "dependency audit and the KLayout (GPL-3.0-or-later) and ECC PlaceOpt / OpenSTA "
+            "(GPL-3.0-or-later) integration reviews.",
             file=notices,
         )
 

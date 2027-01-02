@@ -21,12 +21,10 @@ OSS_CAD_ASSET_NAME = { path = "ossCadSuite.name" }
 OSS_CAD_SHA256 = { path = "ossCadSuite.sha256" }
 OSS_CAD_URL = { path = "ossCadSuite.url" }
 OSS_CAD_CNB_URL = { path = "ossCadSuite.cnbUrl" }
-SIZER_VERSION = { path = "sizer.version" }
-SIZER_ASSET_NAME = { path = "sizer.name" }
-SIZER_SHA256 = { path = "sizer.sha256" }
-SIZER_URL = { path = "sizer.url" }
-SIZER_CNB_URL = { path = "sizer.cnbUrl" }
-SIZER_CNB_SHA256 = { path = "sizer.cnbSha256" }
+PLACEOPT_VERSION = { path = "toolsByName.ecc-placeopt.version" }
+PLACEOPT_ASSET_NAME = { path = "toolsByName.ecc-placeopt.assetName" }
+PLACEOPT_SHA256 = { path = "toolsByName.ecc-placeopt.sha256" }
+PLACEOPT_URL = { path = "toolsByName.ecc-placeopt.url" }
 KEPLER_VERSION = { path = "toolsByName.kepler-formal.version" }
 KEPLER_ASSET_NAME = { path = "toolsByName.kepler-formal.url", format = "basename" }
 KEPLER_SHA256 = { path = "toolsByName.kepler-formal.sha256" }
