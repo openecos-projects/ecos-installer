@@ -84,7 +84,6 @@ pkgs.runCommand "ecos-release-installer-render-check" { } ''
       ''PLACEOPT_ASSET_NAME="${placeopt.assetName}"''
       ''PLACEOPT_SHA256="${placeopt.sha256}"''
       placeopt.url
-      placeopt.cnbUrl
     ])
   ) "echo 'missing PlaceOpt release references' >&2; exit 1"}
   ${lib.optionalString badEccVersion.success "echo 'non-SemVer ecc version should fail' >&2; exit 1"}

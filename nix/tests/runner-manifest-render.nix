@@ -31,8 +31,8 @@ pkgs.runCommand "ecos-runner-manifest-render-check" { nativeBuildInputs = [ pkgs
       (.ecc | .tag == "v\(.version)" and .asset_name == "ecc-cli-linux-x86_64.tar.gz") and
       (.["oss-cad-suite"] | .asset_name == "oss-cad-suite-linux-x64-\(.version).tgz" and
         .strip_prefix == "oss-cad-suite") and
-      (.["ecc-placeopt"] | .asset_name as $placeopt | .strip_prefix == "ecc-placeopt-v\(.version)-linux-x86_64-cpu" and
-        .asset_name == "\(.strip_prefix).tar.gz" and (.cnb_url | endswith("/" + $placeopt))) and
+      (.["ecc-placeopt"] | .strip_prefix == "ecc-placeopt-v\(.version)-linux-x86_64-cpu" and
+        .asset_name == "\(.strip_prefix).tar.gz" and (has("cnb_url") | not)) and
       (.["kepler-formal"] | .strip_prefix == "kepler-formal-\(.version)-linux-x86_64" and
         .asset_name == "\(.strip_prefix).tar.gz")) and
     (.fastcheck_tools | keys) == ["slang", "verilator"]

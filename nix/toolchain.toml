@@ -73,8 +73,6 @@ cnb_url_template = "https://cnb.cool/ecoslab/oss-cad-suite-build/-/releases/down
 strip_prefix = "oss-cad-suite"
 
 [ecc-placeopt]
-# Provisional offline lock (zero digest, size 1). Replace with verified
-# v0.1.0 CPU archive metadata before publishing the registry or runner.
 name = "ecc-placeopt"
 display_name = "ECC PlaceOpt"
 description = "Standalone C++20/CUDA unified placement, useful-skew CTS, timing optimization, and routing engine."
@@ -84,7 +82,6 @@ requires = []
 src = { github = "openecos-projects/ecc-placeopt", prerelease = true }
 version_map = { strip_prefix = "v" }
 url_template = "https://github.com/openecos-projects/ecc-placeopt/releases/download/{version}/ecc-placeopt-{version}-linux-x86_64-cpu.tar.gz"
-cnb_url_template = "https://cnb.cool/ecoslab/ecc-placeopt/-/releases/download/{version}/ecc-placeopt-{version}-linux-x86_64-cpu.tar.gz"
 strip_prefix = "ecc-placeopt-{version}-linux-x86_64-cpu"
 
 [ecos-agent]

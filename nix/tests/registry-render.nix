@@ -387,7 +387,6 @@ let
         )
       ) == [
         "ecc"
-        "ecc-placeopt"
         "kepler-formal"
       ];
     # The emitted mirror URLs resolve exactly from the locked model.
@@ -397,7 +396,6 @@ let
         entry = n: (builtins.head byName.${n}.versions).platforms.linux-x86_64;
       in
       (entry "ecc").cnb_url == model.ecc.cnbUrl
-      && (entry "ecc-placeopt").cnb_url == model.toolsByName.ecc-placeopt.cnbUrl
       && lib.hasPrefix "https://release.openecos.com/v1/objects/sha256/" (entry "yosys").url
       && (entry "kepler-formal").cnb_url == model.toolsByName."kepler-formal".cnbUrl;
     # Per-source overrides remain confined to the transitional upstream view.
@@ -416,7 +414,6 @@ let
           t:
           !(builtins.elem t.name [
             "ecc"
-            "ecc-placeopt"
             "kepler-formal"
           ])
         ) registry.tools
@@ -473,7 +470,7 @@ let
     jq -e '(.pdks[0].versions[-1].platforms["all-platform"].packages | length) == 7' "$json"
     jq -e 'all(.pdks[0].versions[-1].platforms["all-platform"].packages[]; has("path") and has("url") and has("cnb_url") and has("sha256") and has("size") and has("dest"))' "$json"
     jq -e '.pdks[0].versions[-1].platforms["all-platform"] | .url | contains("/v1/objects/sha256/")' "$json"
-    jq -e '[.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .name] | sort == ["ecc", "ecc-placeopt", "kepler-formal"]' "$json"
+    jq -e '[.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .name] | sort == ["ecc", "kepler-formal"]' "$json"
     jq -e 'all(.tools[] | select(.versions[0].platforms["linux-x86_64"] | has("cnb_url")) | .versions[0].platforms["linux-x86_64"].cnb_url; startswith("https://cnb.cool/"))' "$json"
     jq -e '[.tools[] | .versions[0].platforms["linux-x86_64"] | select(has("cnb_sha256"))] | length == 0' "$json"
     jq -e 'all(.pdks[0].versions[-1].platforms["all-platform"].packages[]; has("cnb_sha256") | not)' "$json"

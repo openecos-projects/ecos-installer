@@ -133,15 +133,15 @@
         "name": "ecc",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "a1590f2112b6e49ec894237dec34a4aeb27edc981507713550864f62e23339ce",
-        "size": 519944016,
+        "sha256_hex": "7ced22cec828c42e7aff2ef1ac8430565cf944d4eeb9b354c2a97dca99e4a23c",
+        "size": 209733194,
         "src": {
             "name": null,
-            "sha256": "sha256-oVkPIRK25J7IlCN97DSkrrJ+3JgVB3E1UIZPYuIzOc4=",
+            "sha256": "sha256-fO0izsgoxC56/y7xrIQwVlz5RNTuubNUwql9ypnkojw=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecc/releases/download/v0.2.0-alpha.1/ecc-cli-linux-x86_64.tar.gz"
+            "url": "https://github.com/openecos-projects/ecc/releases/download/v0.2.0-alpha.2.post1/ecc-cli-linux-x86_64.tar.gz"
         },
-        "version": "v0.2.0-alpha.1"
+        "version": "v0.2.0-alpha.2.post1"
     },
     "ecc-fe": {
         "cargoLock": null,
@@ -241,15 +241,15 @@
         "name": "ecc-placeopt",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "0000000000000000000000000000000000000000000000000000000000000000",
-        "size": 1,
+        "sha256_hex": "5a3585e130c4963c299673b2e0de9d688fc0ac2b614e49a0ce523325f758f5c2",
+        "size": 176878744,
         "src": {
             "name": null,
-            "sha256": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "sha256": "sha256-WjWF4TDEljwplnOy4N6daI/ArCthTkmgzlIzJfdY9cI=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecc-placeopt/releases/download/v0.1.0/ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz"
+            "url": "https://github.com/openecos-projects/ecc-placeopt/releases/download/v0.2.0-alpha.2.5/ecc-placeopt-v0.2.0-alpha.2.5-linux-x86_64-cpu.tar.gz"
         },
-        "version": "v0.1.0"
+        "version": "v0.2.0-alpha.2.5"
     },
     "ecos-agent": {
         "cargoLock": null,
@@ -259,15 +259,15 @@
         "name": "ecos-agent",
         "passthru": null,
         "pinned": false,
-        "sha256_hex": "a1bae2a46f57aaa136a006ef56b3cb9f8d45fe911b325e2c423455184664d8ff",
-        "size": 11691046,
+        "sha256_hex": "1ca760ddb1debd391ce6dc05584d3d118bf945407a897058ff836d01e820f773",
+        "size": 11716838,
         "src": {
             "name": null,
-            "sha256": "sha256-obripG9XqqE2oAbvVrPLn41F/pEbMl4sQjRVGEZk2P8=",
+            "sha256": "sha256-HKdg3bHevTkc5twFWE09EYv5RUB6iXBY/4NtAegg93M=",
             "type": "url",
-            "url": "https://github.com/openecos-projects/ecos-agent/releases/download/v0.2.0-alpha.1/ecos-agent-linux-x86_64.tar.gz"
+            "url": "https://github.com/openecos-projects/ecos-agent/releases/download/v0.2.0-alpha.2.post1/ecos-agent-linux-x86_64.tar.gz"
         },
-        "version": "v0.2.0-alpha.1"
+        "version": "v0.2.0-alpha.2.post1"
     },
     "icsprout55-base": {
         "cargoLock": null,
