@@ -2,13 +2,13 @@
 
 ECOS is in **Alpha testing** on Linux x86_64 (ECC requires glibc ≥ 2.34). The ECC CLI and ECOS Studio use [ecosup](ecosup/README.md), the Rust installer for signed toolchain snapshots. End users do not need Nix. The v1 installer service supports the ICS55 main PDK (`ics55-v2`, 9T) only. Public installation requires a release build with production trust keys, published bootstrap files and a signed snapshot whose ECC runtime reports this schema.
 
-**ECC `v0.2.0-alpha.1` is the first Alpha release for ICS55 9T (`ics55-v2`) and the current baseline.** Legacy ECC `v0.1.0-alpha.12` predates `ics55-v2` and cannot activate a 9T snapshot. Check `ecc version --json` for `pdk_schema` set to `ics55-v2` and `ics55-9t-standard` in `supported_pdk_profiles` when selecting a build.
+**ECC `v0.2.0-alpha.2.post1` is the current Alpha release for the 17-step PlaceOpt flow on ICS55 9T (`ics55-v2`).** Legacy ECC `v0.1.0-alpha.12` predates `ics55-v2` and cannot activate a 9T snapshot. Check `ecc version --json` for `pdk_schema` set to `ics55-v2` and `ics55-9t-standard` in `supported_pdk_profiles` when selecting a build.
 
 ## Install ECC
 
 ### Quick install
 
-Use quick install once the signed Alpha snapshot and the `v0.2.0-alpha.1` bootstrapper are published. The commands below download the script once and run it only if both the ECC version and PDK schema match.
+The commands below download the latest `v0.2.0-alpha.2.post1` bootstrapper once and run it only if both the ECC version and PDK schema match.
 
 ```sh
 (
@@ -16,7 +16,7 @@ Use quick install once the signed Alpha snapshot and the `v0.2.0-alpha.1` bootst
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh -o "$installer"
-  grep -Fx 'ECC_VERSION="0.2.0-alpha.1"' "$installer" >/dev/null
+  grep -Fx 'ECC_VERSION="0.2.0-alpha.2.post1"' "$installer" >/dev/null
   grep -Fx 'PDK_SCHEMA="ics55-v2"' "$installer" >/dev/null
   # Choose one:
   sh "$installer" --mirror cn
@@ -25,7 +25,7 @@ Use quick install once the signed Alpha snapshot and the `v0.2.0-alpha.1` bootst
 )
 ```
 
-Once `latest/` serves `v0.2.0-alpha.1`, `curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --mirror cn` also works (or use `--mirror global`, optionally adding `--with-agent` to either), but downloading to a temporary file first is safer because POSIX `sh` can mask `curl` failures in a pipeline.
+You can also run `curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --mirror cn` directly (or use `--mirror global`, optionally adding `--with-agent` to either), though downloading to a temporary file first is safer because POSIX `sh` can mask `curl` failures in a pipeline.
 
 The thin `ecc-installer.sh` script downloads `v1/bootstrap/ecosup-linux-x86_64` and checks its SHA-256 against the adjacent `.sha256` file or a trusted digest you export as `ECOSUP_SHA256`. It forwards flags such as `--mirror`, `--pdk-profile`, `--with-agent`, `--with-cpu-sim`, `--shared-pdk`, `--ecc-only` and `--ecos-home` to `ecosup install`. After `ecosup` verifies and installs the signed snapshot, the script puts `ecosup` and the `ecc` wrapper in `${XDG_BIN_HOME:-$HOME/.local/bin}`, adding `ecos-agent` and `ecc-fe` wrappers when enabled. Add that directory to `PATH`.
 
@@ -191,9 +191,9 @@ An upgrade must pass signature, content, protocol, dependency and PDK checks bef
 
 ## Shared CLI and Studio storage
 
-Download [ECOS Studio `v0.2.0-alpha.1`](https://github.com/openecos-projects/ecos-studio/releases/tag/v0.2.0-alpha.1) directly. GitHub lists it as a **prerelease**, so avoid `/releases/latest`, which still points to legacy `v0.1.0-alpha.9`. The Linux x86_64 packages are `ECOS-Studio_0.2.0-alpha.1_x86_64.AppImage` and `ECOS-Studio_0.2.0-alpha.1_amd64.deb`.
+Download [ECOS Studio `v0.2.0-alpha.2`](https://github.com/openecos-projects/ecos-studio/releases/tag/v0.2.0-alpha.2) directly (listed as a GitHub **prerelease**). Available packages: Linux x86_64 (`ECOS-Studio_0.2.0-alpha.2_x86_64.AppImage`, `ECOS-Studio_0.2.0-alpha.2_amd64.deb`), macOS arm64 (`ECOS-Studio_0.2.0-alpha.2_arm64.dmg`), and Windows x64 (`ECOS-Studio_0.2.0-alpha.2_x64.exe`).
 
-Studio bundles `ecosup` and shares `~/.local/share/ecos` with the CLI by default. For custom storage, use the same `ECOS_HOME` or XDG roots in both products. Installing CLI first lets Studio reuse verified trees. Installing Studio first gives CLI the same benefit, including a verified PlaceOpt seed copied out of the AppImage mount. The `cli` and `studio` active pointers remain independent. The terminal entry points correspond to `ecosup exec --profile cli -- ecc` and `ecosup exec --profile studio -- ecc`. Workspaces can pin a snapshot digest for an entire job. See the [ecosup guide](ecosup/README.md) for paths, trust configuration, repair and NDJSON.
+Studio bundles `ecosup` and shares `~/.local/share/ecos` with the CLI by default. For custom storage, use the same `ECOS_HOME` or XDG roots in both products. Installing CLI first lets Studio reuse verified trees, and installing Studio first gives CLI the same benefit — Studio downloads `ecc-placeopt` and other toolchain components via Resource Manager / `ecosup` from Cloudflare R2 or GitHub. The `cli` and `studio` active pointers remain independent. The terminal entry points correspond to `ecosup exec --profile cli -- ecc` and `ecosup exec --profile studio -- ecc`. Workspaces can pin a snapshot digest for an entire job. See the [ecosup guide](ecosup/README.md) for paths, trust configuration, repair and NDJSON.
 
 ### Reclaim local storage
 
@@ -217,8 +217,8 @@ nix build .#ecc-installer        # write ecc-installer.sh; does not fetch real a
 nix run .#bump                   # check upstream for all components and refresh the lock file
 nix run .#bump -- --only slang   # bump one component exactly (others stay untouched)
 nix run .#bump -- --dry-run      # report drift without writing
-nix run .#bump -- pin ecc v0.2.0-alpha.1 # lock ecc to an exact tag for this run
-nix run .#publish-r2 -- v0.2.0-alpha.1  # PUT the immutable versioned object; advance latest by SemVer 2.0.0
+nix run .#bump -- pin ecc v0.2.0-alpha.2.post1 # lock ecc to an exact tag for this run
+nix run .#publish-r2 -- v0.2.0-alpha.2.post1  # PUT the immutable versioned object; advance latest by SemVer 2.0.0
 nix run .#publish-registry-r2   # PUT the registry as the mutable tools/registry.json object; verify the anonymous read
 ```
 
