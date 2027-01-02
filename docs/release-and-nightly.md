@@ -4,11 +4,11 @@
 
 ## 用户安装入口
 
-**ECC `v0.2.0-alpha.1` 是首个支持 ICS55 9T（`ics55-v2`）的 Alpha 版本，也是当前安装基线。** 旧版 `v0.1.0-alpha.12` 发布时尚未支持 `ics55-v2`，无法激活 9T 快照。
+**ECC `v0.2.0-alpha.2.post1` 是当前支持 ICS55 9T（`ics55-v2`）与 17 步 PlaceOpt 流程的 Alpha 基线版本。** 旧版 `v0.1.0-alpha.12` 发布时尚未支持 `ics55-v2`，无法激活 9T 快照。
 
 ### 快速安装
 
-签名 Alpha 快照和 `v0.2.0-alpha.1` 引导脚本发布后再使用快速安装。以下命令只下载一次脚本，确认 ECC 版本和 PDK 架构均匹配后才执行。
+以下命令只下载一次当前 `v0.2.0-alpha.2.post1` 引导脚本，确认 ECC 版本和 PDK 架构均匹配后才执行。
 
 ```sh
 (
@@ -16,7 +16,7 @@
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
   curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh -o "$installer"
-  grep -Fx 'ECC_VERSION="0.2.0-alpha.1"' "$installer" >/dev/null
+  grep -Fx 'ECC_VERSION="0.2.0-alpha.2.post1"' "$installer" >/dev/null
   grep -Fx 'PDK_SCHEMA="ics55-v2"' "$installer" >/dev/null
   # Choose one:
   sh "$installer" --mirror cn
@@ -25,7 +25,7 @@
 )
 ```
 
-`latest/` 发布 `v0.2.0-alpha.1` 后，也可使用 `curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --mirror cn`（可改用 `--mirror global`，两者均可加 `--with-agent`），但 POSIX `sh` 可能掩盖管道中 `curl` 的失败，因此先下载到临时文件更安全。
+也可直接使用 `curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --mirror cn`（可改用 `--mirror global`，两者均可加 `--with-agent`），但 POSIX `sh` 可能掩盖管道中 `curl` 的失败，因此先下载到临时文件更安全。
 
 `ecc-installer.sh` 是轻量引导脚本。它下载 `v1/bootstrap/ecosup-linux-x86_64`，用同目录的 `.sha256` 文件校验 SHA-256。若已导出 `ECOSUP_SHA256`，则以该可信摘要为准。脚本将 `--mirror`、`--pdk-profile`、`--with-agent`、`--with-cpu-sim`、`--shared-pdk`、`--ecc-only`、`--ecos-home` 等参数转交给 `ecosup install`。`ecosup` 验签并安装快照后，脚本将 `ecosup` 和 `ecc` 包装器放入 `${XDG_BIN_HOME:-$HOME/.local/bin}`，启用相应工具时还会安装 `ecos-agent` 和 `ecc-fe` 包装器。请将该目录加入 `PATH`。
 
@@ -78,7 +78,7 @@ export PATH="${XDG_BIN_HOME:-$HOME/.local/bin}:$PATH"
 
 ### ECOS Studio
 
-[ECOS Studio `v0.2.0-alpha.1`](https://github.com/openecos-projects/ecos-studio/releases/tag/v0.2.0-alpha.1) 在 GitHub 上标为 **预发布版（prerelease）**。请直接打开该版本页，勿用 `/releases/latest`，后者仍指向旧版 `v0.1.0-alpha.9`。Linux x86_64 用户可下载 `ECOS-Studio_0.2.0-alpha.1_x86_64.AppImage` 或 `ECOS-Studio_0.2.0-alpha.1_amd64.deb`。
+[ECOS Studio `v0.2.0-alpha.2`](https://github.com/openecos-projects/ecos-studio/releases/tag/v0.2.0-alpha.2) 在 GitHub 上标为 **预发布版（prerelease）**，请直接打开该版本页下载。提供 Linux x86_64（`ECOS-Studio_0.2.0-alpha.2_x86_64.AppImage`、`ECOS-Studio_0.2.0-alpha.2_amd64.deb`）、macOS arm64（`ECOS-Studio_0.2.0-alpha.2_arm64.dmg`）和 Windows x64（`ECOS-Studio_0.2.0-alpha.2_x64.exe`）安装包。
 
 Studio 内置 `ecosup`，默认与 CLI 共用 `~/.local/share/ecos`。自定义存储时，两端需使用相同的 XDG 目录或 `ECOS_HOME`。`cli` 和 `studio` 各自维护独立的活动指针，切换一端的版本不会改变另一端的选择。
 
